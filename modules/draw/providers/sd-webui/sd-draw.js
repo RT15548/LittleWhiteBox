@@ -2488,6 +2488,7 @@ async function buildSdScenePlannerOptions({
             worldbookEntries,
             // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
             maxImages: resolveEffectiveMaxImages(sdSettings, preset),
+            easterEgg: sharedDrawSettings.easterEggEnabled === true,
             maxCharactersPerImage: preset.maxCharactersPerImage || 0,
             plannerProfile: SD_PLANNER_PROFILE,
             plannerRetry: { maxRetries: sharedDrawSettings.plannerMaxRetries },

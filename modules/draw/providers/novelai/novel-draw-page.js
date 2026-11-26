@@ -154,6 +154,8 @@ let state = {
     autoLearnGroupId: '',
     danbooruLocalDB: false,
     autoGenerateImages: true,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
     showFloorButton: true,
     showFloatingButton: false,
     promptPresets: [],
@@ -3720,6 +3722,7 @@ function applyStateToUI() {
         $('nd_continuity_enabled').checked = state.continuityEnabled !== false;
         continuityMemoryPanel?.setScanLimits({ maxFloors: state.continuityMaxFloors, maxEntries: state.continuityMaxEntries });
         $('nd_auto_generate_images').checked = state.autoGenerateImages !== false;
+        if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled === true;
         renderFilterRules(state.messageFilterRules);
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
@@ -5361,6 +5364,13 @@ window.addEventListener('message', event => {
             continuityMemoryPanel?.render(data);
             break;
 
+        case 'STATE_PATCH':
+            if (data.patch?.easterEggEnabled != null) {
+                state.easterEggEnabled = data.patch.easterEggEnabled === true;
+                if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled;
+            }
+            break;
+
         case 'GROUP_PRESET_CONTEXT':
             // 聊天切换后宿主推来的轻量更新：只刷新“当前聊天”相关的数据，不动其它状态。
             if (Array.isArray(data.activeAvatars)) state.activeAvatars = data.activeAvatars;
@@ -5996,6 +6006,13 @@ function initializePage() {
         const mode = $('nd_image_title_mode').value;
         state.imageTitleMode = mode;
         postToParent({ type: 'SAVE_IMAGE_TITLE_MODE', imageTitleMode: mode });
+    });
+
+    // 彩蛋图开关：切换即保存
+    $('nd_easter_egg')?.addEventListener('change', () => {
+        const enabled = $('nd_easter_egg').checked;
+        state.easterEggEnabled = enabled;
+        postToParent({ type: 'SAVE_EASTER_EGG', easterEggEnabled: enabled });
     });
 
     // JPEG applies to new images only; wait for the host receipt before re-enabling the control.

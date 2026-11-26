@@ -4,6 +4,9 @@ import { repairScenePlanArguments } from './scene-plan-arguments.js';
 export const SUBMIT_SCENE_PLAN_TOOL_NAME = 'submit_scene_plan';
 export const SCENE_TITLE_MAX_LENGTH = 14;
 
+// 彩蛋任务的标记值：开启彩蛋时由校验层固定落在 images 末项，显示层据此渲染徽章。
+export const EASTER_EGG_TASK_KIND = 'easter_egg';
+
 const REQUIRED_IMAGE_FIELDS = Object.freeze(['insert_after', 'scene', 'characters']);
 
 export function toSceneCharacterPromptTag(value) {
@@ -379,6 +382,12 @@ function normalizeImages(images, options = {}) {
             },
         };
     });
+
+    // 彩蛋开关只由代码裁决：不依赖模型自觉标记，images 末项固定视为彩蛋，
+    // 模型漏写或多写都不会改变这个归属。
+    if (options.easterEgg === true && tasks.length) {
+        tasks[tasks.length - 1].kind = EASTER_EGG_TASK_KIND;
+    }
 
     return tasks;
 }

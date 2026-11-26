@@ -618,6 +618,8 @@ export async function storePreview(opts) {
         providerMetadata,
         presetId = '',
         vibeNames = '',
+        swipeIndex = null,
+        easterEgg = false,
     } = opts;
     const ctx = getContext();
     const resolvedChatId = String(chatId || ctx.chatId || (ctx.characterId || 'unknown'));
@@ -656,6 +658,8 @@ export async function storePreview(opts) {
                     continuityChars: Array.isArray(continuityChars) ? continuityChars : null,
                     ...(providerMetadata ? { providerMetadata } : {}),
                     vibeNames: String(vibeNames || ''),
+                    swipeIndex: Number.isFinite(Number(swipeIndex)) ? Number(swipeIndex) : null,
+                    easterEgg: easterEgg === true,
                     // Only creation grants automatic placement; a late result cannot restore it.
                     placement: attachment ?? null,
                     timestamp: Date.now(),

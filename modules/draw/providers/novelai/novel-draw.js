@@ -1208,6 +1208,9 @@ function getRuntimeSettings() {
         worldbooks: sharedSettings.worldbooks,
         danbooruLocalDB: sharedSettings.danbooruLocalDB,
         messageFilterRules: sharedSettings.messageFilterRules,
+        imageTitleMode: sharedSettings.imageTitleMode,
+        maxImages: sharedSettings.maxImages,
+        easterEggEnabled: sharedSettings.easterEggEnabled,
     };
 }
 
@@ -2946,6 +2949,7 @@ async function buildNovelScenePlannerOptions({
         worldbookEntries,
         // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
         maxImages: resolveEffectiveMaxImages(settings, preset),
+        easterEgg: settings.easterEggEnabled === true,
         maxCharactersPerImage: preset.maxCharactersPerImage || 0,
         absoluteMaxCharactersPerImage: capability.maxCharactersPerImage,
         modelGuide: getEffectiveNovelModelGuide(model, customPrompts),
@@ -3551,6 +3555,8 @@ async function sendInitData() {
             cacheDays: getSharedDrawSettings().cacheDays,
             imageTitleMode: getSharedDrawSettings().imageTitleMode,
             autoGenerateImages: getSharedDrawSettings().autoGenerateImages !== false,
+            maxImages: getSharedDrawSettings().maxImages,
+            easterEggEnabled: getSharedDrawSettings().easterEggEnabled === true,
             saveAsJpeg: getSharedDrawSettings().saveAsJpeg === true,
             autoSaveImages: getSharedDrawSettings().autoSaveImages === true,
             saveImagesByFolder: getSharedDrawSettings().saveImagesByFolder === true,
@@ -4013,6 +4019,19 @@ async function handleFrameMessage(event) {
         case 'BATCH_CANCEL_EXPORT':
             galleryExportAbort?.abort();
             break;
+
+        case 'SAVE_EASTER_EGG': {
+            const nextEnabled = data.easterEggEnabled === true;
+            const ok = await updateSharedDrawSettingsPersistent((settings) => {
+                settings.easterEggEnabled = nextEnabled;
+            }, '已保存', { notify: false, silent: false });
+            if (ok) {
+                const iframe = document.getElementById('xiaobaix-novel-draw-iframe');
+                if (iframe) postToIframe(iframe, { type: 'STATE_PATCH', patch: { easterEggEnabled: nextEnabled } }, 'LittleWhiteBox-NovelDraw');
+            }
+            postStatus(ok ? 'success' : 'error', ok ? (nextEnabled ? '已开启彩蛋图' : '已关闭彩蛋图') : '保存失败', 'api');
+            break;
+        }
 
         case 'TEST_API': {
             try {

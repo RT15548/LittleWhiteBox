@@ -26,6 +26,10 @@ const DEFAULT_SHARED_DRAW_SETTINGS = {
     useWorldInfo: false,
     timeout: 120000,
     imageTitleMode: DEFAULT_IMAGE_TITLE_MODE,
+    // 要求出图数（全局，不跟随预设）；0 = 不指定
+    maxImages: 2,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
     plannerMaxRetries: 3,
     characterTags: [],
     characterGroups: [],
@@ -121,6 +125,11 @@ export function normalizeSharedDrawSettings(saved = {}) {
         timeout: Number.isFinite(timeout) && timeout > 0
             ? Math.min(600000, Math.max(10000, Math.floor(timeout)))
             : DEFAULT_SHARED_DRAW_SETTINGS.timeout,
+        // maxImages 允许 0（= 不指定数量，LLM 写多少是多少），不能走 `|| 默认值` 否则 0 会被吞回默认
+        maxImages: Number.isFinite(Number(source.maxImages))
+            ? Math.max(0, Math.min(20, Math.floor(Number(source.maxImages))))
+            : DEFAULT_SHARED_DRAW_SETTINGS.maxImages,
+        easterEggEnabled: source.easterEggEnabled === true,
         plannerMaxRetries: normalizePlannerRetry({ maxRetries: source.plannerMaxRetries }).maxRetries,
         characterTags: characterLibrary.characters,
         characterGroups: characterLibrary.groups,

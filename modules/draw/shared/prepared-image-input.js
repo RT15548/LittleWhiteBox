@@ -30,6 +30,7 @@ export function prepareImageInput(provider, tasks, recipe) {
         negativePrompt: novel ? promptData.negativePrompt : promptData.negative,
         // ComfyUI 的整图追加位（post_prompt 已被编译器拼进 positive，这里单独带上供编辑重建）
         postPrompt: task.post_prompt || '',
+        easterEgg: task.kind === 'easter_egg',
     }));
     return { compiledBatch, requests, metadata };
 }
