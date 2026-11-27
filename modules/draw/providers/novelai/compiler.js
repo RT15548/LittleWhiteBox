@@ -6,6 +6,11 @@ import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-r
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
 import referenceContract from './character-reference-contract.cjs';
+import {
+    EASTER_EGG_STYLE_TAGS,
+    EASTER_EGG_TASK_KIND,
+    stripEasterEggNegative,
+} from '../../shared/scene-plan-contract.js';
 
 const MAX_SEED = 0xFFFFFFFF;
 
@@ -208,9 +213,11 @@ export function compileNovelPromptForTask(task, recipe = {}) {
         ? task.characterPrompts.filter(Boolean)
         : assembleCharacterPrompts(task?.chars || [], recipe.knownCharacters || [], { acceptGrid: false, resolvedForms: task?.resolvedForms })
             .map(({ prompt, uc, center }) => ({ prompt, uc, center }));
+    const isEasterEgg = task?.kind === EASTER_EGG_TASK_KIND;
+    const negativePrompt = String(task?.negativePrompt ?? recipe.negativePrefix ?? '');
     return {
-        scene: joinTags(recipe.positivePrefix, task?.scene),
-        negativePrompt: String(task?.negativePrompt ?? recipe.negativePrefix ?? ''),
+        scene: joinTags(recipe.positivePrefix, task?.scene, isEasterEgg ? EASTER_EGG_STYLE_TAGS : ''),
+        negativePrompt: isEasterEgg ? stripEasterEggNegative(negativePrompt) : negativePrompt,
         characterPrompts,
     };
 }
@@ -325,6 +332,11 @@ export function compile(scenePlan, generationRecipe) {
                     ? task.chars
                     : [],
                 autoLearnMode: recipe.autoLearnMode,
+                continuityCharacters: recipe.continuityEnabled
+                    && task?.kind !== EASTER_EGG_TASK_KIND
+                    && Array.isArray(task?.chars)
+                    ? task.chars
+                    : [],
             },
         };
         return { artifact, item: { request: {

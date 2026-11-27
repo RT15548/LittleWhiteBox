@@ -1,4 +1,9 @@
 import { assembleCharacterPrompts, joinTags } from '../../shared/character-prompts.js';
+import {
+    EASTER_EGG_STYLE_TAGS,
+    EASTER_EGG_TASK_KIND,
+    stripEasterEggNegative,
+} from '../../shared/scene-plan-contract.js';
 
 export const SD_REQUEST_DELAY_MS = 1000;
 
@@ -68,18 +73,24 @@ export function compileSdPromptForTask(task, recipe = {}) {
         });
     const promptOverride = String(recipe.promptOverride || '').trim();
     const negativeOverride = String(recipe.negativePromptOverride || '').trim();
+    const isEasterEgg = task?.kind === EASTER_EGG_TASK_KIND;
+    const eggTags = isEasterEgg ? EASTER_EGG_STYLE_TAGS : '';
+    const withEggNegative = (value) => {
+        const text = String(value ?? '');
+        return isEasterEgg ? stripEasterEggNegative(text) : text;
+    };
     if (promptOverride) {
         return {
-            positive: joinTags(recipe.positivePrefix, promptOverride),
-            negative: task?.negativePrompt ?? joinTags(recipe.negativePrefix, negativeOverride),
+            positive: joinTags(recipe.positivePrefix, promptOverride, eggTags),
+            negative: withEggNegative(task?.negativePrompt ?? joinTags(recipe.negativePrefix, negativeOverride)),
             characterPrompts,
         };
     }
     const charPositive = characterPrompts.map(item => item.prompt).filter(Boolean).join(', ');
     const charNegative = characterPrompts.map(item => item.uc).filter(Boolean).join(', ');
     return {
-        positive: joinTags(recipe.positivePrefix, task?.scene, charPositive),
-        negative: task?.negativePrompt ?? joinTags(recipe.negativePrefix, negativeOverride, charNegative),
+        positive: joinTags(recipe.positivePrefix, task?.scene, charPositive, eggTags),
+        negative: withEggNegative(task?.negativePrompt ?? joinTags(recipe.negativePrefix, negativeOverride, charNegative)),
         characterPrompts,
     };
 }

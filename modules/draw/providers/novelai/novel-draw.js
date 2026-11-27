@@ -232,6 +232,7 @@ import { ScenePlacementError, bindScenePlanSource } from "../../shared/scene-pla
 import { retryScenePlanning } from "../../shared/planner-retry.js";
 import { pickNeighborAfterRemoval, reorderPresetsByIds } from "../../shared/preset-order.js";
 import { submitPreparedChatImages, registerPreparedImageProvider } from "../../shared/prepared-chat-images.js";
+import { EASTER_EGG_TASK_KIND } from "../../shared/scene-plan-contract.js";
 import { prepareImageInput } from '../../shared/prepared-image-input.js';
 import { acquireFloorImageJob, getFloorImageJob, getFloorImageJobs, getFloorImagePhase, getFloorImageState, releaseFloorImageJob, observeFloorImageJob, failFloorImageJob, clearFloorImageJobs, resolveFloorImageJobTarget, rebaseFloorImageJobsAfterSwipeDeletion } from '../../shared/floor-image-job.js';
 import { createImageRequestAttempt, imageHttpFailure, withImageRequestOutcome, ImageRequestOutcome } from '../../shared/image-request-outcome.js';
@@ -3183,7 +3184,12 @@ async function runPreparedNovelSlots(input) {
         const requests = prepared.requests;
         // 原始角色快照随每张图入库：锚点只在图片实际生成成功后生效（含手动槽位逐张生成），
         // 失败/被丢弃的计划不进锚点
-        const metadata = prepared.metadata;
+        const metadata = prepared.metadata.map((data, index) => ({
+            ...data,
+            continuityChars: tasks[index]?.kind === EASTER_EGG_TASK_KIND || !Array.isArray(tasks[index]?.chars)
+                ? []
+                : tasks[index].chars,
+        }));
         job.phase = 'gen';
         const monitorGeneration = backendJobMonitors.captureGeneration();
         return await submitPreparedChatImages({
