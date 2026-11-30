@@ -7,6 +7,8 @@ const BUSY_TIMEOUT_MS = 10 * 60 * 1000;
 
 let initialized = false;
 let busyUntil = 0;
+// 按钮点击时浏览器会先清空文字选区，触发目标必须在 mouseup 阶段缓存
+let pendingTarget = null;
 
 function ensureStyle() {
     if (document.getElementById(`${BUTTON_ID}-style`)) return;
@@ -119,6 +121,7 @@ function handleMouseUp(event) {
     const button = getButton();
     if (!button) return;
     if (button.style.display === 'flex' && button.classList.contains('busy')) return;
+    pendingTarget = target;
     placeButton(target);
 }
 
@@ -128,9 +131,12 @@ function ensureButton() {
     const button = document.createElement('div');
     button.id = BUTTON_ID;
     button.innerHTML = '<i class="fa-solid fa-image"></i> 生成本段配图';
+    // mousedown 阻止默认，避免浏览器点击时清空文字选区
+    button.addEventListener('mousedown', event => event.preventDefault());
     button.addEventListener('click', async (event) => {
         event.stopPropagation();
-        const target = resolveSelectionTarget(window.getSelection());
+        const target = pendingTarget || resolveSelectionTarget(window.getSelection());
+        pendingTarget = null;
         if (!target || button.classList.contains('busy')) { hideButton(); return; }
         await triggerGeneration(target);
     });
@@ -150,6 +156,7 @@ export function cleanupSelectionImage() {
     if (!initialized) return;
     initialized = false;
     busyUntil = 0;
+    pendingTarget = null;
     document.removeEventListener('mouseup', handleMouseUp);
     document.removeEventListener('scroll', hideButton, true);
     window.removeEventListener('resize', hideButton);
