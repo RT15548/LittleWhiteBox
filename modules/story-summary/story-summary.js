@@ -4359,6 +4359,10 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     const { chat, chatId } = context;
     preparedChatId = chatId || null;
     const chatLen = Array.isArray(chat) ? chat.length : 0;
+    // A swipe keeps the answer being replaced at the end of chat, but the host
+    // builds the prompt without it. Counting it would put the memory one floor
+    // earlier than in the request being swiped.
+    const promptChatLen = type === 'swipe' ? chatLen - 1 : chatLen;
     const reuse = recallReuse.prepare(context, type);
     reuseTicket = reuse.ticket;
     if (reuse.memory) {
@@ -4366,7 +4370,7 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
         const { text, boundary, role } = reuse.memory;
         return finish('reused', {
             text, boundary, role,
-            depth: Math.max(MIN_INJECTION_DEPTH, chatLen - boundary - 1),
+            depth: Math.max(MIN_INJECTION_DEPTH, promptChatLen - boundary - 1),
             reuseMemory: reuse.memory,
         });
     }
@@ -4421,7 +4425,7 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
 
     // 计算深度：倒序插入，从末尾往前数
     // 最小为 MIN_INJECTION_DEPTH，避免插入太靠近底部
-    const depth = Math.max(MIN_INJECTION_DEPTH, chatLen - boundary - 1);
+    const depth = Math.max(MIN_INJECTION_DEPTH, promptChatLen - boundary - 1);
     if (depth < 0) {
         return finish('invalid_depth');
     }

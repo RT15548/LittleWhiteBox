@@ -7720,7 +7720,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/story-summary/story-summary.js",
       "relativePath": "modules/story-summary/story-summary.js",
       "extension": ".js",
-      "sizeBytes": 239166
+      "sizeBytes": 239455
     },
     {
       "source": "littlewhitebox",
@@ -8281,6 +8281,13 @@
       "relativePath": "modules/story-summary/tests/summary-undo.test.js",
       "extension": ".js",
       "sizeBytes": 9087
+    },
+    {
+      "source": "littlewhitebox",
+      "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/story-summary/tests/swipe-injection-depth.test.js",
+      "relativePath": "modules/story-summary/tests/swipe-injection-depth.test.js",
+      "extension": ".js",
+      "sizeBytes": 1803
     },
     {
       "source": "littlewhitebox",
