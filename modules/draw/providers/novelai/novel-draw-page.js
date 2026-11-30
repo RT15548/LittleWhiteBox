@@ -156,6 +156,8 @@ let state = {
     autoGenerateImages: true,
     // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
     easterEggEnabled: false,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     showFloorButton: true,
     showFloatingButton: false,
     promptPresets: [],
@@ -3723,6 +3725,11 @@ function applyStateToUI() {
         continuityMemoryPanel?.setScanLimits({ maxFloors: state.continuityMaxFloors, maxEntries: state.continuityMaxEntries });
         $('nd_auto_generate_images').checked = state.autoGenerateImages !== false;
         if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled === true;
+        if ($('nd_easter_egg_preset')) {
+            $('nd_easter_egg_preset').innerHTML = '<option value="">跟随正文当前预设</option>'
+                + (state.paramsPresets || []).map(p => `<option value="${p.id}">${escapeHtml(p.name || p.id)}</option>`).join('');
+            $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
+        }
         renderFilterRules(state.messageFilterRules);
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
@@ -5369,6 +5376,10 @@ window.addEventListener('message', event => {
                 state.easterEggEnabled = data.patch.easterEggEnabled === true;
                 if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled;
             }
+            if (data.patch?.easterEggParamsPresetId !== undefined) {
+                state.easterEggParamsPresetId = data.patch.easterEggParamsPresetId || null;
+                if ($('nd_easter_egg_preset')) $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
+            }
             break;
 
         case 'GROUP_PRESET_CONTEXT':
@@ -6013,6 +6024,14 @@ function initializePage() {
         const enabled = $('nd_easter_egg').checked;
         state.easterEggEnabled = enabled;
         postToParent({ type: 'SAVE_EASTER_EGG', easterEggEnabled: enabled });
+    });
+
+    // 彩蛋画师串预设：切换即保存
+    $('nd_easter_egg_preset')?.addEventListener('change', () => {
+        if (suppressChangeEvents) return;
+        const id = $('nd_easter_egg_preset').value || '';
+        state.easterEggParamsPresetId = id || null;
+        postToParent({ type: 'SAVE_EASTER_EGG_PRESET', easterEggParamsPresetId: id || null });
     });
 
     // JPEG applies to new images only; wait for the host receipt before re-enabling the control.

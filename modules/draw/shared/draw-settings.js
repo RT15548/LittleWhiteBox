@@ -31,6 +31,8 @@ const DEFAULT_SHARED_DRAW_SETTINGS = {
     // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
     easterEggEnabled: false,
     plannerMaxRetries: 3,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     characterTags: [],
     characterGroups: [],
     characterGroupPresets: [],
@@ -131,6 +133,9 @@ export function normalizeSharedDrawSettings(saved = {}) {
             : DEFAULT_SHARED_DRAW_SETTINGS.maxImages,
         easterEggEnabled: source.easterEggEnabled === true,
         plannerMaxRetries: normalizePlannerRetry({ maxRetries: source.plannerMaxRetries }).maxRetries,
+        easterEggParamsPresetId: source.easterEggParamsPresetId == null
+            ? null
+            : String(source.easterEggParamsPresetId),
         characterTags: characterLibrary.characters,
         characterGroups: characterLibrary.groups,
         characterGroupPresets: groupPresetState.presets,

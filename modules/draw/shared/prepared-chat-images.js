@@ -62,6 +62,8 @@ export async function submitPreparedChatImages({ ctx, message, messageId, source
             content: createPlaceholder(ids[index].slotId) })), owner: placementSource });
     const owner = {};
     const items = metadata.map((data, index) => ({ ...data, ...ids[index], messageId,
+        // 顶层分支号随图入库，供画面记忆按「当前有效分支」过滤
+        swipeIndex: Number.isFinite(Number(swipeIndex)) ? Number(swipeIndex) : null,
         chatId, characterName: message.name || '',
         placement: existingSlots ? null : captureImagePlacement(chatIdentity, sourceText, swipeIndex, tasks[index].placement, index),
         delivery: { mode: 'slots', chatId, messageId: String(messageId), swipeIndex,
