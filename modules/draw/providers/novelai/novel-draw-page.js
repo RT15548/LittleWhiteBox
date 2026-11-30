@@ -306,6 +306,121 @@ function switchView(viewId) {
         requestPromptChainPreview();
         postToParent({ type: 'GET_LAST_LLM_REQUEST' });
     }
+    if (viewId === 'api') refreshAccountInfo();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 官方 API 账户余额
+// ═══════════════════════════════════════════════════════════════════════════
+
+const NAI_ACCOUNT_ENDPOINT = 'https://image.novelai.net/user/subscription';
+const NAI_TIER_NAMES = { 0: 'Paper', 1: 'Tablet', 2: 'Scroll', 3: 'Opus' };
+let accountInfoCache = { key: '', at: 0 };
+let accountInfoController = null;
+
+function isOfficialApiEndpoint() {
+    const raw = String($('nd_api_base_url')?.value || '').trim();
+    if (!raw) return true;
+    try {
+        const host = new URL(raw).hostname.toLowerCase();
+        return host === 'novelai.net' || host.endsWith('.novelai.net');
+    } catch {
+        return false;
+    }
+}
+
+function updateAccountBarVisibility() {
+    $('nd_account_bar')?.classList.toggle('hidden', !isOfficialApiEndpoint());
+}
+
+function setAccountHint(el, text, kind = '') {
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'nd-account-sub' + (kind ? ` nd-account-${kind}` : '');
+}
+
+function renderAccountInfo(data) {
+    const steps = data?.trainingStepsLeft || {};
+    const fixed = Number(steps.fixedTrainingStepsLeft) || 0;
+    const purchased = Number(steps.purchasedTrainingSteps) || 0;
+    const anlasEl = $('nd_account_anlas');
+    if (anlasEl) anlasEl.textContent = (fixed + purchased).toLocaleString('zh-CN');
+    setAccountHint($('nd_account_anlas_sub'),
+        `固定 ${fixed.toLocaleString('zh-CN')} · 购买 ${purchased.toLocaleString('zh-CN')}`);
+
+    const usage = data?.usage;
+    const usageEl = $('nd_account_usage');
+    const usageSub = $('nd_account_usage_sub');
+    if (usage && Number.isFinite(Number(usage.percent))) {
+        if (usageEl) {
+            usageEl.textContent = `${Math.max(0, Number(usage.percent))}%`;
+            usageEl.classList.toggle('nd-account-warn', usage.isNegative === true);
+        }
+        if (usage.isNegative) {
+            setAccountHint(usageSub, '免费额度已用尽，V5 将按 Anlas 计费', 'warn');
+        } else if (Number(usage.purchasedPercent) > 0) {
+            setAccountHint(usageSub, `含加购额度 ${Number(usage.purchasedPercent)}%`);
+        } else {
+            setAccountHint(usageSub, 'Opus 免费生成额度');
+        }
+    } else {
+        if (usageEl) {
+            usageEl.textContent = '—';
+            usageEl.classList.remove('nd-account-warn');
+        }
+        setAccountHint(usageSub, '当前账号无 V5 免费额度');
+    }
+
+    const tier = Number(data?.tier);
+    const expiresAt = Number(data?.expiresAt) * 1000;
+    const meta = [];
+    if (Number.isFinite(tier) && tier >= 0) meta.push(NAI_TIER_NAMES[tier] || `Tier ${tier}`);
+    if (data?.active === false) meta.push('已过期');
+    else if (Number.isFinite(expiresAt) && expiresAt > 0) meta.push(`有效至 ${new Date(expiresAt).toLocaleDateString('zh-CN')}`);
+    setAccountHint($('nd_account_meta'), meta.join(' · '));
+}
+
+async function refreshAccountInfo({ force = false } = {}) {
+    updateAccountBarVisibility();
+    const bar = $('nd_account_bar');
+    if (!bar || bar.classList.contains('hidden')) return;
+    const key = $('nd_api_key').value.trim();
+    if (!key) {
+        if ($('nd_account_anlas')) $('nd_account_anlas').textContent = '—';
+        if ($('nd_account_usage')) $('nd_account_usage').textContent = '—';
+        setAccountHint($('nd_account_anlas_sub'), '');
+        setAccountHint($('nd_account_usage_sub'), '');
+        setAccountHint($('nd_account_meta'), '');
+        setAccountHint($('nd_account_status'), '填写 API Key 后显示');
+        return;
+    }
+    const now = Date.now();
+    if (!force && accountInfoCache.key === key && now - accountInfoCache.at < 30000) return;
+    accountInfoController?.abort();
+    const controller = new AbortController();
+    accountInfoController = controller;
+    setAccountHint($('nd_account_status'), '读取中...');
+    try {
+        const res = await fetch(NAI_ACCOUNT_ENDPOINT, {
+            headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+            signal: controller.signal,
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch {}
+        if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+        if (!data) throw new Error('返回数据为空');
+        accountInfoCache = { key, at: Date.now() };
+        renderAccountInfo(data);
+        setAccountHint($('nd_account_status'), '');
+    } catch (err) {
+        if (err?.name === 'AbortError') return;
+        if ($('nd_account_anlas')) $('nd_account_anlas').textContent = '—';
+        if ($('nd_account_usage')) $('nd_account_usage').textContent = '—';
+        setAccountHint($('nd_account_status'), `读取失败：${err?.message || '网络错误'}`, 'error');
+    } finally {
+        if (accountInfoController === controller) accountInfoController = null;
+    }
 }
 
 function requestPromptChainPreview() {
@@ -3731,6 +3846,10 @@ function applyStateToUI() {
             $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
         }
         renderFilterRules(state.messageFilterRules);
+        if ($('view-api')?.classList.contains('active')) {
+            updateAccountBarVisibility();
+            refreshAccountInfo();
+        }
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
     }
@@ -5723,6 +5842,10 @@ function initializePage() {
         $('nd_api_base_url').value = '';
         submitApiConfig();
     });
+
+    $('nd_api_base_url').addEventListener('input', updateAccountBarVisibility);
+    $('nd_api_base_url').addEventListener('change', () => refreshAccountInfo({ force: true }));
+    $('nd_account_refresh').addEventListener('click', () => refreshAccountInfo({ force: true }));
 
     $('nd_send_mode_group').querySelectorAll('.nd-mode-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
