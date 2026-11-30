@@ -229,7 +229,7 @@ import { autoSaveDeliveredImage, imageFilePrefix } from '../../shared/image-auto
 import { replaceSceneSlotElements } from "../../shared/scene-slot-dom.js";
 import { createSceneSource, normalizeMessageSceneSourceText } from "../../shared/scene-source.js";
 import { createDrawImageSlotRegex, stripDrawImageSlots } from "../../shared/image-marker-syntax.js";
-import { ScenePlacementError, bindScenePlanSource } from "../../shared/scene-placement.js";
+import { ScenePlacementError, bindScenePlanSource, assertSceneSourceUnchanged } from "../../shared/scene-placement.js";
 import { retryScenePlanning } from "../../shared/planner-retry.js";
 import { pickNeighborAfterRemoval, reorderPresetsByIds } from "../../shared/preset-order.js";
 import { submitPreparedChatImages, registerPreparedImageProvider } from "../../shared/prepared-chat-images.js";
@@ -3479,6 +3479,148 @@ async function generateAndInsertImages({
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
+// 选段生图：选中一段文字 → 场景规划器扩写成单张 → 定点插入该段之后
+// ═══════════════════════════════════════════════════════════════════════════
+
+// DOM 选中文本与正文纯文本之间常有空白/Markdown 修饰差异，先用原文精确匹配，
+// 失败再退到「去空白与装饰符」投影匹配，通过投影索引数组映射回原偏移。
+function stripSelectionNoise(text) {
+    return String(text || '').replace(/[\s*_~`]+/g, '');
+}
+
+function locateSelectionInContent(content, selectionText) {
+    const needle = String(selectionText || '').trim();
+    if (!needle) return -1;
+    const exact = content.indexOf(needle);
+    if (exact >= 0) return exact + needle.length;
+
+    const projected = stripSelectionNoise(content);
+    const projectedNeedle = stripSelectionNoise(needle);
+    if (!projectedNeedle) return -1;
+    const offsets = [];
+    for (let index = 0; index < content.length; index += 1) {
+        if (!/[\s*_~`]/.test(content[index])) offsets.push(index);
+    }
+    const projectedStart = projected.indexOf(projectedNeedle);
+    if (projectedStart < 0) return -1;
+    const startOffset = offsets[Math.min(projectedStart, offsets.length - 1)] ?? 0;
+    const endOffset = offsets[Math.min(projectedStart + projectedNeedle.length - 1, offsets.length - 1)] ?? startOffset;
+    return endOffset + 1;
+}
+
+// 插图点锚定选段结尾：取第一个位于选段末尾之后（含）的插图点，没有则退到最后一个点
+function resolveSelectionAnchorPoint(points, selectionEnd) {
+    if (!points.length) return null;
+    return points.find(point => point.offset >= selectionEnd) || points[points.length - 1];
+}
+
+async function generateSelectionImages({
+    messageId,
+    selectionText,
+    onStateChange,
+}) {
+    const job = createGenerationJob(messageId);
+    onStateChange = observeFloorImageJob(job, { getCurrentContext: getContext, onStateChange, classifyError });
+
+    try {
+        await loadSettings();
+        await loadSharedDrawSettings();
+        const { ctx, message, messageId: liveId } = resolveFloorImageJobTarget(job, getContext());
+        messageId = liveId;
+        if (!message) throw new NovelDrawError('消息不存在', ErrorType.PARSE);
+        if (message.is_user) throw new NovelDrawError('只能为 AI 消息生成选段配图', ErrorType.PARSE);
+
+        const signal = job.controller.signal;
+        const settings = cloneSettingsObject(getRuntimeSettings());
+        const preset = cloneSettingsObject(getActiveParamsPreset());
+        if (!preset) throw new NovelDrawError('无可用的 NovelAI 参数预设', ErrorType.PARSE);
+
+        const fullText = normalizeMessageSceneSourceText(message.mes);
+        const filterRules = settings.messageFilterRules?.length
+            ? settings.messageFilterRules
+            : DEFAULT_MESSAGE_FILTER_RULES;
+        const fullSource = createSceneSource(fullText, { filterRules });
+        if (!fullSource.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
+
+        const selectionEnd = locateSelectionInContent(fullSource.content, selectionText);
+        if (selectionEnd < 0) throw new NovelDrawError('无法在正文中定位所选段落', ErrorType.PARSE);
+        const anchor = resolveSelectionAnchorPoint(fullSource.points, selectionEnd);
+        if (!anchor) throw new NovelDrawError('正文中没有可用的插图点', ErrorType.PARSE);
+
+        // 规划输入只用所选段落：正好 1 张、关闭彩蛋（末项彩蛋规则会把唯一一张标记为彩蛋）
+        const selectionSource = createSceneSource(String(selectionText || '').trim(), { filterRules });
+        if (!selectionSource.content) throw new NovelDrawError('所选段落内容为空', ErrorType.PARSE);
+
+        const presentCharacters = detectPresentCharacters(fullSource.content, characterLibraryFromSettings(settings));
+        // 上镜锚点：与正文生成一致，从图片记录重建本聊天、目标楼层之前、当前分支的图。
+        const continuityRecords = settings.continuityEnabled === false
+            ? []
+            : applyContinuityEdits(await getContinuityImageRecords({
+                chat: ctx.chat,
+                beforeMessageId: messageId,
+                maxFloors: settings.continuityMaxFloors,
+            }), readContinuityEdits(ctx), { beforeMessageId: messageId });
+        const continuityText = settings.continuityEnabled === false
+            ? ''
+            : buildContinuityBlockForRequest({
+                records: continuityRecords,
+                presentCharacters,
+                bodyText: fullSource.content,
+                maxEntries: settings.continuityMaxEntries,
+            });
+
+        job.phase = 'llm';
+        onStateChange?.('llm', toScenePlannerProgress());
+        if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+
+        let tasks = [];
+        try {
+            const plannerOptions = await buildNovelScenePlannerOptions({
+                sceneSource: selectionSource,
+                presentCharacters,
+                settings,
+                preset,
+                signal,
+                onStateChange,
+                continuityText,
+                continuityRecords,
+            });
+            plannerOptions.maxImages = 1;
+            plannerOptions.easterEgg = false;
+            tasks = await generateAndParseScenePlan(plannerOptions);
+        } catch (e) {
+            console.error('[NovelDraw] 选段配图场景分析失败:', e);
+            if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+            throw e;
+        }
+
+        if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+        await maybeAutoLearnFromTasks(tasks, settings);
+        // 规划期间正文可能变化：placement 哈希基于全消息正文，插入前统一校验
+        assertSceneSourceUnchanged(fullText, fullSource.sourceHash);
+        // 规划用的是选段文本，placement 要重锚到全消息正文的插图点上
+        tasks = tasks.map(task => ({
+            ...task,
+            placement: {
+                mode: 'source',
+                insertAfter: anchor.number,
+                offset: anchor.offset,
+                sourceHash: fullSource.sourceHash,
+                sourceLength: fullSource.sourceText.length,
+            },
+        }));
+
+        return await runPreparedNovelSlots({ ctx, message, messageId, sourceText: message.mes,
+            tasks, settings, preset, job, onStateChange });
+    } catch (error) {
+        failFloorImageJob(job, error);
+        throw error;
+    } finally {
+        releaseGenerationJob(job);
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
 // 自动模式
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -5324,6 +5466,7 @@ export async function initNovelDraw() {
         generateNovelImage,
         generateImagesFromText,
         generateAndInsertImages,
+        generateSelectionImages,
         refreshSingleImage,
         saveSingleImage,
         testApiConnection,

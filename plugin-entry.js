@@ -61,6 +61,7 @@ import { multimodalProviders } from './modules/draw/providers/multimodal/runtime
 import { createDrawPublicApi } from './modules/draw/shared/public-api.js';
 import { capturePublicGallery } from './modules/draw/shared/public-gallery.js';
 import { setupDrawGenerateInterceptor } from "./modules/draw/shared/draw-common.js";
+import { initSelectionImage, cleanupSelectionImage } from "./modules/draw/shared/selection-image.js";
 import { startGroupPresetWatcher, stopGroupPresetWatcher } from "./modules/draw/shared/character-group-presets-runtime.js";
 import { startImageJobRecovery, stopImageJobRecovery } from "./modules/draw/shared/image-job-recovery-runtime.js";
 import {
@@ -525,6 +526,18 @@ function installDrawFacade() {
             }
             return generateImagesFromText(input || {});
         },
+        // 选段生图：把消息内选中的段落交给场景规划器扩写成单张，插入该段之后
+        async generateSelectionImage(input = {}) {
+            const provider = normalizeDrawProvider(settings.drawProvider);
+            if (!isXiaobaixEnabled || provider === 'disabled') {
+                throw new Error('未启用画图后端');
+            }
+            const facade = getDrawProviderFacade(provider);
+            if (typeof facade?.generateSelectionImages !== 'function') {
+                throw new Error('当前画图后端暂不支持选段生图');
+            }
+            return facade.generateSelectionImages(input || {});
+        },
     };
     observeBackgroundTask(clearExpiredGeneratedImageCacheRuntime(), { source: import.meta.url, operation: "installDrawFacade" });
 }
@@ -618,6 +631,12 @@ async function initDrawFeatures() {
         registerModuleCleanup('chatMessageImages', cleanupChatMessageImages);
     } catch (e) {
         console.error('[LittleWhiteBox] 初始化聊天图片失败:', e);
+    }
+    try {
+        initSelectionImage();
+        registerModuleCleanup('selectionImage', cleanupSelectionImage);
+    } catch (e) {
+        console.error('[LittleWhiteBox] 初始化选段生图失败:', e);
     }
 }
 
