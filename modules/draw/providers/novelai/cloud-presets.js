@@ -242,12 +242,17 @@ function collectVibeReferences(preset, vibeLibrary) {
 // 分享的是预设当前选择，而不是来源组的旧快照。
 export function collectPresetVibeExport(preset, vibeLibrary) {
     const references = collectVibeReferences(preset, vibeLibrary);
-    return references.length ? { references } : null;
+    const priority = referencePriorityOf(preset?.vibe);
+    return references.length || priority.preferCharacterReference ? { references, ...priority } : null;
+}
+
+function referencePriorityOf(vibe) {
+    return vibe?.preferCharacterReference === true ? { preferCharacterReference: true } : {};
 }
 
 // collectPresetVibeExport 的逆向：把 vibe 片段解析成入库所需三件套
 export function parsePresetVibeFragment(rawVibe, generateVibeId) {
-    const emptyVibe = { groupId: '', selections: [] };
+    const emptyVibe = { groupId: '', selections: [], ...referencePriorityOf(rawVibe) };
     if (!rawVibe || typeof rawVibe !== 'object') {
         return { vibe: emptyVibe, vibeImports: [], vibeGroup: null };
     }
@@ -255,14 +260,14 @@ export function parsePresetVibeFragment(rawVibe, generateVibeId) {
         const result = normalizeVibeGroup(rawVibe.group, generateVibeId);
         return {
             vibe: result.vibeGroup
-                ? { groupId: result.vibeGroup.id, selections: result.vibeGroup.members.map(m => ({ ...m })) }
+                ? { ...emptyVibe, groupId: result.vibeGroup.id, selections: result.vibeGroup.members.map(m => ({ ...m })) }
                 : emptyVibe,
             vibeImports: result.vibeImports,
             vibeGroup: result.vibeGroup,
         };
     }
     const result = normalizeSharedVibeReferences(rawVibe, generateVibeId);
-    return { vibe: { groupId: '', selections: result.selections }, vibeImports: result.vibeImports, vibeGroup: null };
+    return { vibe: { ...emptyVibe, selections: result.selections }, vibeImports: result.vibeImports, vibeGroup: null };
 }
 
 function buildSharedSingle(item) {
@@ -284,21 +289,7 @@ export function parsePresetData(data, generateId, generateVibeId = generateId) {
     const importedParams = normalizeImportedParams(data.preset.params, version, warnings);
 
     // Vibe：v1 旧分享没有该字段。v2 组模式内联 vibe.group，散装模式内联 vibe.references
-    let vibeImports = [];
-    let vibeGroup = null;
-    let selections = [];
-    if (version !== 1) {
-        const rawVibe = data.preset.vibe;
-        if (rawVibe && typeof rawVibe === 'object' && rawVibe.group && typeof rawVibe.group === 'object') {
-            const groupResult = normalizeVibeGroup(rawVibe.group, generateVibeId);
-            vibeGroup = groupResult.vibeGroup;
-            vibeImports = groupResult.vibeImports;
-        } else {
-            const refsResult = normalizeSharedVibeReferences(rawVibe, generateVibeId);
-            selections = refsResult.selections;
-            vibeImports = refsResult.vibeImports;
-        }
-    }
+    const { vibe, vibeImports, vibeGroup } = parsePresetVibeFragment(version === 1 ? null : data.preset.vibe, generateVibeId);
 
     return {
         preset: {
@@ -309,9 +300,7 @@ export function parsePresetData(data, generateId, generateVibeId = generateId) {
             // 还原分享时附带的缩略图（旧版本/无图时为空字符串）
             thumbnail: typeof data.preset.thumbnail === 'string' ? data.preset.thumbnail : '',
             // 组模式只存新组 id（组对象在 vibeGroup 里待父层入库）；散装存勾选快照
-            vibe: vibeGroup
-                ? { groupId: vibeGroup.id, selections: vibeGroup.members.map(m => ({ ...m })) }
-                : { groupId: '', selections },
+            vibe,
             maxImages: version === 1 ? 0 : Math.max(0, Number(data.preset.maxImages) || 0),
             maxCharactersPerImage: version === 1
                 ? 0

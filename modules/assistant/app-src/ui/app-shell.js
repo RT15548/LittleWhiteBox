@@ -3,9 +3,11 @@ import { buildAgentSettingsPanelMarkup } from '../../../agent-core/ui/settings-m
 import { ACTIVITY_COPY as C } from './activity-copy.js';
 import { chromeIcon } from './chrome-icons.js';
 import { contextMeterMarkup } from './context-meter.js';
+import { cardReloadDialogMarkup, composerActionsMarkup } from './composer.js';
+import { COMPOSER_COPY } from './composer-copy.js';
+import { compactionPanelMarkup } from './compaction-panel.js';
+import { SETTINGS_COPY as S } from './settings-menu.js';
 
-// Sidebar: API summary row (opens the full settings popover) above the
-// workspace tree. The right column only ever shows the selected file.
 export function buildAppMarkup(state) {
     const markup = `
         <div class="xb-assistant-shell ${state.sidebarCollapsed ? 'sidebar-collapsed' : ''}">
@@ -13,6 +15,48 @@ export function buildAppMarkup(state) {
                 <button id="xb-assistant-sidebar-toggle" type="button" class="xb-assistant-chrome-button xb-assistant-sidebar-toggle" aria-expanded="${!state.sidebarCollapsed}" aria-label="${C.sidebarToggle(state.sidebarCollapsed)}" title="${C.sidebarToggle(state.sidebarCollapsed)}">
                     ${chromeIcon('folder')}
                 </button>
+                <div id="xb-assistant-settings-entry">
+                    <button id="xb-assistant-settings-toggle" type="button" class="xb-assistant-chrome-button" aria-haspopup="dialog" aria-expanded="false" aria-controls="xb-assistant-settings-menu" aria-label="${S.settings}" title="${S.settings}">${chromeIcon('settings')}</button>
+                    <section id="xb-assistant-settings-menu" class="xb-assistant-api-popover" role="dialog" aria-label="${S.settings}" hidden>
+                    <header class="xb-assistant-api-popover-header" data-settings-home>
+                        <strong>${S.settings}</strong>
+                        <button id="xb-assistant-settings-close" type="button" class="xb-assistant-chrome-button" aria-label="${S.close}">${chromeIcon('close')}</button>
+                    </header>
+                    <div class="xb-assistant-settings-entries">
+                    <div class="xb-assistant-api-entry">
+                    <button id="xb-assistant-api-summary" type="button" class="xb-assistant-api-summary" aria-haspopup="dialog" aria-expanded="false" aria-controls="xb-assistant-api-popover">
+                        <span class="xb-assistant-api-summary-icon" aria-hidden="true">${chromeIcon('plug')}</span>
+                        <span class="xb-assistant-api-summary-text">
+                            <strong>${C.apiSettings}</strong>
+                            <small data-api-status></small>
+                        </span>
+                    </button>
+                    <section class="xb-assistant-settings-page" id="xb-assistant-api-popover" aria-label="${C.apiSettings}" hidden>
+                        <header class="xb-assistant-api-popover-header">
+                            <strong>${C.apiSettings}</strong>
+                            <button id="xb-assistant-api-close" type="button" class="xb-assistant-text-button">${S.back}</button>
+                        </header>
+                        <div class="xb-assistant-api-popover-body">
+                            ${buildAgentSettingsPanelMarkup({
+                                configSave: state.configSave,
+                                inlineToastText: state.toast,
+                                showInlineToast: false,
+                                showImageInput: true,
+                                showAssistantPermissions: false,
+                                isBusy: state.isBusy,
+                                canDeletePreset: (state.config?.presetNames || []).length > 1,
+                                activePage: state.configPage,
+                                runtimeText: '',
+                                configLoadError: state.configLoadError,
+                            })}
+                        </div>
+                    </section>
+                </div>
+                ${deliveryPanelMarkup()}
+                ${compactionPanelMarkup()}
+                </div>
+                </section>
+                </div>
                 <section class="xb-assistant-toolbar">
                     <div class="xb-assistant-toolbar-cluster">
                         ${contextMeterMarkup()}
@@ -25,36 +69,6 @@ export function buildAppMarkup(state) {
                 </div>
             </header>
             <aside class="xb-assistant-sidebar ${state.sidebarCollapsed ? 'is-collapsed' : ''}" id="xb-assistant-sidebar">
-                <div class="xb-assistant-sidebar-entries"><div class="xb-assistant-api-entry">
-                    <button id="xb-assistant-api-summary" type="button" class="xb-assistant-api-summary" aria-haspopup="dialog" aria-expanded="false" aria-controls="xb-assistant-api-popover">
-                        <span class="xb-assistant-api-summary-icon" aria-hidden="true">${chromeIcon('settings')}</span>
-                        <span class="xb-assistant-api-summary-text">
-                            <strong id="xb-assistant-api-summary-preset"></strong>
-                            <small id="xb-assistant-api-summary-model"></small>
-                        </span>
-                    </button>
-                    <section class="xb-assistant-api-popover" id="xb-assistant-api-popover" role="dialog" aria-label="${C.apiSettings}" hidden>
-                        <header class="xb-assistant-api-popover-header">
-                            <strong>${C.apiSettings}</strong>
-                            <button id="xb-assistant-api-close" type="button" class="xb-assistant-chrome-button" aria-label="${C.closeApiSettings}" title="${C.closeApiSettings}">${chromeIcon('close')}</button>
-                        </header>
-                        <div class="xb-assistant-api-popover-body">
-                            ${buildAgentSettingsPanelMarkup({
-                                configSave: state.configSave,
-                                inlineToastText: state.toast,
-                                showInlineToast: false,
-                                showImageInput: true,
-                                isBusy: state.isBusy,
-                                canDeletePreset: (state.config?.presetNames || []).length > 1,
-                                activePage: state.configPage,
-                                runtimeText: '',
-                                configLoadError: state.configLoadError,
-                            })}
-                        </div>
-                    </section>
-                </div>
-                ${deliveryPanelMarkup()}
-                </div>
                 <div class="xb-assistant-sidebar-tree" id="xb-assistant-workspace-nav"></div>
             </aside>
             <div class="xb-assistant-mobile-backdrop" id="xb-assistant-mobile-backdrop" hidden></div>
@@ -62,7 +76,7 @@ export function buildAppMarkup(state) {
                 <div class="xb-assistant-main-body">
                     <section class="xb-assistant-conversation">
                         <section class="xb-assistant-chat-wrap">
-                            <section class="xb-assistant-chat" id="xb-assistant-chat"></section>
+                            <section class="xb-assistant-chat" id="xb-assistant-chat" tabindex="0"><div class="xb-assistant-chat-content"></div></section>
                             <div class="xb-assistant-scroll-helpers" id="xb-assistant-scroll-helpers">
                                 <button id="xb-assistant-scroll-top" type="button" class="xb-assistant-scroll-btn" title="回到顶部" aria-label="回到顶部">▲</button>
                                 <button id="xb-assistant-scroll-bottom" type="button" class="xb-assistant-scroll-btn" title="回到底部" aria-label="回到底部">▼</button>
@@ -72,30 +86,32 @@ export function buildAppMarkup(state) {
                         <form class="xb-assistant-compose" id="xb-assistant-form">
                             <div class="xb-assistant-toast xb-assistant-chat-toast" id="xb-assistant-toast" aria-live="polite"></div>
                             <div class="xb-assistant-compose-row">
-                                <div class="xb-assistant-compose-more" id="xb-assistant-compose-more">
-                                    <button id="xb-assistant-compose-menu-toggle" type="button" class="secondary ghost xb-assistant-compose-menu-toggle" aria-expanded="false" aria-haspopup="true" title="更多操作">+</button>
-                                    <div class="xb-assistant-compose-menu" id="xb-assistant-compose-menu" hidden>
-                                        <button id="xb-assistant-add-image" type="button" class="xb-assistant-compose-menu-item">
-                                            <span class="xb-assistant-compose-menu-icon" aria-hidden="true">📷</span>
-                                            <span class="xb-assistant-compose-menu-label">发送图片</span>
-                                        </button>
-                                        <button id="xb-assistant-add-local-files" type="button" class="xb-assistant-compose-menu-item">
-                                            <span class="xb-assistant-compose-menu-icon" aria-hidden="true">📄</span>
-                                            <span class="xb-assistant-compose-menu-label">选择文件</span>
-                                        </button>
-                                        <button id="xb-assistant-add-local-directory" type="button" class="xb-assistant-compose-menu-item">
-                                            <span class="xb-assistant-compose-menu-icon" aria-hidden="true">📁</span>
-                                            <span class="xb-assistant-compose-menu-label">选择文件夹</span>
-                                        </button>
-                                    </div>
-                                </div>
                                 <div class="xb-assistant-compose-main">
                                     <textarea id="xb-assistant-input" rows="1" aria-label="${C.input}" placeholder=""></textarea>
                                 </div>
-                                <button id="xb-assistant-send" type="submit">发送</button>
+                                <div class="xb-assistant-compose-controls">
+                                    <div class="xb-assistant-compose-more" id="xb-assistant-compose-more">
+                                        <button id="xb-assistant-compose-menu-toggle" type="button" class="xb-assistant-compose-control" aria-expanded="false" aria-controls="xb-assistant-compose-menu" aria-label="${COMPOSER_COPY.attach}" title="${COMPOSER_COPY.attach}">${chromeIcon('plus')}</button>
+                                        <div class="xb-assistant-compose-menu" id="xb-assistant-compose-menu" hidden>
+                                            <button id="xb-assistant-add-image" type="button" class="xb-assistant-compose-menu-item">
+                                                ${chromeIcon('image')}
+                                                <span class="xb-assistant-compose-menu-label">发送图片</span>
+                                            </button>
+                                            <button id="xb-assistant-add-local-files" type="button" class="xb-assistant-compose-menu-item">
+                                                ${chromeIcon('file')}
+                                                <span class="xb-assistant-compose-menu-label">选择文件</span>
+                                            </button>
+                                            <button id="xb-assistant-add-local-directory" type="button" class="xb-assistant-compose-menu-item">
+                                                ${chromeIcon('folder')}
+                                                <span class="xb-assistant-compose-menu-label">选择文件夹</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                    ${composerActionsMarkup()}
+                                    <button id="xb-assistant-send" type="submit" aria-label="${COMPOSER_COPY.send}">${chromeIcon('send')}</button>
+                                </div>
                             </div>
                             <div class="xb-assistant-compose-extras">
-                                <div class="xb-assistant-context-hint" id="xb-assistant-context-hint" hidden></div>
                                 <div class="xb-assistant-import-progress" id="xb-assistant-import-progress" hidden></div>
                                 <div class="xb-assistant-attachment-gallery xb-assistant-draft-gallery" id="xb-assistant-draft-gallery" style="display:none;"></div>
                                 <input id="xb-assistant-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
@@ -111,6 +127,7 @@ export function buildAppMarkup(state) {
                     </aside>
                 </div>
             </main>
+            ${cardReloadDialogMarkup()}
         </div>
     `;
     return markup;

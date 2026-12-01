@@ -24,11 +24,12 @@
 .archive-icon:hover { background: var(--bg3); color: var(--txt); }
 .archive-icon svg, .archive-search svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .archive-icon svg circle { fill: var(--bg); }
-.archive-hero { padding: 12px 0 24px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+.archive-hero { padding: 12px 0 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; }
 .archive-meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--txt3); }
 .archive-meta b, .archive-muted b { font-weight: 500; }
 .archive-muted { color: var(--txt3); font-size: 12px; }
-.archive-generate { gap: 8px; padding-bottom: 3px; flex-wrap: nowrap; flex-shrink: 0; }
+.archive-generate { gap: 8px; padding-bottom: 3px; }
+.archive-summary-actions { display: flex; align-items: center; gap: inherit; }
 .archive-generate .btn { min-height: 42px; border-radius: 7px; padding: 9px 18px; font-size: 13px; }
 .archive-nav { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 20px; border-bottom: 1px solid var(--bdr); background: var(--bg); }
 .archive-tabs { display: flex; gap: 34px; }

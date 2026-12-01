@@ -563,6 +563,7 @@ function renderWorkspaceViewer(container, options) {
         onRestoreFile = () => {},
         onUpdateFileContent = () => true,
         onEditorSelectionChange = () => {},
+        activePanelMode = 'workspace',
         onRenamePath = () => {},
         onDeletePath = () => {},
         primaryFileActions = () => [],
@@ -716,7 +717,9 @@ function renderWorkspaceViewer(container, options) {
         value: projection ? projection.value : file.content || '',
         disabled: !!disabled,
         onChange: nextValue => onUpdateFileContent(path, projection ? projection.update(nextValue) : nextValue, { render: false, flush: false }),
-        onSelectionChange: selection => onEditorSelectionChange?.(projection ? projection.selection(selection) : selection),
+        onSelectionChange: selection => onEditorSelectionChange({
+            ...(projection ? projection.selection(selection) : selection), panelMode: activePanelMode, viewerMode: workspaceState.viewerMode || 'current',
+        }),
         onBlur: nextValue => onUpdateFileContent(path, projection ? projection.update(nextValue) : nextValue, { render: false, flush: true }),
     });
 }

@@ -185,3 +185,66 @@ test('gallery host handles JPEG persistence, partial deletion, ZIP export and ca
     await pending;
     assert.equal(host.messages.some(event => event.requestId === 'zip-cancelled'), false);
 });
+
+// Acceptance: uploading/removing a character photo commits without rereading
+// server settings or waiting for housekeeping. A failed binding save leaves the
+// old photo intact and retry works. Cost: silently lost user settings/photos.
+test('character photo save ignores cleanup-storage failure and retains the old binding on failed save', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(console, 'warn', () => {});
+    t.mock.method(console, 'error', () => {});
+    const { document, window } = parseHTML('<html><body><iframe id="xiaobaix-novel-draw-iframe"></iframe></body></html>');
+    Object.assign(globalThis, { document, window });
+    const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const cleared = [];
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        setItem() { throw new Error('full'); }, getItem() { return null; }, removeItem(key) { cleared.push(key); },
+    } });
+    t.after(() => {
+        if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+        else delete globalThis.localStorage;
+    });
+    const old = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+    let root = { settings: { characterTags: [{ id: 'alice', name: 'Alice', novelReferenceFile: old }] } };
+    let reads = 0, writes = 0, failSave = false;
+    host.messages = [];
+    host.storage = {
+        getStrict: async key => { reads++; return structuredClone(root[key]); },
+        updateAndSave: async mutate => {
+            writes++;
+            const draft = structuredClone(root);
+            await mutate(draft);
+            if (failSave) return false;
+            root = draft;
+            return true;
+        },
+    };
+    const uploads = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, '/api/files/upload');
+        uploads.push(JSON.parse(options.body).name);
+        return Response.json({ ok: true });
+    });
+    // eslint-disable-next-line no-unsanitized/method -- Local source and offline I/O stubs only.
+    const api = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=reference-handler-fixture.mjs').toString('base64'));
+    await api.loadSharedDrawSettings();
+    const bytes = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    const send = bytes => api.handleFrameMessage({ data: { type: 'SAVE_CHARACTER_REFERENCE', characterId: 'alice', requestId: 'save-photo', bytes } });
+    await send(bytes);
+    assert.equal(host.messages.at(-1).state, 'success');
+    assert.equal(root.settings.characterTags[0].novelReferenceFile, uploads[0]);
+    assert.equal(reads, 1);
+    assert.equal(writes, 1);
+    assert.deepEqual(cleared, ['lwb:novel-reference-cleanup:fixture-user:' + uploads[0]]);
+    failSave = true;
+    await send(bytes);
+    assert.equal(host.messages.at(-1).state, 'error');
+    assert.equal(root.settings.characterTags[0].novelReferenceFile, uploads[0]);
+    assert.equal(cleared.some(key => key.endsWith(uploads[1])), false, 'failed binding still needs orphan cleanup');
+    failSave = false;
+    await send(null);
+    assert.equal(host.messages.at(-1).state, 'success');
+    assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+    assert.equal(api.getSharedDrawSettings().characterTags[0].novelReferenceFile, undefined);
+    assert.equal(reads, 1);
+});

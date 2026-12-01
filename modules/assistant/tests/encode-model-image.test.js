@@ -76,11 +76,12 @@ async function checkInBrowser() {
 
     for (const type of ['image/png', 'image/jpeg', 'image/webp']) {
         const small = await makeImage(12, 8, type);
-        await sameBlob(await fromUrl((await encodeModelImage(small)).url), small);
+        if (type === 'image/jpeg') await sameBlob(await fromUrl((await encodeModelImage(small)).url), small);
+        else await inspect(`small ${type}`, await encodeModelImage(small), 'image/jpeg', 12, 8);
         const portrait = type === 'image/webp';
         const source = await makeImage(portrait ? 1000 : 2000, portrait ? 2000 : 1000, type);
         const original = new Blob([await source.arrayBuffer()], { type });
-        await inspect(type, await encodeModelImage(source), type === 'image/jpeg' ? type : 'image/png',
+        await inspect(type, await encodeModelImage(source), 'image/jpeg',
             portrait ? 784 : 1568, portrait ? 1568 : 784, ([r, g, b, a]) => r > 220 && g < 75 && b < 50 && a === 255);
         await sameBlob(source, original);
         const bitmap = await createImageBitmap(source);
@@ -91,12 +92,12 @@ async function checkInBrowser() {
     // A 2×1 GIF with a red first frame and a blue second frame.
     const gif = await fromUrl('data:image/gif;base64,R0lGODlhAgABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgABAAAIBQABAAgIACH5BAEKAAEALAAAAAACAAEAgQAA/wAAAAAAAAAAAAgFAAEACAgAOw==');
     const gifBefore = new Blob([await gif.arrayBuffer()], { type: gif.type });
-    await inspect('GIF first frame', await encodeModelImage(gif), 'image/png', 2, 1,
-        ([r, g, b, a]) => r === 255 && g === 0 && b === 0 && a === 255);
+    await inspect('GIF first frame', await encodeModelImage(gif), 'image/jpeg', 2, 1,
+        ([r, g, b, a]) => r > 220 && g < 60 && b < 60 && a === 255);
     await sameBlob(gif, gifBefore);
 
     // Deterministic RGB noise makes PNG larger than the cap without exceeding the dimension limit.
-    // Leave the first rows transparent to check the JPEG fallback's white background.
+    // Leave the first rows transparent to check the JPEG copy's white background.
     const canvas = new OffscreenCanvas(1200, 1200);
     const ctx = canvas.getContext('2d');
     const noisy = ctx.createImageData(canvas.width, canvas.height);
@@ -152,18 +153,22 @@ test('model image normalization uses the browser codecs and request-copy limits'
         '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--no-first-run',
         `--user-data-dir=${profile}`, ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'about:blank',
     ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    const [, , , input, output] = browser.stdio;
     const closed = new Promise(resolve => browser.once('close', resolve));
     t.after(async () => {
         browser.kill();
+        // The frame reader stops after the last reply; unread frames must not keep close pending.
+        input.destroy();
+        output.destroy();
         await closed;
         await rm(profile, { recursive: true, force: true, maxRetries: 5 });
     });
     await once(browser, 'spawn');
-    browser.stdio[3].on('error', error => browser.stdio[4].destroy(error));
-    const frames = devToolsFrames(browser.stdio[4]);
+    input.on('error', error => output.destroy(error));
+    const frames = devToolsFrames(output);
     let id = 0;
     const command = async (method, params, sessionId) => {
-        browser.stdio[3].write(`${JSON.stringify({ id: ++id, method, params, sessionId })}\0`);
+        input.write(`${JSON.stringify({ id: ++id, method, params, sessionId })}\0`);
         while (true) {
             const { done, value } = await frames.next();
             assert.ok(!done, `Chromium closed before replying to ${method}`);

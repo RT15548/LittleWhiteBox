@@ -7,3 +7,15 @@ export function buildToolResultContext(content) {
 export function isToolResultContext(message) {
     return message?.[toolResultContext] === true;
 }
+
+// Request projections can pair an image with its display path. The association
+// never enters the wire payload, and text supplied by users is not a label.
+const imageLabels = new WeakMap();
+export function buildToolResultImageLabel(image, path) {
+    const label = { type: 'text', text: path };
+    imageLabels.set(image, label);
+    return label;
+}
+export function getToolResultImageLabel(image) {
+    return imageLabels.get(image);
+}

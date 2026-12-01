@@ -470,7 +470,7 @@
 
     .settings-layout .tavern-api-settings .xb-assistant-config-tabs {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 6px;
         border: 1px solid var(--xb-line);
         border-radius: 14px;

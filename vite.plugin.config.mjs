@@ -34,21 +34,28 @@ export default defineConfig({
         load(id) {
             if (!id.startsWith('\0') && inside(id.split('?')[0]) && process.env.LWB_BUILD_STAGE) {
                 const staged = path.join(process.env.LWB_BUILD_STAGE, path.relative(root, id.split('?')[0]));
-                if (fs.existsSync(staged) && fs.statSync(staged).isFile() && /\.(js|ts|json)$/.test(staged)) return fs.readFileSync(staged, 'utf8');
+                if (fs.existsSync(staged) && fs.statSync(staged).isFile() && /\.(m?js|ts|json)$/.test(staged)) return fs.readFileSync(staged, 'utf8');
             }
         },
         transform(code, id) {
             if (id.includes('/libs/msgpack.mjs')) return `export { decode } from '@msgpack/msgpack';`;
-            if (id.includes('/libs/js-sha256.mjs')) return `export { sha256 } from 'js-sha256';`;
             if (posix(id).includes('/retry/lib/retry_operation.js')) return code.replace(/^.*console\.log\('Using RetryOperation\.(?:try|start)\(\) is deprecated'\);.*$/gm, '');
         },
     }, {
         name: 'plugin-build-manifest',
         generateBundle: { order: 'post', handler(_, bundle) {
+            const chunks = Object.values(bundle).filter(item => item.type === 'chunk');
             // Vite copies dependency licenses verbatim; Git checks this text asset out with LF.
             const license = bundle[browserLicense];
-            if (license?.type === 'asset' && typeof license.source === 'string') license.source = license.source.replaceAll('\r\n', '\n');
-            const chunks = Object.values(bundle).filter(item => item.type === 'chunk');
+            if (license?.type === 'asset' && typeof license.source === 'string') {
+                license.source = license.source.replaceAll('\r\n', '\n');
+                // This prebuilt browser-only module is not reported as an npm dependency by Vite.
+                const includesSha = chunks.some(chunk => Object.keys(chunk.modules).some(id => posix(id).endsWith('/libs/js-sha256.mjs')));
+                if (includesSha) {
+                    const notice = fs.readFileSync(path.join(outputRoot, 'libs/js-sha256.LICENSE.txt'), 'utf8').replaceAll('\r\n', '\n').trim();
+                    license.source += `\n\n## js-sha256\n\n\`\`\`text\n${notice}\n\`\`\`\n`;
+                }
+            }
             const manifest = { buildId: '', entries: {}, resources: {}, pages };
             const audit = {};
             const cssFor = (chunk, visited = new Set()) => {

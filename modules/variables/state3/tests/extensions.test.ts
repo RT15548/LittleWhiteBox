@@ -290,7 +290,7 @@ async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[])
         window:{xiaobaixAgent:{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
             toolResult:(call:{id:string},value:Json)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify(value)}),dispose(){}})}},
     });
-    const updater=factory({service:h.service,adapter:{...h.adapter,submissionBasis:()=>digest(h.saved())},available(){}});
+    const updater=factory({service:h.service,adapter:h.adapter,available(){}});
     return {...h,tasks,updater};
 }
 const response=(calls:{name:string;arguments:string;id?:string}[]):AgentChatResult=>({completion:'complete',truncated:false,text:'',toolCalls:calls,

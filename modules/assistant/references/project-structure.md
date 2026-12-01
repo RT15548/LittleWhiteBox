@@ -104,7 +104,7 @@ LittleWhiteBox/
 
 ## 小白助手补充入口
 
-- 助手自身的分层、session、`[Current context]` / `[Current plans]`、`Plan*` / `DelegateRun`：`modules/assistant/ARCHITECTURE.md`。
+- 助手自身的分层、session、请求前缀与缓存、`Plan*` / `DelegateRun`：`modules/assistant/ARCHITECTURE.md`。
 - STscript 语法、参数系统、转义规则与具体命令：`modules/assistant/references/stscript-reference.md`。
 - SillyTavern 前端 API：`modules/assistant/references/sillytavern-javascript-api-reference.md`。
 - 具体代码文件：先进入上方对应职责目录，用 `Glob` 按路径模式查找，或用 `Grep` 按名称/符号检索；不要把本导航树当作文件清单。

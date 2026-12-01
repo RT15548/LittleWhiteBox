@@ -6,7 +6,7 @@ export const SET_CARD_AVATAR_ACTION = 'setAvatar';
 
 export const CARD_SKILL = Object.freeze({
     id: 'builtin-card-files', title: '小白X角色卡制作',
-    summary: 'CardFlow: keep design decisions and open questions in design.md while discussing, prototyping or building to the user\'s current goal. CardFiles edits character-card content and can set its cover (avatar) from a workspace image. Read builtin-card-frontend for presentation and builtin-state3 or builtin-state2 for gameplay state.',
+    summary: 'Write or revise characters, world settings, dialogue, greetings and narrative style; create or edit character cards. Supports brainstorming and drafting directly in conversation as well as working with card files. The skill covers content writing, prompt organization, CardFlow design notes and card writeback. Read builtin-card-frontend for presentation and builtin-state3 or builtin-state2 for gameplay state.',
     path: 'modules/card-workspace/skill/SKILL.md',
     tools: [CARD_FILES, CARD_ASSETS],
 });

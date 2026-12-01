@@ -236,7 +236,7 @@ Acceptance: send text containing a pipe and macro-shaped text through the normal
 
 | 规则需要什么结果 | 使用方式 |
 | --- | --- |
-| 改变模型此时看到的描写、信息或规则 | `condition` + `display`，例如同一人物不同好感阶段的行为 |
+| 改变模型此时看到的描写、信息或规则 | `condition` + `display`，例如同一人物在不同关系阶段的现状 |
 | 条件成立后执行确定的操作 | `condition` + `js_execute`，`display` 可以留空；JS 可调用已核实的接口或通过 `STscript(...)` 调用酒馆命令 |
 | 本轮叙事与回合后操作配套 | 同一事件同时写 `display` 和 `js_execute`，例如提供解锁事件的叙述依据，并在本轮成功后记录已触发 |
 

@@ -22,9 +22,8 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
     const definitions = new WeakMap<object, Compiled>();
     const assertCurrent = (snapshot: S) => { if (!adapter.isCurrent(snapshot)) {reject('stale-target');} };
     async function authorize({ signal, stage }: RunOptions = {}) {
-        const snapshot = adapter.capture();
         await (extensionHost?.requestAuthorization ?? extensionHost?.authorize)?.(adapter.bundle(), signal, stage);
-        assertCurrent(snapshot); signal?.throwIfAborted();
+        signal?.throwIfAborted();
     }
     async function checkRestoration(state: Json, signal?: AbortSignal) {
         try {
@@ -131,7 +130,7 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
                 assertCurrent(snapshot); adapter.assertMutable(snapshot);
                 const activeSignal = mergeAbortSignals(signal, runSignal) ?? undefined;
                 if (!preview && prepared !== undefined) {reject('prepared-preview-only');}
-                if (!preview) {await authorize({ signal: activeSignal, stage: updateStage });}
+                if (!preview) {await authorize({ signal: activeSignal, stage: updateStage }); assertCurrent(snapshot);}
                 if (!preview && replace && snapshot.lastReceiptIndex >= snapshot.index) {
                     consumed = true;
                     const rolledBack = await rollback({ index: snapshot.index, signal: activeSignal });
@@ -207,8 +206,7 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
                 if (!greeting.opening) {reject('opening-start-required');}
                 snapshot = greeting;
             }
-            await authorize({ signal });
-            assertCurrent(snapshot); signal?.throwIfAborted();
+            await authorize({ signal }); assertCurrent(snapshot);
             const existing = snapshot.state as JsonObject;
             const base = { ...clone(compiled.definition.initial), ...Object.fromEntries(variableRoots(compiled.definition)
                 .filter(root => Object.hasOwn(existing, root)).map(root => [root, clone(existing[root])])) };
@@ -230,8 +228,7 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
             const snapshot = adapter.capture(0), history = snapshot.history;
             if (history?.openingMode !== 'per-swipe' || !snapshot.opening || snapshot.records[0]?.entries.some(isOpeningReceipt)) {return;}
             const compiled = compileDefinition(adapter.bundle());
-            await authorize({ signal });
-            assertCurrent(snapshot); signal?.throwIfAborted();
+            await authorize({ signal }); assertCurrent(snapshot);
             const start = initialState(compiled.definition, snapshot.target.swipeId, snapshot.state as JsonObject);
             const result = await settle(compiled, start, [], { signal, initialize: true });
             if (!result.ok) {return result;}

@@ -1,20 +1,17 @@
 import { pullModelsForProvider } from '../model-list.js';
 export { pullModelsForProvider } from '../model-list.js';
 import {
-    AGENT_JSAPI_PERMISSION_OPTIONS,
-    AGENT_PERMISSION_MODE_OPTIONS,
     AGENT_SETTINGS_CONFIG_VERSION,
     DEFAULT_PRESET_NAME,
+    LOGISTICS_API_LABEL,
     buildDefaultPreset,
     normalizeAgentConfig,
-    normalizeJsApiPermission,
     normalizeMaxTokens,
     normalizeAgentPreset,
-    normalizePermissionMode,
     normalizePresetName,
 } from '../config.js';
 import {
-    AGENT_REQUEST_TIMEOUT_MS,
+    resolveAgentPreset,
     TOOL_MODE_OPTIONS,
     getProviderLabel,
     normalizeTemperature,
@@ -24,7 +21,6 @@ import {
     getReasoningEffortOptions,
     getReasoningModeOptions,
     resolveReasoningCapability,
-    resolveRuntimeReasoning,
 } from '../reasoning-capabilities.js';
 import {
     normalizeReasoningConfig,
@@ -32,11 +28,12 @@ import {
 } from '../reasoning-config.js';
 import { WEB_PROVIDERS, normalizeWebSettings } from '../web/settings.js';
 import { bindWebSettingsGuide, readWebSettingsForm, syncWebSettingsForm } from './web-settings.js';
-import { getModelListAuthOptions, normalizeModelListAuth, supportsModelListAuth } from '../model-list-auth.js';
+import { connectionFieldPrefix, isToolModeProvider, syncBaseUrlHint, syncModelListAuthControls } from './connection-fields.js';
 import { SAMPLING_PARAMETERS, normalizeSampling } from '../sampling.js';
 import { readSamplingForm, syncSamplingForm, bindSamplingSettings, validateSamplingForm } from './sampling-settings.js';
-import { normalizeVertexConfig, vertexRuntimeFields, VERTEX_PROVIDER } from '../vertex-config.js';
+import { normalizeVertexConfig, VERTEX_PROVIDER } from '../vertex-config.js';
 import { readVertexSettings, syncVertexSettings, bindVertexSettings } from './vertex-settings.js';
+import { syncHostedProviderHint } from './settings-markup.js';
 
 function refillSelect(select, options, placeholderLabel = '') {
     select.replaceChildren();
@@ -87,16 +84,8 @@ function buildReasoningDraftFields(providerConfig = {}) {
     };
 }
 
-function normalizeReasoningDraft(source = {}) {
-    return normalizeReasoningConfig(source);
-}
-
 function normalizeConfigPage(value = '') {
-    return value === 'delegate' ? 'delegate' : 'main';
-}
-
-function isToolModeProvider(provider = '') {
-    return provider === 'openai-compatible' || provider === 'sillytavern-openai-compatible';
+    return value === 'delegate' || value === 'logistics' ? value : 'main';
 }
 
 function defaultDescribeError(error) {
@@ -179,7 +168,7 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function getProviderStateKey(provider, scope = 'main') {
         const normalizedProvider = String(provider || '').trim() || 'openai-compatible';
-        return scope === 'delegate' ? `delegate:${normalizedProvider}` : normalizedProvider;
+        return scope === 'main' ? normalizedProvider : `${scope}:${normalizedProvider}`;
     }
 
     function getPullState(provider, scope = 'main') {
@@ -212,32 +201,6 @@ export function createAgentSettingsPanel(deps = {}) {
         return Object.keys(presets)[0] || DEFAULT_PRESET_NAME;
     }
 
-    function buildDelegateDraftFromPreset(presetName, preset) {
-        const normalizedPresetName = resolveExistingPresetName(presetName, DEFAULT_PRESET_NAME);
-        const sourcePreset = preset && typeof preset === 'object' ? preset : buildDefaultPreset();
-        const delegateProvider = sourcePreset.provider || 'openai-compatible';
-        const delegateProviderConfig = normalizeAgentPreset(sourcePreset);
-        const reasoningFields = buildReasoningDraftFields(delegateProviderConfig);
-        return {
-            delegatePresetName: normalizedPresetName,
-            delegateProvider,
-            delegateBaseUrl: String(delegateProviderConfig.baseUrl || ''),
-            delegateModel: String(delegateProviderConfig.model || ''),
-            delegateApiKey: String(delegateProviderConfig.apiKey || ''),
-            delegateVertex: normalizeVertexConfig(delegateProviderConfig.vertex),
-            delegateModelListAuth: delegateProviderConfig.modelListAuth,
-            delegateTemperature: normalizeTemperature(delegateProviderConfig.temperature, 1),
-            delegateMaxTokens: normalizeMaxTokens(delegateProviderConfig.maxTokens),
-            delegateSendTemperature: shouldSendTemperature(delegateProviderConfig),
-            delegateReasoningMode: reasoningFields.reasoningMode,
-            delegateReasoningEffort: reasoningFields.reasoningEffort,
-            delegateReasoningBudgetTokens: reasoningFields.reasoningBudgetTokens,
-            delegateToolMode: delegateProviderConfig.toolMode || 'native',
-            delegateImageInput: delegateProviderConfig.imageInput,
-            delegateSampling: normalizeSampling(delegateProviderConfig.sampling),
-        };
-    }
-
     function buildProviderDraftFields(preset = {}) {
         const providerConfig = normalizeAgentPreset(preset);
         const reasoningFields = buildReasoningDraftFields(providerConfig);
@@ -266,16 +229,14 @@ export function createAgentSettingsPanel(deps = {}) {
         const delegateSource = sourceConfig?.delegateConfig && typeof sourceConfig.delegateConfig === 'object'
             ? sourceConfig.delegateConfig
             : ((sourceConfig?.presets || {})[delegatePresetName] || sourcePreset);
-        const delegateDraft = buildDelegateDraftFromPreset(delegatePresetName, delegateSource);
         return {
             currentPresetName: normalizedPresetName,
             presetDraftName: normalizedPresetName,
             provider,
             ...providerDraftFields,
             ...normalizeWebSettings(sourceConfig),
-            permissionMode: normalizePermissionMode(sourcePreset.permissionMode),
-            jsApiPermission: normalizeJsApiPermission(sourceConfig?.jsApiPermission),
-            ...delegateDraft,
+            delegatePresetName,
+            delegateConfig: normalizeAgentPreset(delegateSource),
         };
     }
 
@@ -287,109 +248,46 @@ export function createAgentSettingsPanel(deps = {}) {
         return state.configDraft;
     }
 
-    function readDraftFromForm(root, providerOverrides = {}) {
+    // The independent logistics draft survives switching a main preset or saving another role.
+    let logisticsDraft;
+    function formPreset(scope, draft = ensureConfigDraft()) {
+        if (scope === 'logistics') return logisticsDraft ?? state.config?.logisticsConfig ?? buildDefaultPreset();
+        if (scope === 'delegate') return draft.delegateConfig;
+        return { provider: draft.provider, ...buildProviderConfigFromDraft(draft) };
+    }
+
+    function readPresetFields(root, scope, previous = formPreset(scope), providerOverride) {
+        const field = name => root.querySelector(`#${connectionFieldPrefix(scope)}-${name}`);
+        if (!field('provider')) return previous;
+        const provider = providerOverride || field('provider').value;
+        return normalizeAgentPreset({
+            provider, baseUrl: field('base-url').value.trim(), model: field('model').value.trim(), apiKey: field('api-key').value.trim(),
+            vertex: readVertexSettings(root, previous.vertex, scope),
+            modelListAuth: field('model-list-auth').value || previous.modelListAuth,
+            temperature: normalizeTemperature(field('temperature')?.value, previous.temperature),
+            sendTemperature: field('send-temperature')?.checked ?? previous.sendTemperature,
+            sampling: readSamplingForm(root, provider, previous.sampling, scope),
+            maxTokens: normalizeMaxTokens(field('max-tokens').value, previous.maxTokens),
+            toolMode: field('tool-mode').value || previous.toolMode,
+            imageInput: field('model-image-input')?.checked ?? previous.imageInput,
+            reasoning: { mode: field('reasoning-mode').value, effort: field('reasoning-effort').value, budgetTokens: field('reasoning-budget').value },
+        });
+    }
+
+    function readDraftFromForm(root) {
         const draft = ensureConfigDraft();
-        const provider = providerOverrides.provider
-            || root.querySelector('#xb-assistant-provider')?.value
-            || draft.provider
-            || 'openai-compatible';
-        const delegateProvider = providerOverrides.delegateProvider
-            || root.querySelector('#xb-assistant-delegate-provider')?.value
-            || draft.delegateProvider
-            || 'openai-compatible';
-        const baseUrl = root.querySelector('#xb-assistant-base-url')?.value.trim() || '';
-        const model = root.querySelector('#xb-assistant-model')?.value.trim() || '';
-        const delegateBaseUrl = root.querySelector('#xb-assistant-delegate-base-url')?.value.trim()
-            ?? draft.delegateBaseUrl
-            ?? '';
-        const delegateModel = root.querySelector('#xb-assistant-delegate-model')?.value.trim()
-            ?? draft.delegateModel
-            ?? '';
-        const reasoning = normalizeReasoningDraft({
-            mode: root.querySelector('#xb-assistant-reasoning-mode')?.value || draft.reasoningMode,
-            effort: root.querySelector('#xb-assistant-reasoning-effort')?.value ?? draft.reasoningEffort,
-            budgetTokens: root.querySelector('#xb-assistant-reasoning-budget')?.value
-                ?? draft.reasoningBudgetTokens,
-        });
-        const delegateReasoning = normalizeReasoningDraft({
-            mode: root.querySelector('#xb-assistant-delegate-reasoning-mode')?.value
-                || draft.delegateReasoningMode,
-            effort: root.querySelector('#xb-assistant-delegate-reasoning-effort')?.value
-                ?? draft.delegateReasoningEffort,
-            budgetTokens: root.querySelector('#xb-assistant-delegate-reasoning-budget')?.value
-                ?? draft.delegateReasoningBudgetTokens,
-        });
-        const providerConfig = {
-            baseUrl,
-            model,
-            apiKey: root.querySelector('#xb-assistant-api-key')?.value.trim() || '',
-            vertex: readVertexSettings(root, draft.vertex),
-            modelListAuth: root.querySelector('#xb-assistant-model-list-auth')?.value ?? draft.modelListAuth,
-            temperature: normalizeTemperature(root.querySelector('#xb-assistant-temperature')?.value, draft.temperature ?? 1),
-            maxTokens: normalizeMaxTokens(root.querySelector('#xb-assistant-max-tokens')?.value, draft.maxTokens),
-            sendTemperature: root.querySelector('#xb-assistant-send-temperature')?.checked ?? Boolean(draft.sendTemperature ?? true),
-            reasoning,
-            toolMode: root.querySelector('#xb-assistant-tool-mode')?.value || draft.toolMode,
-            imageInput: root.querySelector('#xb-assistant-model-image-input')?.checked ?? draft.imageInput !== false,
-            sampling: readSamplingForm(root, provider, draft.sampling),
-        };
-        const delegateProviderConfig = {
-            baseUrl: delegateBaseUrl,
-            model: delegateModel,
-            apiKey: root.querySelector('#xb-assistant-delegate-api-key')?.value.trim() ?? draft.delegateApiKey ?? '',
-            vertex: readVertexSettings(root, draft.delegateVertex, 'delegate'),
-            modelListAuth: root.querySelector('#xb-assistant-delegate-model-list-auth')?.value ?? draft.delegateModelListAuth,
-            temperature: normalizeTemperature(root.querySelector('#xb-assistant-delegate-temperature')?.value, draft.delegateTemperature ?? 1),
-            maxTokens: normalizeMaxTokens(root.querySelector('#xb-assistant-delegate-max-tokens')?.value, draft.delegateMaxTokens),
-            sendTemperature: root.querySelector('#xb-assistant-delegate-send-temperature')?.checked ?? Boolean(draft.delegateSendTemperature ?? true),
-            reasoning: delegateReasoning,
-            toolMode: root.querySelector('#xb-assistant-delegate-tool-mode')?.value || draft.delegateToolMode,
-            imageInput: root.querySelector('#xb-assistant-delegate-model-image-input')?.checked ?? draft.delegateImageInput !== false,
-            sampling: readSamplingForm(root, delegateProvider, draft.delegateSampling, 'delegate'),
-        };
+        const main = readPresetFields(root, 'main');
         return {
-            ...draft,
-            currentPresetName: draft.currentPresetName,
+            ...draft, provider: main.provider, ...buildProviderDraftFields(main),
             presetDraftName: normalizePresetName(root.querySelector('#xb-assistant-preset-name')?.value),
-            provider,
-            baseUrl: providerConfig.baseUrl,
-            model: providerConfig.model,
-            apiKey: providerConfig.apiKey,
-            vertex: normalizeVertexConfig(providerConfig.vertex),
-            modelListAuth: providerConfig.modelListAuth,
-            temperature: providerConfig.temperature,
-            maxTokens: providerConfig.maxTokens,
-            sendTemperature: providerConfig.sendTemperature,
-            reasoningMode: providerConfig.reasoning.mode,
-            reasoningEffort: providerConfig.reasoning.effort || '',
-            reasoningBudgetTokens: providerConfig.reasoning.budgetTokens,
-            toolMode: providerConfig.toolMode || draft.toolMode || 'native',
-            imageInput: providerConfig.imageInput,
-            sampling: providerConfig.sampling,
             ...readWebSettingsForm(root, draft),
-            permissionMode: normalizePermissionMode(root.querySelector('#xb-assistant-permission-mode')?.value || draft.permissionMode),
-            jsApiPermission: normalizeJsApiPermission(root.querySelector('#xb-assistant-jsapi-permission')?.value || draft.jsApiPermission),
             delegatePresetName: resolveExistingPresetName(root.querySelector('#xb-assistant-delegate-preset-select')?.value || draft.delegatePresetName, draft.currentPresetName),
-            delegateProvider,
-            delegateBaseUrl: delegateProviderConfig.baseUrl,
-            delegateModel: delegateProviderConfig.model,
-            delegateApiKey: delegateProviderConfig.apiKey,
-            delegateVertex: normalizeVertexConfig(delegateProviderConfig.vertex),
-            delegateModelListAuth: delegateProviderConfig.modelListAuth,
-            delegateTemperature: delegateProviderConfig.temperature,
-            delegateMaxTokens: delegateProviderConfig.maxTokens,
-            delegateSendTemperature: delegateProviderConfig.sendTemperature,
-            delegateReasoningMode: delegateProviderConfig.reasoning.mode,
-            delegateReasoningEffort: delegateProviderConfig.reasoning.effort || '',
-            delegateReasoningBudgetTokens: delegateProviderConfig.reasoning.budgetTokens,
-            delegateToolMode: delegateProviderConfig.toolMode || draft.delegateToolMode || 'native',
-            delegateImageInput: delegateProviderConfig.imageInput,
-            delegateSampling: delegateProviderConfig.sampling,
+            delegateConfig: readPresetFields(root, 'delegate'),
         };
     }
 
-    function syncConfigDraft(root, providerOverrides = {}) {
-        state.configDraft = readDraftFromForm(root, providerOverrides);
+    function syncConfigDraft(root) {
+        state.configDraft = readDraftFromForm(root);
         state.configDirty = true;
         return state.configDraft;
     }
@@ -415,98 +313,11 @@ export function createAgentSettingsPanel(deps = {}) {
         };
     }
 
-    function buildDelegateProviderConfigFromDraft(draft = ensureConfigDraft()) {
-        return {
-            baseUrl: String(draft.delegateBaseUrl || ''),
-            model: String(draft.delegateModel || ''),
-            apiKey: String(draft.delegateApiKey || ''),
-            vertex: normalizeVertexConfig(draft.delegateVertex),
-            modelListAuth: draft.delegateModelListAuth,
-            temperature: normalizeTemperature(draft.delegateTemperature, 1),
-            maxTokens: normalizeMaxTokens(draft.delegateMaxTokens),
-            sendTemperature: Boolean(draft.delegateSendTemperature ?? true),
-            reasoning: normalizeReasoningConfig({
-                mode: draft.delegateReasoningMode,
-                effort: draft.delegateReasoningEffort,
-                budgetTokens: draft.delegateReasoningBudgetTokens,
-            }),
-            toolMode: draft.delegateToolMode,
-            imageInput: draft.delegateImageInput !== false,
-            sampling: normalizeSampling(draft.delegateSampling),
-        };
-    }
-
-    function buildDelegateConfigFromDraft(draft = ensureConfigDraft()) {
-        const provider = draft.delegateProvider || 'openai-compatible';
-        return {
-            provider,
-            ...buildDelegateProviderConfigFromDraft(draft),
-        };
-    }
-
-    function buildRuntimeProviderConfigFromDraft(draft = ensureConfigDraft()) {
-        return {
-            provider: draft.provider || 'openai-compatible',
-            baseUrl: draft.baseUrl || '',
-            model: draft.model || '',
-            apiKey: draft.apiKey || '',
-            ...vertexRuntimeFields(draft.provider, draft),
-            ...(supportsModelListAuth(draft.provider) ? { modelListAuth: normalizeModelListAuth(draft.modelListAuth, draft.provider) } : {}),
-            ...normalizeWebSettings(draft),
-            temperature: draft.sendTemperature === false ? undefined : normalizeTemperature(draft.temperature, 1),
-            sendTemperature: Boolean(draft.sendTemperature ?? true),
-            maxTokens: normalizeMaxTokens(draft.maxTokens),
-            timeoutMs: AGENT_REQUEST_TIMEOUT_MS,
-            toolMode: draft.toolMode || 'native',
-            sampling: normalizeSampling(draft.sampling),
-            reasoning: resolveRuntimeReasoning({
-                provider: draft.provider,
-                baseUrl: draft.baseUrl,
-                model: draft.model,
-                maxTokens: normalizeMaxTokens(draft.maxTokens),
-            }, {
-                mode: draft.reasoningMode,
-                effort: draft.reasoningEffort,
-                budgetTokens: draft.reasoningBudgetTokens,
-            }),
-        };
-    }
-
-    function buildDelegateRuntimeProviderConfigFromDraft(draft = ensureConfigDraft()) {
-        return {
-            provider: draft.delegateProvider || 'openai-compatible',
-            baseUrl: draft.delegateBaseUrl || '',
-            model: draft.delegateModel || '',
-            apiKey: draft.delegateApiKey || '',
-            ...vertexRuntimeFields(draft.delegateProvider, { baseUrl: draft.delegateBaseUrl, apiKey: draft.delegateApiKey, vertex: draft.delegateVertex }),
-            ...(supportsModelListAuth(draft.delegateProvider) ? { modelListAuth: normalizeModelListAuth(draft.delegateModelListAuth, draft.delegateProvider) } : {}),
-            ...normalizeWebSettings(draft),
-            temperature: draft.delegateSendTemperature === false ? undefined : normalizeTemperature(draft.delegateTemperature, 1),
-            sendTemperature: Boolean(draft.delegateSendTemperature ?? true),
-            maxTokens: normalizeMaxTokens(draft.delegateMaxTokens),
-            timeoutMs: AGENT_REQUEST_TIMEOUT_MS,
-            toolMode: draft.delegateToolMode || 'native',
-            sampling: normalizeSampling(draft.delegateSampling),
-            reasoning: resolveRuntimeReasoning({
-                provider: draft.delegateProvider,
-                baseUrl: draft.delegateBaseUrl,
-                model: draft.delegateModel,
-                maxTokens: normalizeMaxTokens(draft.delegateMaxTokens),
-            }, {
-                mode: draft.delegateReasoningMode,
-                effort: draft.delegateReasoningEffort,
-                budgetTokens: draft.delegateReasoningBudgetTokens,
-            }),
-        };
-    }
-
     function getActiveProviderConfig(options = {}) {
-        const draft = options.role === 'delegate'
-            ? ensureConfigDraft()
-            : ensureConfigDraft();
-        return options.role === 'delegate'
-            ? buildDelegateRuntimeProviderConfigFromDraft(draft)
-            : buildRuntimeProviderConfigFromDraft(draft);
+        const scope = options.role || 'main';
+        const draft = ensureConfigDraft();
+        const name = scope === 'delegate' ? draft.delegatePresetName : scope === 'logistics' ? LOGISTICS_API_LABEL : draft.currentPresetName;
+        return resolveAgentPreset(formPreset(scope), draft, name);
     }
 
     const imageBindings = new Set();
@@ -514,7 +325,7 @@ export function createAgentSettingsPanel(deps = {}) {
         const draft = ensureConfigDraft(), delegate = role === 'delegate';
         const { provider, baseUrl, model, apiKey, vertex } = getActiveProviderConfig({ role });
         return { recipient: JSON.stringify([delegate ? draft.delegatePresetName : draft.currentPresetName,
-            provider, baseUrl, model, apiKey, vertex]), enabled: (delegate ? draft.delegateImageInput : draft.imageInput) !== false };
+            provider, baseUrl, model, apiKey, vertex]), enabled: (delegate ? draft.delegateConfig.imageInput : draft.imageInput) !== false };
     }
 
     function bindImageInput({ role }) {
@@ -577,19 +388,8 @@ export function createAgentSettingsPanel(deps = {}) {
     }
 
     function syncReasoningControls(root, scope = 'main') {
-        const draft = ensureConfigDraft();
-        const delegate = scope === 'delegate';
-        const prefix = delegate ? '#xb-assistant-delegate-reasoning' : '#xb-assistant-reasoning';
-        const provider = delegate ? draft.delegateProvider : draft.provider;
-        const baseUrl = delegate ? draft.delegateBaseUrl : draft.baseUrl;
-        const model = delegate ? draft.delegateModel : draft.model;
-        const source = {
-            mode: delegate ? draft.delegateReasoningMode : draft.reasoningMode,
-            effort: delegate ? draft.delegateReasoningEffort : draft.reasoningEffort,
-            budgetTokens: delegate
-                ? draft.delegateReasoningBudgetTokens
-                : draft.reasoningBudgetTokens,
-        };
+        const { provider, baseUrl, model, reasoning: source } = formPreset(scope);
+        const prefix = `#${connectionFieldPrefix(scope)}-reasoning`;
         const capability = resolveReasoningCapability({ provider, baseUrl, model });
         const fields = buildReasoningDraftFields({
             baseUrl,
@@ -641,63 +441,19 @@ export function createAgentSettingsPanel(deps = {}) {
         const runtimeEl = root.querySelector('#xb-assistant-runtime');
         if (!runtimeEl) return;
         const draft = ensureConfigDraft();
-        const isDelegatePage = state.configPage === 'delegate';
-        const provider = isDelegatePage ? draft.delegateProvider : draft.provider;
-        const runtimeDraft = isDelegatePage
-            ? { ...draft, currentPresetName: '分身', provider }
-            : draft;
-        runtimeEl.textContent = buildRuntimeText(
-            runtimeDraft,
-            provider || 'openai-compatible',
-            isDelegatePage ? 'delegate' : 'main',
-        );
-    }
-
-    function syncModelListAuthControls(root, provider, value, scope = 'main') {
-        const prefix = scope === 'delegate' ? '#xb-assistant-delegate' : '#xb-assistant';
-        const wrap = root.querySelector(`${prefix}-model-list-auth-wrap`);
-        const select = root.querySelector(`${prefix}-model-list-auth`);
-        if (wrap) wrap.style.display = supportsModelListAuth(provider) ? '' : 'none';
-        if (select) {
-            syncSelectValue(select, getModelListAuthOptions(provider), value);
-        }
-    }
-
-    function syncBaseUrlHint(root, provider, scope = 'main') {
-        const prefix = scope === 'delegate' ? '#xb-assistant-delegate' : '#xb-assistant';
-        const hint = root.querySelector(`${prefix}-base-url-hint`);
-        if (hint) hint.hidden = provider !== 'google' && provider !== VERTEX_PROVIDER;
+        const scope = normalizeConfigPage(state.configPage);
+        const { provider } = formPreset(scope, draft);
+        const name = scope === 'delegate' ? '分身' : scope === 'logistics' ? LOGISTICS_API_LABEL : draft.currentPresetName;
+        runtimeEl.textContent = buildRuntimeText({ ...draft, currentPresetName: name, provider }, provider, scope);
     }
 
     function syncConfigToForm(root) {
         if (!state.config) return;
         syncConfigPage(root);
         const draft = ensureConfigDraft();
-        const provider = draft.provider || 'openai-compatible';
-        const pulledModels = getProviderModels(provider);
-        const delegateProvider = draft.delegateProvider || 'openai-compatible';
-        const delegatePulledModels = getProviderModels(delegateProvider, 'delegate');
-        const providerSelect = root.querySelector('#xb-assistant-provider');
-        const baseUrlInput = root.querySelector('#xb-assistant-base-url');
-        const modelInput = root.querySelector('#xb-assistant-model');
-        const apiKeyInput = root.querySelector('#xb-assistant-api-key');
-        const toolModeWrap = root.querySelector('#xb-assistant-tool-mode-wrap');
-        const toolModeSelect = root.querySelector('#xb-assistant-tool-mode');
-        const permissionModeSelect = root.querySelector('#xb-assistant-permission-mode');
-        const jsApiPermissionSelect = root.querySelector('#xb-assistant-jsapi-permission');
-        const pulledSelect = root.querySelector('#xb-assistant-model-pulled');
-        const maxTokensInput = root.querySelector('#xb-assistant-max-tokens');
         const presetSelect = root.querySelector('#xb-assistant-preset-select');
         const presetNameInput = root.querySelector('#xb-assistant-preset-name');
         const delegatePresetSelect = root.querySelector('#xb-assistant-delegate-preset-select');
-        const delegateProviderSelect = root.querySelector('#xb-assistant-delegate-provider');
-        const delegateBaseUrlInput = root.querySelector('#xb-assistant-delegate-base-url');
-        const delegateModelInput = root.querySelector('#xb-assistant-delegate-model');
-        const delegateApiKeyInput = root.querySelector('#xb-assistant-delegate-api-key');
-        const delegatePulledSelect = root.querySelector('#xb-assistant-delegate-model-pulled');
-        const delegateMaxTokensInput = root.querySelector('#xb-assistant-delegate-max-tokens');
-        const delegateToolModeWrap = root.querySelector('#xb-assistant-delegate-tool-mode-wrap');
-        const delegateToolModeSelect = root.querySelector('#xb-assistant-delegate-tool-mode');
         if ((!presetSelect && !(isListLayout && root.querySelector('#xb-assistant-preset-list'))) || !presetNameInput) return;
         const presetOptions = (state.config.presetNames || []).map((name) => ({ value: name, label: name }));
 
@@ -714,66 +470,35 @@ export function createAgentSettingsPanel(deps = {}) {
             delegatePresetSelect.value = resolveExistingPresetName(draft.delegatePresetName, draft.currentPresetName);
         }
         presetNameInput.value = draft.presetDraftName || draft.currentPresetName || DEFAULT_PRESET_NAME;
-        if (providerSelect) providerSelect.value = provider;
-        if (baseUrlInput) baseUrlInput.value = draft.baseUrl || '';
-        if (modelInput) modelInput.value = draft.model || '';
-        if (apiKeyInput) apiKeyInput.value = draft.apiKey || '';
-        syncVertexSettings(root, provider, draft.vertex);
-        syncBaseUrlHint(root, provider);
-        syncModelListAuthControls(root, provider, draft.modelListAuth);
-        if (maxTokensInput) maxTokensInput.value = String(normalizeMaxTokens(draft.maxTokens));
+        for (const scope of ['main', 'delegate', 'logistics']) {
+            const prefix = connectionFieldPrefix(scope);
+            const field = name => root.querySelector(`#${prefix}-${name}`);
+            if (!field('provider')) continue;
+            const preset = formPreset(scope, draft);
+            const { provider } = preset;
+            field('provider').value = provider;
+            syncHostedProviderHint(field('provider'));
+            field('base-url').value = preset.baseUrl;
+            field('model').value = preset.model;
+            field('api-key').value = preset.apiKey;
+            field('max-tokens').value = String(preset.maxTokens);
+            syncVertexSettings(root, provider, preset.vertex, scope);
+            syncBaseUrlHint(root, provider, scope);
+            syncModelListAuthControls(root, provider, preset.modelListAuth, scope);
+            field('tool-mode-wrap').style.display = isToolModeProvider(provider) ? '' : 'none';
+            refillSelect(field('tool-mode'), TOOL_MODE_OPTIONS);
+            field('tool-mode').value = preset.toolMode;
+            if (field('model-image-input')) field('model-image-input').checked = preset.imageInput;
+            syncReasoningControls(root, scope);
+            const models = getProviderModels(provider, scope);
+            refillSelect(field('model-pulled'), models.map(value => ({ value, label: value })), '手动填写');
+            field('model-pulled').value = models.includes(preset.model) ? preset.model : '';
+            syncInlinePullStatus(root, `#${prefix}-model-pull-status`, getPullState(provider, scope));
+            syncSamplingForm(root, preset, scope);
+        }
+        const logisticsModel = root.querySelector('[data-logistics-model]');
+        if (logisticsModel) logisticsModel.textContent = state.config.logisticsConfig?.model || '尚未配置';
         syncWebSettingsForm(root, draft);
-        if (toolModeWrap) toolModeWrap.style.display = isToolModeProvider(provider) ? '' : 'none';
-        if (toolModeSelect) {
-            refillSelect(toolModeSelect, TOOL_MODE_OPTIONS);
-            toolModeSelect.value = draft.toolMode || 'native';
-        }
-        const imageInputToggle = root.querySelector('#xb-assistant-model-image-input');
-        if (imageInputToggle) imageInputToggle.checked = draft.imageInput !== false;
-        if (permissionModeSelect) {
-            refillSelect(permissionModeSelect, AGENT_PERMISSION_MODE_OPTIONS);
-            permissionModeSelect.value = normalizePermissionMode(draft.permissionMode);
-        }
-        if (jsApiPermissionSelect) {
-            refillSelect(jsApiPermissionSelect, AGENT_JSAPI_PERMISSION_OPTIONS);
-            jsApiPermissionSelect.value = normalizeJsApiPermission(draft.jsApiPermission);
-        }
-        syncReasoningControls(root);
-        if (pulledSelect) {
-            refillSelect(pulledSelect, pulledModels.map((model) => ({ value: model, label: model })), '手动填写');
-            pulledSelect.value = pulledModels.includes(draft.model) ? draft.model : '';
-        }
-        if (delegateProviderSelect) delegateProviderSelect.value = delegateProvider;
-        if (delegateBaseUrlInput) delegateBaseUrlInput.value = draft.delegateBaseUrl || '';
-        if (delegateModelInput) delegateModelInput.value = draft.delegateModel || '';
-        if (delegateApiKeyInput) delegateApiKeyInput.value = draft.delegateApiKey || '';
-        syncVertexSettings(root, delegateProvider, draft.delegateVertex, 'delegate');
-        syncBaseUrlHint(root, delegateProvider, 'delegate');
-        syncModelListAuthControls(root, delegateProvider, draft.delegateModelListAuth, 'delegate');
-        if (delegateMaxTokensInput) delegateMaxTokensInput.value = String(normalizeMaxTokens(draft.delegateMaxTokens));
-        if (delegateToolModeWrap) {
-            delegateToolModeWrap.style.display = isToolModeProvider(delegateProvider) ? '' : 'none';
-        }
-        if (delegateToolModeSelect) {
-            refillSelect(delegateToolModeSelect, TOOL_MODE_OPTIONS);
-            delegateToolModeSelect.value = draft.delegateToolMode || 'native';
-        }
-        const delegateImageInputToggle = root.querySelector('#xb-assistant-delegate-model-image-input');
-        if (delegateImageInputToggle) delegateImageInputToggle.checked = draft.delegateImageInput !== false;
-        syncReasoningControls(root, 'delegate');
-        if (delegatePulledSelect) {
-            refillSelect(delegatePulledSelect, delegatePulledModels.map((model) => ({ value: model, label: model })), '手动填写');
-            delegatePulledSelect.value = delegatePulledModels.includes(draft.delegateModel) ? draft.delegateModel : '';
-        }
-        syncInlinePullStatus(root, '#xb-assistant-model-pull-status', getPullState(provider));
-        syncInlinePullStatus(root, '#xb-assistant-delegate-model-pull-status', getPullState(delegateProvider, 'delegate'));
-
-        syncSamplingForm(root, draft);
-        syncSamplingForm(root, {
-            provider: draft.delegateProvider, temperature: draft.delegateTemperature,
-            sendTemperature: draft.delegateSendTemperature, sampling: draft.delegateSampling,
-        }, 'delegate');
-
         syncRuntimeText(root);
     }
 
@@ -1020,12 +745,12 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function postSaveConfig(payload) {
         if (typeof saveConfig !== 'function') return;
-        const result = saveConfig(payload);
-        if (result && typeof result.catch === 'function') {
-            result.catch((error) => {
-                showToast?.(describeError(error));
-            });
-        }
+        Promise.resolve(saveConfig(payload)).then(outcome => {
+            if (outcome) completePresetSave(payload.requestId, outcome);
+        }).catch(error => {
+            completePresetSave(payload.requestId, { ok: false });
+            showToast?.(describeError(error));
+        });
     }
 
     function bindInputVisibilityToggle(root, buttonSelector, inputSelector) {
@@ -1040,7 +765,6 @@ export function createAgentSettingsPanel(deps = {}) {
         return {
             configVersion: AGENT_SETTINGS_CONFIG_VERSION,
             workspaceFileName: config?.workspaceFileName || '',
-            jsApiPermission: normalizeJsApiPermission(config?.jsApiPermission),
             ...normalizeWebSettings(config),
             currentPresetName: config?.currentPresetName || DEFAULT_PRESET_NAME,
             delegatePresetName: config?.delegatePresetName || config?.currentPresetName || DEFAULT_PRESET_NAME,
@@ -1074,7 +798,6 @@ export function createAgentSettingsPanel(deps = {}) {
         return {
             ...currentPreset,
             provider: draft.provider,
-            permissionMode: normalizePermissionMode(draft.permissionMode),
             ...buildProviderConfigFromDraft(draft),
         };
     }
@@ -1083,11 +806,10 @@ export function createAgentSettingsPanel(deps = {}) {
         const nextPresetName = normalizePresetName(options.presetName || draft.presetDraftName);
         return {
             ...state.config,
-            jsApiPermission: normalizeJsApiPermission(draft.jsApiPermission),
             ...normalizeWebSettings(draft),
             currentPresetName: nextPresetName,
             delegatePresetName: resolveExistingPresetName(draft.delegatePresetName, nextPresetName),
-            delegateConfig: buildDelegateConfigFromDraft(draft),
+            delegateConfig: draft.delegateConfig,
             delegateConfigured: options.configureDelegate === true || state.config?.delegateConfigured === true,
             presets: { ...state.config?.presets, [nextPresetName]: presetFromDraft(draft) },
         };
@@ -1109,9 +831,13 @@ export function createAgentSettingsPanel(deps = {}) {
         state.configDirty = configFormFingerprint(configFromDraft(ensureConfigDraft())) !== configFormFingerprint(saved);
     }
 
+    function validChatSampling(root) {
+        return [...root.querySelectorAll('[data-config-page-panel]:not([data-config-page-panel="logistics"])')].every(validateSamplingForm);
+    }
+
     function saveConfigFromForm(root, options = {}) {
         if (guardPresetBusy()) return;
-        if (!validateSamplingForm(root)) return;
+        if (!validChatSampling(root)) return;
         const draft = syncConfigDraft(root);
         const nextPresetName = normalizePresetName(options.presetName || draft.presetDraftName);
         const currentPresetName = normalizePresetName(draft.currentPresetName || state.config?.currentPresetName || DEFAULT_PRESET_NAME);
@@ -1133,7 +859,7 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function createPresetFromForm(root) {
         if (guardPresetBusy()) return;
-        if (!validateSamplingForm(root)) return;
+        if (!validChatSampling(root)) return;
         const draft = syncConfigDraft(root);
         const nextPresetName = promptForPresetName('输入新预设名称：', `${draft.currentPresetName || DEFAULT_PRESET_NAME} 副本`);
         if (!nextPresetName) {
@@ -1161,15 +887,14 @@ export function createAgentSettingsPanel(deps = {}) {
         deletePreset(root, draft.currentPresetName);
     }
 
-    // 切换预设时把草稿里的全局项（Web 设置 / JS 权限 / 分身）带进 state.config，预设内容则换成目标预设的已保存内容。
+    // 切换预设时把草稿里的全局项（Web 设置 / 分身）带进 state.config，预设内容则换成目标预设的已保存内容。
     function buildSelectionConfig(draft, nextPresetName, baseConfig = state.config) {
         return normalizeAgentConfig({
             ...baseConfig,
             ...normalizeWebSettings(draft),
-            jsApiPermission: normalizeJsApiPermission(draft.jsApiPermission),
             currentPresetName: nextPresetName,
             delegatePresetName: resolveExistingPresetName(draft.delegatePresetName, nextPresetName, baseConfig.presets),
-            delegateConfig: buildDelegateConfigFromDraft(draft),
+            delegateConfig: draft.delegateConfig,
         });
     }
 
@@ -1186,23 +911,68 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function bindSettingsPanelEvents(root) {
         if (!root?.querySelector?.('#xb-assistant-provider')) return;
-        bindVertexSettings(root, () => {
-            const draft = syncConfigDraft(root);
-            syncVertexSettings(root, draft.provider, draft.vertex);
-            syncVertexSettings(root, draft.delegateProvider, draft.delegateVertex, 'delegate');
-        }, showToast);
-
-        root.querySelector('#xb-assistant-provider')?.addEventListener('change', (event) => {
-            const nextProvider = event.currentTarget.value;
-            const previousProvider = ensureConfigDraft().provider;
-            const draft = syncConfigDraft(root, { provider: previousProvider });
-            state.configDraft = {
-                ...draft,
-                provider: nextProvider,
+        for (const scope of ['main', 'delegate', 'logistics']) {
+            const field = name => root.querySelector(`#${connectionFieldPrefix(scope)}-${name}`);
+            if (!field('provider')) continue;
+            const capture = () => {
+                if (scope === 'logistics') logisticsDraft = readPresetFields(root, scope);
+                else syncConfigDraft(root);
             };
-            requestConfigFormSync();
-            render?.();
-        });
+            const updateCapability = () => { capture(); syncReasoningControls(root, scope); syncRuntimeText(root); };
+            bindVertexSettings(root, () => {
+                capture();
+                const preset = formPreset(scope);
+                syncVertexSettings(root, preset.provider, preset.vertex, scope);
+            }, showToast, [scope]);
+            field('provider').addEventListener('change', () => {
+                const previous = formPreset(scope);
+                const preset = { ...readPresetFields(root, scope, previous, previous.provider), provider: field('provider').value };
+                if (scope === 'logistics') logisticsDraft = preset;
+                else if (scope === 'delegate') syncConfigDraft(root).delegateConfig = preset;
+                else Object.assign(syncConfigDraft(root), { provider: preset.provider, ...buildProviderDraftFields(preset) });
+                requestConfigFormSync();
+                render?.();
+            });
+            for (const name of ['model', 'base-url']) field(name)?.addEventListener('input', updateCapability);
+            for (const name of ['api-key', 'max-tokens', 'reasoning-budget']) field(name)?.addEventListener('input', capture);
+            for (const name of ['tool-mode', 'model-list-auth', 'reasoning-effort']) field(name)?.addEventListener('change', capture);
+            field('reasoning-mode')?.addEventListener('change', updateCapability);
+            field('model-pulled')?.addEventListener('change', () => {
+                if (!field('model-pulled').value) return;
+                field('model').value = field('model-pulled').value;
+                updateCapability();
+            });
+            bindInputVisibilityToggle(root, `#${connectionFieldPrefix(scope)}-toggle-key`, `#${connectionFieldPrefix(scope)}-api-key`);
+            field('model-image-input')?.addEventListener('change', () => {
+                capture();
+                if (scope !== 'logistics') {
+                    const policy = imagePolicy(scope);
+                    for (const update of imageBindings) update(scope, policy);
+                    render?.();
+                }
+            });
+            bindSamplingSettings(root, capture, scope);
+            field('pull-models')?.addEventListener('click', async () => {
+                collapseKeyboardBeforeRerender();
+                capture();
+                const config = getActiveProviderConfig({ role: scope });
+                const { provider } = config;
+                setPullState(provider, { status: 'loading', message: '正在拉取模型列表…' }, scope);
+                requestConfigFormSync();
+                render?.();
+                try {
+                    const models = await pullModels(config);
+                    setProviderModels(provider, models, scope);
+                    setPullState(provider, { status: 'success', message: `已拉取 ${models.length} 个模型` }, scope);
+                } catch (error) {
+                    setProviderModels(provider, [], scope);
+                    setPullState(provider, { status: 'error', message: describeError(error) }, scope);
+                }
+                requestConfigFormSync();
+                render?.();
+                clampWindowScrollAfterRender();
+            });
+        }
 
         root.querySelector('#xb-assistant-preset-select')?.addEventListener('change', (event) => {
             switchPreset(root, event.currentTarget.value);
@@ -1212,32 +982,6 @@ export function createAgentSettingsPanel(deps = {}) {
 
         root.querySelector('#xb-assistant-preset-name')?.addEventListener('input', () => {
             syncPresetDraftName(root);
-        });
-
-        root.querySelector('#xb-assistant-base-url')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root);
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-model')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root);
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-api-key')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-        });
-
-        for (const prefix of ['#xb-assistant', '#xb-assistant-delegate']) {
-            root.querySelector(`${prefix}-model-list-auth`)?.addEventListener('change', () => {
-                syncConfigDraft(root);
-            });
-        }
-
-        root.querySelector('#xb-assistant-max-tokens')?.addEventListener('input', () => {
-            syncConfigDraft(root);
         });
 
         bindWebSettingsGuide(root);
@@ -1250,116 +994,6 @@ export function createAgentSettingsPanel(deps = {}) {
             bindInputVisibilityToggle(root, `#xb-assistant-toggle-${id}-key`, `#xb-assistant-${id}-api-key`);
         }
 
-        root.querySelector('#xb-assistant-model-pulled')?.addEventListener('change', (event) => {
-            const value = event.currentTarget.value;
-            if (!value) return;
-            const modelInput = root.querySelector('#xb-assistant-model');
-            if (modelInput) modelInput.value = value;
-            syncConfigDraft(root);
-            syncReasoningControls(root);
-            syncRuntimeText(root);
-        });
-
-        bindInputVisibilityToggle(root, '#xb-assistant-toggle-key', '#xb-assistant-api-key');
-
-        root.querySelector('#xb-assistant-delegate-provider')?.addEventListener('change', (event) => {
-            const nextProvider = event.currentTarget.value;
-            const previousProvider = ensureConfigDraft().delegateProvider;
-            const draft = syncConfigDraft(root, { delegateProvider: previousProvider });
-            state.configDraft = {
-                ...draft,
-                delegateProvider: nextProvider,
-            };
-            requestConfigFormSync();
-            render?.();
-        });
-
-        root.querySelector('#xb-assistant-delegate-base-url')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root, 'delegate');
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-model')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root, 'delegate');
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-api-key')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-max-tokens')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-model-pulled')?.addEventListener('change', (event) => {
-            const value = event.currentTarget.value;
-            if (!value) return;
-            const modelInput = root.querySelector('#xb-assistant-delegate-model');
-            if (modelInput) modelInput.value = value;
-            syncConfigDraft(root);
-            syncReasoningControls(root, 'delegate');
-            syncRuntimeText(root);
-        });
-
-        bindInputVisibilityToggle(root, '#xb-assistant-delegate-toggle-key', '#xb-assistant-delegate-api-key');
-
-        root.querySelector('#xb-assistant-reasoning-mode')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root);
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-reasoning-effort')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-reasoning-budget')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-tool-mode')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-reasoning-mode')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-            syncReasoningControls(root, 'delegate');
-            syncRuntimeText(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-reasoning-effort')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-reasoning-budget')?.addEventListener('input', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-delegate-tool-mode')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
-        for (const selector of ['#xb-assistant-model-image-input', '#xb-assistant-delegate-model-image-input']) {
-            root.querySelector(selector)?.addEventListener('change', () => {
-                syncConfigDraft(root);
-                const role = selector.includes('-delegate-') ? 'delegate' : 'main';
-                const policy = imagePolicy(role);
-                for (const update of imageBindings) update(role, policy);
-                render?.();
-            });
-        }
-
-        root.querySelector('#xb-assistant-permission-mode')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
-        root.querySelector('#xb-assistant-jsapi-permission')?.addEventListener('change', () => {
-            syncConfigDraft(root);
-        });
-
         root.querySelector('#xb-assistant-delegate-preset-select')?.addEventListener('change', (event) => {
             const nextPresetName = resolveExistingPresetName(
                 event.currentTarget?.value,
@@ -1369,7 +1003,8 @@ export function createAgentSettingsPanel(deps = {}) {
             const draft = syncConfigDraft(root);
             state.configDraft = {
                 ...draft,
-                ...buildDelegateDraftFromPreset(nextPresetName, nextPreset),
+                delegatePresetName: nextPresetName,
+                delegateConfig: normalizeAgentPreset(nextPreset),
             };
             requestConfigFormSync();
             render?.();
@@ -1382,58 +1017,6 @@ export function createAgentSettingsPanel(deps = {}) {
                 syncConfigPage(root);
                 syncConfigToForm(root);
             });
-        });
-
-        root.querySelector('#xb-assistant-pull-models')?.addEventListener('click', async () => {
-            collapseKeyboardBeforeRerender();
-            syncConfigDraft(root);
-            requestConfigFormSync();
-            const providerConfig = getActiveProviderConfig();
-            setPullState(providerConfig.provider, { status: 'loading', message: '正在拉取模型列表…' });
-            render?.();
-            try {
-                const models = await pullModels(providerConfig);
-                setProviderModels(providerConfig.provider, models);
-                setPullState(providerConfig.provider, {
-                    status: 'success',
-                    message: `已拉取 ${models.length} 个模型`,
-                });
-            } catch (error) {
-                setProviderModels(providerConfig.provider, []);
-                setPullState(providerConfig.provider, {
-                    status: 'error',
-                    message: describeError(error),
-                });
-            }
-            requestConfigFormSync();
-            render?.();
-            clampWindowScrollAfterRender();
-        });
-
-        root.querySelector('#xb-assistant-delegate-pull-models')?.addEventListener('click', async () => {
-            collapseKeyboardBeforeRerender();
-            syncConfigDraft(root);
-            requestConfigFormSync();
-            const providerConfig = getActiveProviderConfig({ role: 'delegate' });
-            setPullState(providerConfig.provider, { status: 'loading', message: '正在拉取模型列表…' }, 'delegate');
-            render?.();
-            try {
-                const models = await pullModels(providerConfig);
-                setProviderModels(providerConfig.provider, models, 'delegate');
-                setPullState(providerConfig.provider, {
-                    status: 'success',
-                    message: `已拉取 ${models.length} 个模型`,
-                }, 'delegate');
-            } catch (error) {
-                setProviderModels(providerConfig.provider, [], 'delegate');
-                setPullState(providerConfig.provider, {
-                    status: 'error',
-                    message: describeError(error),
-                }, 'delegate');
-            }
-            requestConfigFormSync();
-            render?.();
-            clampWindowScrollAfterRender();
         });
 
         root.querySelector('#xb-assistant-new-preset')?.addEventListener('click', () => {
@@ -1455,7 +1038,28 @@ export function createAgentSettingsPanel(deps = {}) {
             });
         });
 
-        bindSamplingSettings(root, () => syncConfigDraft(root));
+        root.querySelector('#xb-assistant-logistics-save')?.addEventListener('click', () => {
+            const page = root.querySelector('[data-config-page-panel="logistics"]');
+            if (guardPresetBusy() || !validateSamplingForm(page)) return;
+            const model = page.querySelector('#xb-assistant-logistics-model');
+            model.required = true;
+            model.value = model.value.trim();
+            if (!model.reportValidity()) return;
+            logisticsDraft = readPresetFields(root, 'logistics');
+            const requestId = createRequestId('save-logistics');
+            const logisticsConfig = logisticsDraft;
+            pendingPresetSave = { requestId, complete(outcome) {
+                if (!outcome.ok) return;
+                const confirmed = outcome.config?.logisticsConfig ?? logisticsConfig;
+                presetBaseline = { ...getSavedConfig(), logisticsConfig: confirmed };
+                state.config = { ...state.config, logisticsConfig: confirmed };
+                presetOwned = state.config;
+                if (logisticsDraft === logisticsConfig) logisticsDraft = undefined;
+                requestConfigFormSync();
+                render?.();
+            } };
+            postSaveConfig({ requestId, config: { ...getSavedConfig(), logisticsConfig }, payload: { logisticsConfig } });
+        });
 
         root.querySelector('#xb-assistant-delete-preset')?.addEventListener('click', () => {
             deleteCurrentPreset(root);
@@ -1468,7 +1072,7 @@ export function createAgentSettingsPanel(deps = {}) {
         // Image input is an Assistant request policy, not a provider protocol field.
         isImageInputEnabled(options = {}) {
             const draft = ensureConfigDraft();
-            return (options.role === 'delegate' ? draft.delegateImageInput : draft.imageInput) !== false;
+            return (options.role === 'delegate' ? draft.delegateConfig.imageInput : draft.imageInput) !== false;
         },
         getActiveProviderConfigFromForm(root, options = {}) {
             state.configDraft = readDraftFromForm(root);

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
+import { installSelectValue } from './helpers/select-value.js';
+import { mergeSharedAgentSettings } from '../settings-repository.js';
 import { normalizeAgentConfig } from '../config.js';
 import { PROVIDER_OPTIONS, resolveActiveProviderConfig } from '../provider-resolution.js';
 import { createAgentSettingsPanel } from '../ui/settings-panel.js';
@@ -21,12 +23,7 @@ const preset = name => ({
 
 function fixture(t, overrides = {}, savedOk = true, markupOptions = {}) {
     const { document, window } = parseHTML(`<html><body>${buildAgentSettingsPanelMarkup(markupOptions)}</body></html>`);
-    const prototype = window.HTMLSelectElement.prototype;
-    const descriptor = Object.getOwnPropertyDescriptor(prototype, 'value');
-    Object.defineProperty(prototype, 'value', { configurable: true,
-        get() { return this.querySelector('option[selected]')?.value || ''; },
-        set(value) { this.querySelectorAll('option').forEach(option => option.toggleAttribute('selected', option.value === String(value))); },
-    });
+    installSelectValue(t, window);
     const globals = { document: globalThis.document, window: globalThis.window };
     Object.assign(globalThis, { document, window });
     let stored = normalizeAgentConfig({ currentPresetName: 'A', presets: {
@@ -38,12 +35,12 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}) {
     const panel = createAgentSettingsPanel({ state, render: () => panel.syncConfigToForm(document.body),
         saveConfig: ({ payload }) => {
             submitted = structuredClone(payload);
-            if (savedOk) stored = normalizeAgentConfig(JSON.parse(JSON.stringify(payload)));
+            if (savedOk) stored = normalizeAgentConfig(mergeSharedAgentSettings(stored, JSON.parse(JSON.stringify(payload))));
             return { ok: savedOk, config: stored };
         } });
     panel.syncConfigToForm(document.body); panel.bindSettingsPanelEvents(document.body);
-    t.after(() => { panel.destroy(); Object.defineProperty(prototype, 'value', descriptor); Object.assign(globalThis, globals); });
-    const field = (scope, name) => document.getElementById(`xb-assistant-${scope === 'delegate' ? 'delegate-' : ''}${name}`);
+    t.after(() => { panel.destroy(); Object.assign(globalThis, globals); });
+    const field = (scope, name) => document.getElementById(`xb-assistant-${scope === 'main' ? '' : `${scope}-`}${name}`);
     return { state, original, panel, stored: () => stored, submitted: () => submitted,
         edit(scope, name, value) {
             const input = field(scope, name); input.value = value;
@@ -142,3 +139,31 @@ for (const scope of ['main', 'delegate']) {
         });
     }
 }
+
+test('saving the complete logistics form changes only that API, including after reloading', async t => {
+    const h = fixture(t, {}, true, { showImageInput: true });
+    h.edit('main', 'model', 'unsaved-main');
+    h.edit('logistics', 'base-url', 'https://logistics.invalid');
+    h.edit('logistics', 'api-key', 'logistics-key');
+    h.edit('logistics', 'model', 'gpt-5');
+    h.edit('logistics', 'reasoning-mode', 'on');
+    h.edit('logistics', 'reasoning-effort', 'low');
+    h.edit('logistics', 'temperature', '0.35');
+    h.toggle('logistics', 'topP-enabled', true);
+    h.edit('logistics', 'topP', '0.63');
+    h.edit('logistics', 'max-tokens', '1850');
+    h.toggle('logistics', 'model-image-input', false);
+    h.field('logistics', 'model').reportValidity = () => true;
+    h.save('logistics'); await Promise.resolve();
+    assert.deepEqual(Object.keys(h.submitted()), ['logisticsConfig']);
+    assert.deepEqual(h.stored().presets, h.original.presets);
+    assert.deepEqual(h.stored().delegateConfig, h.original.delegateConfig);
+    assert.equal(h.field('main', 'model').value, 'unsaved-main');
+    h.reload();
+    const preset = h.stored().logisticsConfig;
+    assert.equal(preset.apiKey, 'logistics-key'); assert.equal(preset.baseUrl, 'https://logistics.invalid');
+    assert.equal(preset.temperature, 0.35); assert.deepEqual(preset.sampling.topP, { enabled: true, value: 0.63 });
+    assert.equal(preset.maxTokens, 1850); assert.equal(preset.imageInput, false);
+    assert.equal(preset.reasoning.mode, 'on'); assert.equal(preset.reasoning.effort, 'low');
+    assert.equal(h.field('logistics', 'model').value, 'gpt-5');
+});

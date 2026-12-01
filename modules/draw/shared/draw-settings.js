@@ -5,6 +5,8 @@ import { normalizeCharacterLibrary } from './character-library.js';
 import { normalizePlannerRetry } from './planner-retry.js';
 import { API_PRESET_COPY } from './api-presets-copy.js';
 import { DEFAULT_MESSAGE_FILTER_RULES, normalizeMessageFilterRules } from './message-filter-rules.js';
+import { holdNovelReferenceFiles, queueNovelReferenceCleanup, resumeNovelReferenceCleanup } from '../providers/novelai/character-reference-lifecycle.js';
+import { hasPendingNovelReferenceWork } from '../providers/novelai/character-reference-backend.js';
 
 const SERVER_FILE_KEY = 'settings';
 export const DEFAULT_SHARED_GALLERY_CACHE_DAYS = 3;
@@ -54,6 +56,7 @@ const NOVEL_DRAW_PROVIDER_SETTING_KEYS = new Set([
     'activeApiPresetId',
     'selectedParamsPresetId',
     'paramsPresets',
+    'vibeLibrary',
     'requestDelay',
     'autoLearnCharacters',
     'autoLearnMode',
@@ -177,6 +180,9 @@ export async function loadSharedDrawSettings() {
     }
 
     settingsLoaded = true;
+    if (typeof localStorage !== 'undefined') {
+        startNovelReferenceCleanup().catch(error => console.warn('[DrawSettings] 无法恢复角色参考图清理', error));
+    }
     return settingsCache;
 }
 
@@ -208,13 +214,37 @@ export async function updateDrawSettingsRootPersistent(mutator, { silent = true 
     return committed;
 }
 
+async function startNovelReferenceCleanup() {
+    const [{ getRequestHeaders }, { getCurrentUserHandle }] = await Promise.all([
+        import('../../../../../../../script.js'),
+        import('../../../../../../user.js'),
+    ]);
+    const storage = await getStorage();
+    resumeNovelReferenceCleanup({
+        getOwner: getCurrentUserHandle,
+        getHeaders: getRequestHeaders,
+        hasPendingWork: () => hasPendingNovelReferenceWork(getRequestHeaders),
+        async readBindings() {
+            const response = await fetch(`/user/files/${storage.filename}`, {
+                cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(5000), headers: getRequestHeaders(),
+            });
+            if (response.status === 404) return new Set();
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const saved = (await response.json())?.[SERVER_FILE_KEY];
+            if (!saved || !Array.isArray(saved.characterTags)) throw new Error('无法确认角色图库绑定');
+            return new Set(saved.characterTags.map(character => character.novelReferenceFile));
+        },
+    });
+}
+
 export async function updateSharedDrawSettingsPersistent(mutator, okText = '已保存', options = {}) {
-    const { notify = false, silent = true } = options;
+    const { notify = false, silent = true, editNovelReference = false } = options;
     if (!settingsLoaded || !settingsCache) {
         console.error('[DrawSettings] 配置尚未成功加载，拒绝保存');
         drawNotify.error('共享画图配置尚未成功加载，已禁止保存');
         return false;
     }
+    let releaseReferences;
     try {
         const committed = await updateDrawSettingsRootPersistent(async (saved) => {
             const current = normalizeSharedDrawSettings(saved);
@@ -222,7 +252,28 @@ export async function updateSharedDrawSettingsPersistent(mutator, okText = '已�
             if (typeof mutator === 'function') {
                 await mutator(draft);
             }
+            const oldById = new Map(current.characterTags.map(character => [character.id, character.novelReferenceFile]));
+            if (!editNovelReference) {
+                // Other drawing settings pages also save the whole shared library.
+                for (const character of draft.characterTags) {
+                    if (!oldById.has(character.id)) continue;
+                    const file = oldById.get(character.id);
+                    if (file) character.novelReferenceFile = file;
+                    else delete character.novelReferenceFile;
+                }
+            }
             const next = normalizeSharedDrawSettings(draft);
+            const retained = new Set(next.characterTags.map(character => character.novelReferenceFile));
+            const original = new Set([...oldById.values()].filter(Boolean));
+            const retired = [...original].filter(file => !retained.has(file));
+            const restored = [...retained].filter(file => file && !original.has(file));
+            if (retired.length || restored.length) {
+                const { getCurrentUserHandle } = await import('../../../../../../user.js');
+                const owner = getCurrentUserHandle();
+                releaseReferences = holdNovelReferenceFiles(owner, [...retired, ...restored]);
+                // Record before the write, including requests whose outcome becomes uncertain.
+                queueNovelReferenceCleanup(owner, retired);
+            }
             next.updatedAt = Date.now();
             return mergeSharedDrawSettingsIntoStorageRoot(saved, next);
         }, { silent });
@@ -236,5 +287,7 @@ export async function updateSharedDrawSettingsPersistent(mutator, okText = '已�
         console.error('[DrawSettings] 保存共享画图设置失败:', error);
         if (notify) drawNotify.error(`保存失败：${error?.message || '网络异常'}`);
         return false;
+    } finally {
+        releaseReferences?.();
     }
 }

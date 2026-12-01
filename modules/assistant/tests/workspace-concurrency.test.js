@@ -120,7 +120,7 @@ test('batch and patch conflicts or storage failures never partially commit', asy
 
 function editorWindow(t, repository, sources = initial, { beforeReceipt, timeout = 1000, render } = {}) {
     const previous = globalThis.window;
-    globalThis.window = { setTimeout, confirm: () => true };
+    globalThis.window = { setTimeout, confirm: () => true, location: { search: '' }, matchMedia: () => ({ matches: false }) };
     t.after(() => { globalThis.window = previous; });
     const state = { localSources: normalizeLocalSources(sources), workspaceDrafts: {}, runtime: {}, isWorkspaceOpen: true, selectedFilePath: fileA, viewerMode: 'current' };
     let cache = state.localSources;

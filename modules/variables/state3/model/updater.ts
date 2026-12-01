@@ -52,7 +52,7 @@ export function createState3Updater({ service, adapter, available, changed, rewo
     let controller: AbortController | undefined, phase = 'ready', activeIndex: number | undefined;
     // An interrupted calculation keeps its current run, including already acquired
     // facts. Cancel, context changes and a new update release this in-memory slot.
-    let pending: { input: unknown[]; stage: UpdateStage; index: number; basis: string; staged: Awaited<ReturnType<SettlementService['stage']>> } | undefined;
+    let pending: { input: unknown[]; stage: UpdateStage; index: number; inputDigest: string; staged: Awaited<ReturnType<SettlementService['stage']>> } | undefined;
     const environmentFailure = (result: Result) => !result.ok && result.diagnostics.length > 0 && result.diagnostics.every(issue =>
         ['function_startup_failed', 'function_worker_error', 'function_worker_unresponsive', 'function_message_error'].includes(issue.code === 'extension-calculation' ? (issue.cause as Diagnostic).code : issue.code));
     const correctable = (result: Result) => !result.ok && result.diagnostics.every(issue => [
@@ -60,7 +60,13 @@ export function createState3Updater({ service, adapter, available, changed, rewo
         'action-precondition', 'direct-other-stage', 'action-other-stage', 'direct-not-allowed', 'derived-write', 'state-schema', 'constraint', 'increment-target', 'increment-overflow',
     ].includes(issue.code));
     function retryIndex() {
-        if (pending && adapter.submissionBasis(pending.index) !== pending.basis) {pending = undefined;}
+        if (pending) {
+            try { pending.staged.assertCurrent(); }
+            catch (error) {
+                if (diagnostic(error).code !== 'stale-target') {throw error;}
+                pending = undefined;
+            }
+        }
         return pending?.index;
     }
     const setPhase = (value: string) => { phase = value; changed?.(); };
@@ -108,9 +114,11 @@ export function createState3Updater({ service, adapter, available, changed, rewo
                 activeIndex = target;
                 const message = getContext().chat[target];
                 if (!message || Boolean(message.is_user) !== (stage === 'before') || message.is_system || !message.mes?.trim()) {reject('target-missing');}
-                adapter.assertMutable(adapter.capture(target));
+                const owner = adapter.capture(target);
+                adapter.assertMutable(owner);
                 if (!adapter.bundle().definition.updates.includes(stage)) {reject('stage-disabled', { stage });}
                 await service.authorize({ signal, stage });
+                if (!adapter.isCurrent(owner)) {reject('stale-target');}
                 const retry = retryIndex() === target && pending?.stage === stage ? pending : undefined;
                 pending = undefined;
                 if (!retry) {
@@ -120,7 +128,7 @@ export function createState3Updater({ service, adapter, available, changed, rewo
                     if (rolledBack.saved === false) {setPhase('unsaved'); return rolledBack;}
                     signal.throwIfAborted(); setPhase('preparing');
                 }
-                if (getContext().chat[target] !== message) {reject('stale-target');}
+                if (getContext().chat[target] !== message || owner.sameVersion && !owner.sameVersion()) {reject('stale-target');}
                 const finish = async (staged: Awaited<ReturnType<SettlementService['stage']>>, input: unknown[], inputDigest: string): Promise<Result> => {
                     const preparation = await staged.prepare(input, stage, signal);
                     if (!preparation.ok) {return preparation;}
@@ -132,7 +140,7 @@ export function createState3Updater({ service, adapter, available, changed, rewo
                         if (!environmentFailure(preview) || execution === 1) {break;}
                     }
                     if (environmentFailure(preview)) {
-                        pending = { input: structuredClone(input), stage, index: target, basis: adapter.submissionBasis(target), staged };
+                        pending = { input: structuredClone(input), stage, index: target, inputDigest, staged };
                         return preview;
                     }
                     if (!preview.ok) {return preview;}
@@ -143,11 +151,11 @@ export function createState3Updater({ service, adapter, available, changed, rewo
                 if (retry) {
                     activeIndex = target;
                     const staged = retry.staged;
-                    const result = await finish(staged, retry.input, digest(getContext().chat[target].mes));
+                    const result = await finish(staged, retry.input, retry.inputDigest);
                     setPhase(result.ok ? result.saved === false ? 'unsaved' : 'success' : 'failed');
                     return result;
                 }
-                const prepared = await prepare(stage, index, signal);
+                const prepared = await prepare(stage, target, signal);
                 if (!window.xiaobaixAgent?.openSession) {reject('agent-unavailable');}
                 session = await modelRequest(() => window.xiaobaixAgent!.openSession({ api: readSettings().source, signal }));
                 let task = prepared.task;

@@ -2,9 +2,10 @@
 
 ## Compatibility and ownership
 
-This optional integration targets [**official TauriTavern v2.4.0 stable**](https://github.com/Darkatse/TauriTavern/blob/v2.4.0/docs/API/ChatSurface.md)
+This optional integration targets [**official TauriTavern v2.5.0 stable**](https://github.com/Darkatse/TauriTavern/blob/v2.5.0/docs/API/ChatSurface.md)
 and its ChatSurface v1 contract.
-Later TT releases are not validation targets. The host marker and managed-ownership
+Use this release for source review and acceptance tests, not older local checkouts.
+The host marker and managed-ownership
 decision are read once by `environment.js`; a TT session without virtualization
 is distinct from ordinary SillyTavern.
 

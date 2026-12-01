@@ -26,8 +26,10 @@ function serializeMessage(message, normalizeAttachments, normalizeThoughtBlocks,
         sessionId,
         order,
         role: message.role,
+        ...(message.localOperation === true ? { localOperation: true } : {}),
         ...(message.compactionEpoch ? { compactionEpoch: message.compactionEpoch } : {}),
         content: String(message.content || ''),
+        ...(message.handoff ? { handoff: String(message.handoff) } : {}),
         ...(message.error === true ? { error: true } : {}),
         attachments: normalizeAttachments(message.attachments).map((attachment) => ({
             kind: attachment.kind,
@@ -63,8 +65,10 @@ function normalizeRestoredMessage(message, deps) {
 
     return {
         role: message.role,
+        ...(message.localOperation === true ? { localOperation: true } : {}),
         ...(message.compactionEpoch ? { compactionEpoch: message.compactionEpoch } : {}),
         content: String(message.content || ''),
+        ...(message.handoff ? { handoff: String(message.handoff) } : {}),
         ...(message.error === true ? { error: true } : {}),
         attachments: normalizeAttachments(message.attachments || []),
         toolCallId: message.toolCallId ? String(message.toolCallId) : undefined,

@@ -1,4 +1,5 @@
 import { prefixDigests, readRecords } from '../state2/records.js';
+import { captureReplyVersion } from '../shared/reply-version.js';
 import { latestReply, hasBodyUpdate } from './context.js';
 import { COPY } from './copy.js';
 import { saveUpdate } from './persistence.js';
@@ -14,10 +15,10 @@ export function createUpdateController({ context, stateApi, assemble, request, s
     const identity = ctx => JSON.stringify([ctx.chatId, ctx.characterId, ctx.groupId]);
     function current(run) {
         const ctx = context();
-        return ctx.chat === run.ctx.chat && identity(ctx) === run.identity
-            && ctx.chat[run.target.floor] === run.target.message && run.target.message.mes === run.body
+        return ctx.chat === run.ctx.chat && ctx.chatMetadata === run.ctx.chatMetadata && identity(ctx) === run.identity
+            && ctx.chat[run.target.floor] === run.target.message
             && ctx.chat.slice(run.target.floor + 1).every(message => message.is_user === true && !message.is_system)
-            && (run.target.message.swipe_id ?? 0) === run.target.swipeId
+            && run.sameVersion()
             && (run.history === undefined || run.history === prefixDigests(readRecords(ctx.chat)).at(-1));
     }
     function change(run, phase, error = '') { Object.assign(run, { phase, error }); changed(); }
@@ -25,9 +26,9 @@ export function createUpdateController({ context, stateApi, assemble, request, s
     const invalidate = () => { cancel(); last = null; };
     async function update() {
         if (active) throw new Error(COPY.busy);
-        assertAvailable();
+        assertAvailable(true);
         const ctx = context(), target = latestReply(ctx);
-        const run = { ctx, target, identity: identity(ctx), body: target.message.mes, phase: 'preparing', abort: new AbortController() };
+        const run = { ctx, target, sameVersion: captureReplyVersion(target.message), identity: identity(ctx), phase: 'preparing', abort: new AbortController() };
         active = last = run;
         changed();
         try {
@@ -105,5 +106,6 @@ export function createUpdateController({ context, stateApi, assemble, request, s
         if (value.phase !== 'recorded') return { ...value, batches: [] };
         return { ...value, batches: readUpdateResult(context(), latestReply(context())) };
     }
-    return { update, cancel, invalidate, retrySave, status, result, dispose: invalidate };
+    return { update, cancel, invalidate, retrySave, status, result, dispose: invalidate,
+        activeTarget: () => active?.target.message, stillSelected: () => !active || current(active) };
 }

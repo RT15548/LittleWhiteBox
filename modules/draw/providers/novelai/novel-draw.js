@@ -1,8 +1,8 @@
 import { drawNotify } from '../../shared/draw-toast.js';
 import { createVibeEncodingService } from './vibe-encoding.js';
 import { projectGalleryPrompt } from '../../shared/gallery-prompt.js';
-import { createIdentifier as createVibeCacheKey } from '../../../../shared/common/identifier.js';
-import { getVibeModelKey, clampVibeInfoExtracted, vibeEncodingKey, normalizeVibeEncodings } from './vibe.js';
+import { createIdentifier } from '../../../../shared/common/identifier.js';
+import { clampVibeInfoExtracted, normalizeVibeEncodings, resolvePresetVibes } from './vibe.js';
 import novelBackendTransport from './backend-transport-contract.cjs';
 // novel-draw.js
 
@@ -39,6 +39,10 @@ import { SERVER_PLUGIN_COPY } from '../../../../shared/server-plugin/copy.js';
 import { DRAW_BACKEND_COPY, createDrawBackendStatusCopy } from '../../shared/draw-backend-copy.js';
 import { createModuleEvents, event_types } from "../../../../core/event-manager.js";
 import { NovelDrawStorage } from "../../../../core/server-storage.js";
+import characterReferenceContract from './character-reference-contract.cjs';
+import { CHARACTER_REFERENCE_COPY, encodeReferenceBytes, loadCharacterReference } from './character-reference-files.js';
+import { holdNovelReferenceFiles, queueNovelReferenceCleanup, cancelNovelReferenceCleanup } from './character-reference-lifecycle.js';
+import { prepareNovelReferenceBackend } from './character-reference-backend.js';
 import { initAfterAiGate, notifyAfterAiHint, registerAfterAiHandler } from "../../../../core/after-ai-gate.js";
 import {
     openDB,
@@ -151,7 +155,7 @@ import {
     NOVEL_PROMPT_GUIDES,
 } from "./novel-model-capabilities.js";
 import { NovelV5RequestError, V5_QUALITY_IDS, V5_UC_IDS } from "./novel-v5-request.js";
-import { compile as compileNovelScenePlan, compileNovelImageRequest, getNovelVibeNames } from "./compiler.js";
+import { compile as compileNovelScenePlan, compileNovelImageRequest, getNovelVibeNames, getPotentialNovelReferenceFiles, getSelectedNovelReferenceFiles } from "./compiler.js";
 import { readNovelV5ErrorText, readNovelV5FinalImage, NovelV5StreamError } from "./novel-v5-stream.js";
 import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { validateDrawInput } from '../../shared/public-api.js';
@@ -343,6 +347,15 @@ async function checkBackendPluginStatus({ signal } = {}) {
         if (!transient) return status;
     }
     return status;
+}
+
+function holdNovelPlanningReferences(settings, preset, cast) {
+    const knownCharacters = selectEnabledCharacters(characterLibraryFromSettings(settings));
+    return holdNovelReferenceFiles(getCurrentUserHandle(), getPotentialNovelReferenceFiles(cast, {
+        knownCharacters, params: preset?.params,
+        vibeReferences: resolvePresetVibes(preset, settings.vibeLibrary).references,
+        preferCharacterReference: preset?.vibe?.preferCharacterReference,
+    }));
 }
 
 async function assertDrawingRuntimeHost(signal) {
@@ -850,7 +863,7 @@ function normalizePresetVibe(raw) {
             };
         })
         .filter(Boolean);
-    return { groupId: String(source.groupId || ''), selections };
+    return { groupId: String(source.groupId || ''), selections, ...(source.preferCharacterReference === true ? { preferCharacterReference: true } : {}) };
 }
 
 function stripDataUrlPrefix(value) {
@@ -946,42 +959,12 @@ const vibeEncoder = createVibeEncodingService({
 // 缺当前模型编码的项直接跳过并提示，保证不会在生成时偷偷扣编码费。
 // 返回本次实际注入用的 [{ encoding, strength }]（库中已删除 / 未启用 / 未编码的项自动跳过）。
 async function ensurePresetVibeReady(settings, preset, { signal } = {}) {
-    const model = String(preset?.params?.model || '');
-    const modelKey = getVibeModelKey(model);
-    const library = settings.vibeLibrary || (settings.vibeLibrary = { singles: [], groups: [] });
-    if (!Array.isArray(library.singles)) library.singles = [];
-    if (!Array.isArray(library.groups)) library.groups = [];
-
-    const selections = Array.isArray(preset?.vibe?.selections) ? preset.vibe.selections : [];
-    const activeSelections = selections.filter(sel => sel && sel.id && sel.enabled !== false);
-    if (!modelKey || activeSelections.length === 0) return [];
-
-    const byId = new Map(library.singles.map(item => [item.id, item]));
-
-    const result = [];
-    const unencoded = [];
-    for (const sel of activeSelections) {
-        if (signal?.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
-        const item = byId.get(sel.id);
-        if (!item) continue;
-        // 按当前模型与信息提取值取编码，不自动发起收费编码请求。
-        const encoding = item.encodings[vibeEncodingKey(modelKey, item.infoExtracted)];
-        if (!encoding) {
-            // 该数值下未编码：跳过，不扣编码费
-            unencoded.push(item.name || '未命名');
-            continue;
-        }
-        const strength = Number(sel.strength);
-        result.push({
-            encoding,
-            strength: Number.isFinite(strength) && strength >= 0 && strength <= 1 ? strength : 0.6,
-            name: String(item.name || '').trim(),
-        });
-    }
+    if (signal?.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+    const { references, unencoded } = resolvePresetVibes(preset, settings.vibeLibrary);
     if (unencoded.length) {
         drawNotify.warning(`以下 Vibe 尚未编码，本次未应用（不扣编码费）：${unencoded.join('、')}。请在画图设置中点「点击编码」后再生成`, undefined, { timeOut: 6000 });
     }
-    return result;
+    return references;
 }
 
 function normalizeParamsPreset(preset, index) {
@@ -1394,10 +1377,11 @@ function updateApiSettingsPersistent({ config, presetState, syncApiPreset = fals
 }
 
 async function updateSharedSettingsPersistent(mutator, okText = '已保存', options = {}) {
-    const { notify = true, silent = false, target = '' } = options;
+    const { notify = true, silent = false, target = '', editNovelReference = false } = options;
     const ok = await updateSharedDrawSettingsPersistent(mutator, okText, {
         notify: false,
         silent,
+        editNovelReference,
     });
     if (notify) {
         postStatus(ok ? 'success' : 'error', ok ? okText : '保存失败', target);
@@ -1878,6 +1862,7 @@ export function createNovelGenerationRecipe({
         positivePrefix: preset?.positivePrefix || '',
         negativePrefix: preset?.negativePrefix || '',
         vibeReferences: Array.isArray(vibeReferences) ? cloneSettingsObject(vibeReferences) : [],
+        ...(preset?.vibe?.preferCharacterReference === true ? { preferCharacterReference: true } : {}),
         // 只携带有效启用的角色（分组开着且角色自己开着），后台 500 条上限也按这个数计。
         knownCharacters: cloneSettingsObject(selectEnabledCharacters(characterLibraryFromSettings(settings))),
         autoLearnEnabled: settings.autoLearnCharacters === true,
@@ -1921,6 +1906,10 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
 
     try {
         if (signal?.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+        const payload = prepared.characterReferenceFile
+            ? characterReferenceContract.withCharacterReference(prepared.payload,
+                await loadCharacterReference(prepared.characterReferenceFile, controller.signal), createIdentifier())
+            : prepared.payload;
         if (requestConfig.sendMode === 'backend') {
             if (prepared.isV5) {
                 await assertDrawingRuntimeHost(controller.signal);
@@ -1929,7 +1918,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
                     url: prepared.apiUrl,
                     apiKey: requestConfig.apiKey,
                     insecure: requestConfig.insecureTLS,
-                    payload: prepared.payload,
+                    payload,
                     signal: controller.signal,
                     timeout: requestConfig.timeout,
                 });
@@ -1947,7 +1936,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
                 legacyBaseUrl: prepared.legacyBaseUrl,
                 apiKey: requestConfig.apiKey,
                 insecure: requestConfig.insecureTLS,
-                payload: prepared.payload,
+                payload,
                 signal: controller.signal,
                 timeout: requestConfig.timeout,
             });
@@ -1955,9 +1944,14 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
             return base64;
         }
 
-        const body = prepared.isV5 ? new FormData() : JSON.stringify(prepared.payload);
+        const body = prepared.isV5 ? new FormData() : JSON.stringify(payload);
         if (prepared.isV5) {
-            body.append('request', new Blob([JSON.stringify(prepared.payload)], { type: 'application/json' }), 'blob');
+            const multipart = characterReferenceContract.splitMultipartCharacterReference(payload);
+            for (const { name, base64 } of multipart.parts) {
+                const bytes = Uint8Array.from(atob(base64), value => value.charCodeAt(0));
+                body.append(name, new Blob([bytes], { type: 'image/png' }), 'blob');
+            }
+            body.append('request', new Blob([JSON.stringify(multipart.payload)], { type: 'application/json' }), 'blob');
         }
         attempt.submit(controller.signal);
         const response = await fetch(prepared.apiUrl, {
@@ -2034,6 +2028,7 @@ async function runNovelImageBatch({
             apiUrl: item.request.url,
             legacyBaseUrl: requestConfig.apiBaseUrl,
             payload: item.request.payload,
+            characterReferenceFile: item.request.characterReferenceFile,
             transport: item.request.transport,
             isV5: item.request.transport === 'msgpack-stream',
         }))
@@ -2071,6 +2066,10 @@ async function runNovelImageBatch({
             throw new NovelDrawError('NovelAI 后端插件状态探测失败，请检查插件安装和网络连接', ErrorType.NETWORK);
         }
         if (transportMode === 'backend-job') {
+            if (prepared.some(item => item.characterReferenceFile)) {
+                try { await prepareNovelReferenceBackend(getRequestHeaders, signal); }
+                catch (error) { detachScope.dispose(); throw error; }
+            }
             if (!hasImageBackendJobsCapability(backendStatus)) {
                 detachScope.dispose();
                 throw new NovelDrawError(
@@ -2965,6 +2964,10 @@ async function buildTextSourceTasks(options) {
     return generateAndParseScenePlan(await buildNovelScenePlannerOptions(options));
 }
 
+function detectNovelPresentCharacters(text, settings) {
+    return detectPresentCharacters(text, characterLibraryFromSettings(settings), { includeLibraryIdentity: true });
+}
+
 async function generateImagesFromText(options = {}) {
     const monitorGeneration = backendJobMonitors.captureGeneration();
     const text = String(options.text || '');
@@ -2980,6 +2983,7 @@ async function generateImagesFromText(options = {}) {
     options.signal?.addEventListener('abort', forwardExternalAbort, { once: true });
     if (options.signal?.aborted) forwardExternalAbort();
 
+    let releaseReferences;
     try {
         await loadSettings();
         await loadSharedDrawSettings();
@@ -2997,7 +3001,8 @@ async function generateImagesFromText(options = {}) {
         const sceneSource = createSceneSource(text, { filterRules });
         if (!sceneSource.content) throw new NovelDrawError('正文内容为空（可能被过滤规则清空）', ErrorType.PARSE);
 
-        const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(settings));
+        const presentCharacters = detectNovelPresentCharacters(sceneSource.content, settings);
+        releaseReferences = holdNovelPlanningReferences(settings, preset, presentCharacters);
         // 文本配图（书库/小白X 等入口）没有聊天归属，不读写酒馆聊天的上镜锚点，避免多来源记忆互相污染
         const continuityText = '';
         job.phase = 'llm';
@@ -3141,6 +3146,7 @@ async function generateImagesFromText(options = {}) {
             aborted,
         };
     } finally {
+        releaseReferences?.();
         options.signal?.removeEventListener('abort', forwardExternalAbort);
         releaseGenerationJob(job);
     }
@@ -3151,6 +3157,7 @@ let preparedImageDispose = null;
 async function runPreparedNovelSlots(input) {
     const { ctx, message, messageId, sourceText, onStateChange } = input;
     const job = input.job || createGenerationJob(messageId);
+    let releaseReferences;
     try {
         const settings = input.settings || cloneSettingsObject(getRuntimeSettings());
         const preset = input.preset || cloneSettingsObject(getActiveParamsPreset());
@@ -3164,6 +3171,8 @@ async function runPreparedNovelSlots(input) {
             vibeReferences,
             resolveForBackend: resolveNovelImageTransport(settings) !== 'frontend',
         });
+        if (!input.manual) releaseReferences = holdNovelReferenceFiles(getCurrentUserHandle(),
+            getSelectedNovelReferenceFiles(input.tasks, recipe));
         const tasks = await resolveImageTaskOrientations(input.tasks, recipe.overrideSize, job.controller.signal);
         const prepared = prepareImageInput('novelai', tasks, recipe);
         const compiledBatch = prepared.compiledBatch;
@@ -3185,6 +3194,7 @@ async function runPreparedNovelSlots(input) {
             }),
         });
     } finally {
+        releaseReferences?.();
         if (!input.job) releaseGenerationJob(job);
     }
 }
@@ -3198,6 +3208,7 @@ async function generateAndInsertImages({
     const job = createGenerationJob(messageId);
     onStateChange = observeFloorImageJob(job, { getCurrentContext: getContext, onStateChange, classifyError });
 
+    let releaseReferences;
     try {
         await loadSettings();
         await loadSharedDrawSettings();
@@ -3218,7 +3229,11 @@ async function generateAndInsertImages({
         );
         if (!sceneSource.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
 
-        const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(settings));
+        const presentCharacters = detectNovelPresentCharacters(sceneSource.content, settings);
+
+        // 手动模式只落槽位，点击生图时才读取当时的参考图。
+        const manualSlots = getSharedDrawSettings().autoGenerateImages === false;
+        if (!manualSlots) releaseReferences = holdNovelPlanningReferences(settings, preset, presentCharacters);
 
         // 上镜锚点：从图片记录重建——只取本聊天、目标楼层之前、当前分支上成功生成的图，
         // 删楼/切分支/删图后锚点自然失效，不再单独维护历史账本。
@@ -3238,14 +3253,16 @@ async function generateAndInsertImages({
                 maxEntries: settings.continuityMaxEntries,
             });
 
-        // 手动生图：即使开了后端任务模式，规划也走浏览器侧，只落槽位不提交；
-        // 后端 Draw Run 无法只规划不执行。
-        const manualSlots = getSharedDrawSettings().autoGenerateImages === false;
-
         if (!manualSlots && isNovelImageBackendJobEnabled(settings)) {
             job.phase = 'submitting';
             // 只携带用户已手动取得的 Vibe 编码；生成任务不自动发起收费编码。
             const vibeReferences = await ensurePresetVibeReady(settings, preset, { signal });
+            const possibleReferences = getPotentialNovelReferenceFiles(presentCharacters, {
+                params: preset?.params,
+                knownCharacters: selectEnabledCharacters(characterLibraryFromSettings(settings)),
+                vibeReferences,
+                preferCharacterReference: preset?.vibe?.preferCharacterReference,
+            });
             return await submitProviderDrawRun({
                 ctx,
                 message,
@@ -3253,6 +3270,7 @@ async function generateAndInsertImages({
                 provider: DRAW_RUN_PROVIDER,
                 signal,
                 preparePlanner: async ({ maxPlanImages }) => {
+                    if (possibleReferences.length) await prepareNovelReferenceBackend(getRequestHeaders, signal);
                     job.phase = 'llm';
                     return prepareScenePlannerInput({
                         executionTarget: 'server',
@@ -3301,7 +3319,7 @@ async function generateAndInsertImages({
                     if (!refreshed.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
                     source = {
                         sceneSource: refreshed,
-                        presentCharacters: detectPresentCharacters(refreshed.content, characterLibraryFromSettings(settings)),
+                        presentCharacters: detectNovelPresentCharacters(refreshed.content, settings),
                     };
                 }
                 job.phase = 'llm';
@@ -3339,6 +3357,7 @@ async function generateAndInsertImages({
         failFloorImageJob(job, error);
         throw error;
     } finally {
+        releaseReferences?.();
         releaseGenerationJob(job);
     }
 }
@@ -4057,9 +4076,25 @@ async function handleFrameMessage(event) {
         case 'SAVE_PRESET_VIBE': {
             const ok = await updateSettingsPersistent((settings) => {
                 const preset = settings.paramsPresets.find(p => p.id === data.presetId);
-                if (preset) preset.vibe = normalizePresetVibe(data.vibe);
+                if (preset) preset.vibe = normalizePresetVibe({
+                    ...data.vibe, preferCharacterReference: preset.vibe?.preferCharacterReference,
+                });
             }, '', { notify: false, silent: true });
             if (!ok) postStatus('error', 'Vibe 选择保存失败，请重试', 'vibe');
+            break;
+        }
+
+        case 'SAVE_REFERENCE_PRIORITY': {
+            let updated = false;
+            const ok = await updateSettingsPersistent(settings => {
+                const preset = settings.paramsPresets.find(item => item.id === data.presetId);
+                if (!preset) return;
+                preset.vibe = normalizePresetVibe({ ...preset.vibe, preferCharacterReference: data.preferCharacterReference === true });
+                updated = true;
+            }, '', { notify: false, silent: true });
+            postStatus(ok && updated ? 'success' : 'error', '', 'reference-priority', {
+                requestId: data.requestId, presetId: data.presetId,
+            });
             break;
         }
 
@@ -4067,7 +4102,12 @@ async function handleFrameMessage(event) {
             const ok = await updateSettingsPersistent((settings) => {
                 if (data.selectedParamsPresetId) settings.selectedParamsPresetId = data.selectedParamsPresetId;
                 if (Array.isArray(data.paramsPresets) && data.paramsPresets.length > 0) {
-                    settings.paramsPresets = data.paramsPresets;
+                    const previous = new Map(settings.paramsPresets.map(preset => [preset.id, preset]));
+                    settings.paramsPresets = data.paramsPresets.map(preset => previous.has(preset.id) ? {
+                        ...preset, vibe: normalizePresetVibe({
+                            ...preset.vibe, preferCharacterReference: previous.get(preset.id).vibe?.preferCharacterReference,
+                        }),
+                    } : preset);
                 }
             }, '已保存', { target: 'params', notify: data.silent !== true });
             if (!ok && data.silent) postStatus('error', '参数预设保存失败，请重试', 'params');
@@ -4180,7 +4220,7 @@ async function handleFrameMessage(event) {
         // ═══════════════════════════════════════════════════════════════
         case 'OPEN_CLOUD_PRESETS': {
             observeBackgroundTask(openCloudPresetsModal(async (presetData) => {
-                const generateVibeLibId = () => `vibe-${createVibeCacheKey()}`;
+                const generateVibeLibId = () => `vibe-${createIdentifier()}`;
                 const {
                     preset: newPreset,
                     warnings: importWarnings,
@@ -4510,6 +4550,45 @@ async function handleFrameMessage(event) {
             if (data.requestId) postStatus(ok ? 'success' : 'error', ok ? '已保存' : '保存失败', 'char-tags', { requestId: data.requestId });
             // 页面已按同一规则恢复预设引用。成功只发保存状态，不用旧快照覆盖后续编辑。
             if (!ok && !data.requestId) await sendInitData();
+            break;
+        }
+
+        case 'SAVE_CHARACTER_REFERENCE': {
+            const { characterId, requestId, bytes } = data;
+            const owner = getCurrentUserHandle();
+            let filename = '';
+            let releaseReference;
+            try {
+                if (!getSharedDrawSettings().characterTags.some(character => character.id === characterId)) {
+                    throw new Error(CHARACTER_REFERENCE_COPY.saveFailed);
+                }
+                if (bytes !== null) {
+                    if (!characterReferenceContract.isCharacterReferencePng(bytes)) throw new Error(CHARACTER_REFERENCE_COPY.invalid);
+                    filename = `lwb-novel-character-ref-${createIdentifier()}.png`;
+                    releaseReference = holdNovelReferenceFiles(owner, [filename]);
+                    queueNovelReferenceCleanup(owner, [filename]);
+                    const response = await fetch('/api/files/upload', { method: 'POST', headers: getRequestHeaders(),
+                        signal: AbortSignal.timeout(10000),
+                        body: JSON.stringify({ name: filename, data: encodeReferenceBytes(bytes) }) });
+                    if (!response.ok) throw new Error(CHARACTER_REFERENCE_COPY.saveFailed);
+                }
+                let updated = false;
+                const ok = await updateSharedSettingsPersistent(settings => {
+                    const character = settings.characterTags.find(item => item.id === characterId);
+                    if (!character) return;
+                    updated = true;
+                    if (filename) character.novelReferenceFile = filename;
+                    else delete character.novelReferenceFile;
+                }, '', { notify: false, editNovelReference: true });
+                if (!ok || !updated) throw new Error(CHARACTER_REFERENCE_COPY.saveFailed);
+                if (filename) cancelNovelReferenceCleanup(owner, filename);
+                postStatus('success', '', 'character-reference', { requestId, characterId, filename });
+            } catch (error) {
+                console.error('[NovelDraw] 保存角色参考图失败', error);
+                postStatus('error', CHARACTER_REFERENCE_COPY.saveFailed, 'character-reference', { requestId, characterId });
+            } finally {
+                releaseReference?.();
+            }
             break;
         }
 

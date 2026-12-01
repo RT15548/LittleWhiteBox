@@ -1,10 +1,11 @@
+import { connectionFieldPrefix as prefixFor } from './connection-fields.js';
 import { extensionFolderPath } from '../../../core/constants.js';
 import { SAMPLING_PARAMETERS, normalizeSampling, samplingParametersFor } from '../sampling.js';
 
 const COPY = Object.freeze({ title: '采样参数', temperature: '温度', defaults: '使用接口默认', enable: '启用', enabled: '已启用', disabled: '未启用' });
 const TEMPERATURE = { key: 'temperature', label: COPY.temperature, min: 0, max: 2, step: 0.05, value: 1 };
 const PARAMETERS = [TEMPERATURE, ...SAMPLING_PARAMETERS];
-const prefixFor = scope => scope === 'delegate' ? 'xb-assistant-delegate' : 'xb-assistant';
+
 
 export function buildSamplingSettingsMarkup(scope = 'main') {
     const prefix = prefixFor(scope);
@@ -71,8 +72,8 @@ export function syncSamplingForm(root, { provider, temperature, sendTemperature,
     updateSamplingSummary(section);
 }
 
-export function bindSamplingSettings(root, changed) {
-    for (const section of root.querySelectorAll('[data-sampling-scope]')) {
+export function bindSamplingSettings(root, changed, scope) {
+    for (const section of root.querySelectorAll(`[data-sampling-scope="${scope}"]`)) {
         section.addEventListener('input', () => { updateSamplingSummary(section); changed(); });
         section.addEventListener('change', () => { updateSamplingSummary(section); changed(); });
     }

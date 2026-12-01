@@ -1,15 +1,20 @@
-import { buildToolResultContext, isToolResultContext } from '../../../agent-core/runtime/tool-result-context.js';
+import { buildToolResultContext, buildToolResultImageLabel, isToolResultContext } from '../../../agent-core/runtime/tool-result-context.js';
 import { messageImages } from '../../shared/image-tools.js';
 import { uploadPartSources } from '../attachments.js';
 
 // Product limits for request-only copies, shared by uploads and workspace images.
+// Rotating an older image out rewrites the cached request prefix, so the caps sit high:
+// 100 is Claude's per-request image limit; 30 MB stays within the request size of
+// direct and cloud-hosted channels (Claude on Google Cloud: 30 MB) and holds dozens of JPEG copies.
 export const MODEL_IMAGE_LIMITS = Object.freeze({
     maxEdgePx: 1568,
     maxImageBytes: 3.5 * 1024 * 1024,
-    maxRequestBytes: 15 * 1024 * 1024,
-    maxRequestImages: 20,
+    maxRequestBytes: 30 * 1024 * 1024,
+    maxRequestImages: 100,
 });
-const PASSTHROUGH_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+// Encoded copies are reused across runs: re-encoding every image each turn costs time,
+// and identical bytes keep the provider prefix cache valid. Bounded to two full requests.
+const MAX_CACHED_COPY_BYTES = 2 * MODEL_IMAGE_LIMITS.maxRequestBytes;
 const JPEG_QUALITY = 0.85;
 
 export async function imageDataUrl(blob) {
@@ -19,36 +24,29 @@ export async function imageDataUrl(blob) {
     return `data:${blob.type};base64,${btoa(binary)}`;
 }
 
-async function drawScaled(bitmap, width, height, type) {
+async function drawJpeg(bitmap, width, height) {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext('2d');
-    if (type === 'image/jpeg') {
-        // JPEG has no alpha; transparent areas would otherwise turn black.
-        context.fillStyle = '#fff';
-        context.fillRect(0, 0, width, height);
-    }
+    // JPEG has no alpha; transparent areas would otherwise turn black.
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, width, height);
     context.drawImage(bitmap, 0, 0, width, height);
-    return await canvas.convertToBlob(type === 'image/jpeg' ? { type, quality: JPEG_QUALITY } : { type });
+    return await canvas.convertToBlob({ type: 'image/jpeg', quality: JPEG_QUALITY });
 }
 
 /**
- * Request copy within MODEL_IMAGE_LIMITS: long edge capped, GIF reduced to its first
- * frame as PNG, and an encoding still over the byte cap re-encoded as JPEG.
+ * Request copy within MODEL_IMAGE_LIMITS: a JPEG with the long edge capped; GIF uses its first frame.
+ * A JPEG already within the limits is sent unchanged. The stored file is never modified.
  * @returns {Promise<{ url: string } | { tooLarge: true }>}
  */
 export async function encodeModelImage(blob) {
     const bitmap = await createImageBitmap(blob);
     try {
         const scale = Math.min(1, MODEL_IMAGE_LIMITS.maxEdgePx / Math.max(bitmap.width, bitmap.height));
-        if (scale === 1 && PASSTHROUGH_TYPES.has(blob.type) && blob.size <= MODEL_IMAGE_LIMITS.maxImageBytes) {
+        if (scale === 1 && blob.type === 'image/jpeg' && blob.size <= MODEL_IMAGE_LIMITS.maxImageBytes) {
             return { url: await imageDataUrl(blob) };
         }
-        const width = Math.max(1, Math.round(bitmap.width * scale));
-        const height = Math.max(1, Math.round(bitmap.height * scale));
-        let output = await drawScaled(bitmap, width, height, blob.type === 'image/jpeg' ? 'image/jpeg' : 'image/png');
-        if (output.size > MODEL_IMAGE_LIMITS.maxImageBytes && output.type !== 'image/jpeg') {
-            output = await drawScaled(bitmap, width, height, 'image/jpeg');
-        }
+        const output = await drawJpeg(bitmap, Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
         return output.size > MODEL_IMAGE_LIMITS.maxImageBytes ? { tooLarge: true } : { url: await imageDataUrl(output) };
     } finally {
         bitmap.close();
@@ -104,10 +102,49 @@ function* selectNewest(groups) {
 export function createImageMeasurements() {
     return { uploads: new WeakMap(), files: new Map() };
 }
-export function createRequestImageProjection({ readBlob, encode = encodeModelImage, measurements = createImageMeasurements() } = {}) {
+// Keys never change meaning: an upload's chat attachment object, or a workspace blobId
+// (every write creates a new one). Attachments are held only weakly, so the cache keeps
+// encoded copies but never an original upload; the byte budget covers every copy it holds.
+export function createEncodedCopyCache() {
+    const copies = new Map();
+    const tokens = new WeakMap();
+    let bytes = 0;
+    const size = copy => copy.length || 0;
+    const id = key => {
+        if (typeof key !== 'object') return key;
+        if (!tokens.has(key)) tokens.set(key, {});
+        return tokens.get(key);
+    };
+    return {
+        get(key) {
+            const token = id(key);
+            const copy = copies.get(token);
+            if (copy) { copies.delete(token); copies.set(token, copy); }
+            return copy;
+        },
+        set(key, copy) {
+            const token = id(key);
+            bytes -= size(copies.get(token) || {});
+            copies.delete(token);
+            copies.set(token, copy);
+            bytes += size(copy);
+            for (const [oldest, old] of copies) {
+                if (bytes <= MAX_CACHED_COPY_BYTES) break;
+                copies.delete(oldest);
+                bytes -= size(old);
+            }
+        },
+    };
+}
+export function createRequestImageProjection({ readBlob, encode = encodeModelImage, measurements = createImageMeasurements(),
+    copies = createEncodedCopyCache() } = {}) {
+    // Only the current request is being assembled here. The shared LRU is the
+    // sole owner that can reuse an encoded copy on a future request.
     const loaded = new Map();
     return {
+        release() { loaded.clear(); },
         async load(messages, signal, enabled = () => true) {
+            loaded.clear();
             const checked = new Set();
             const selection = selectNewest(messages.map(messageImageOccurrences));
             for (let step = selection.next(); !step.done;) {
@@ -116,12 +153,16 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
                 if (!enabled()) return;
                 if (!checked.has(image.key)) try {
                     // Check workspace deletion on every preparation; immutable uploads need no reread.
-                    const cached = loaded.get(image.key);
+                    const copyKey = image.file ? image.key : uploadPartSources.get(image.part) ?? image.part.image_url;
+                    const cached = copies.get(copyKey);
                     const blob = image.file ? await readBlob(image.file.blobId)
                         : cached ? null : uploadBlob(image.part.image_url.url);
-                    if (!cached?.url && !cached?.tooLarge) {
-                        const copy = await encode(blob);
-                        loaded.set(image.key, copy.url ? { ...copy, length: copy.url.length } : copy);
+                    if (cached?.url || cached?.tooLarge) loaded.set(image.key, cached);
+                    else {
+                        const encoded = await encode(blob);
+                        const copy = encoded.url ? { ...encoded, length: encoded.url.length } : encoded;
+                        copies.set(copyKey, copy);
+                        loaded.set(image.key, copy);
                     }
                 } catch (error) {
                     signal?.throwIfAborted();
@@ -181,8 +222,9 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
                 if (messages[index + 1]?.role === 'tool' || !toolImages.length) continue;
                 const parts = [{ type: 'text', text: NOTES.header }];
                 for (const image of toolImages) {
-                    if (selected.get(image)?.length) parts.push({ type: 'text', text: image.name });
-                    parts.push(projectedPart(image));
+                    const part = projectedPart(image);
+                    if (part.type === 'image_url') parts.push(buildToolResultImageLabel(part, image.name));
+                    parts.push(part);
                 }
                 output.push(buildToolResultContext(parts));
                 toolImages = [];

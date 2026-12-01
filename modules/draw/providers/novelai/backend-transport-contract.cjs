@@ -5,4 +5,5 @@
 module.exports = Object.freeze({
     path: '/v2/generate-image',
     encodeVibeOperation: 'encode-vibe',
+    prepareReferencesOperation: 'prepare-character-references',
 });

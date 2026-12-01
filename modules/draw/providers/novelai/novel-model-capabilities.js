@@ -50,6 +50,14 @@ export function isNovelV5Model(model) {
     return getNovelModelCapability(model).family === 'v5';
 }
 
+export function isNovelV45Model(model) {
+    return model === 'nai-diffusion-4-5-full' || model === 'nai-diffusion-4-5-curated';
+}
+
+export function supportsNovelCharacterReference(model) {
+    return isNovelV45Model(model) || isNovelV5Model(model);
+}
+
 export function getNovelModelCapabilitiesForUi() {
     return Object.fromEntries(
         Object.values(NOVEL_MODEL_IDS).map(model => [model, { ...getNovelModelCapability(model) }]),

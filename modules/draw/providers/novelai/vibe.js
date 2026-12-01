@@ -30,3 +30,25 @@ export function normalizeVibeEncodings(raw) {
     }
     return result;
 }
+
+// Generation, file retention and the priority control use the same usable set.
+export function resolvePresetVibes(preset, library) {
+    const modelKey = getVibeModelKey(preset?.params?.model);
+    const references = [], unencoded = [];
+    if (!modelKey) return { references, unencoded };
+    const byId = new Map((library?.singles || []).map(item => [item.id, item]));
+    for (const selection of preset?.vibe?.selections || []) {
+        if (!selection || selection.enabled === false) continue;
+        const item = byId.get(selection.id);
+        if (!item) continue;
+        const encoding = item.encodings?.[vibeEncodingKey(modelKey, item.infoExtracted)];
+        if (!encoding) { unencoded.push(item.name || '未命名'); continue; }
+        const strength = Number(selection.strength);
+        references.push({
+            encoding,
+            strength: Number.isFinite(strength) && strength >= 0 && strength <= 1 ? strength : 0.6,
+            name: String(item.name || '').trim(),
+        });
+    }
+    return { references, unencoded };
+}

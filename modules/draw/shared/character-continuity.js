@@ -394,7 +394,8 @@ export function continuityAfterTagEdit(record, characterPrompts) {
         // 编辑过这个角色的提示词（清空或改写都一样）：这张图里他的衣着不再可信，
         // 所以这张图不贡献他的记忆，但不动他更早楼层的记忆。
         // action 键必须带上：没有 action 又没有别的内容的快照会被当成旧版本的撤销快照而删掉记忆。
-        return { name: char.name, costume: '', costumeOmitted: true, tagEdited: true, action: '' };
+        return { name: char.name, costume: '', costumeOmitted: true, tagEdited: true, action: '',
+            ...(char.libraryCharacterId ? { libraryCharacterId: char.libraryCharacterId } : {}) };
     });
 }
 

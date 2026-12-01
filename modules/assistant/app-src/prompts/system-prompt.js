@@ -1,5 +1,3 @@
-import { AGENT_JSAPI_PERMISSION_LABEL, AGENT_JSAPI_PERMISSION_OPTIONS } from '../../../agent-core/config.js';
-
 // ============================================================
 // 身份与环境
 // ============================================================
@@ -156,6 +154,8 @@ const TOOL_GUIDELINES = [
 const BEHAVIOR_GUIDELINES = [
     '# Behavior Guidelines',
     ' - Be specific and verifiable; cite file paths when useful.',
+    ' - Write in plain, calm declarative sentences. Convey degree through concrete facts and actions; leave out intensifying adverbs, hype and planner jargon such as 极致反差、核心高频、满级情商、降维打击、拉满、重头戏、死穴.',
+    ' - State each constraint once, with its reason or what to do instead.',
     ' - Use tools efficiently: avoid speculative calls, and choose the first lookup tool by what the user already gave you.',
     ' - After using RunSlashCommand or RunJavaScriptApi, honestly report the result after execution.',
     ' - Do not beautify or rewrite failure causes.',
@@ -186,7 +186,7 @@ export const SYSTEM_PROMPT = [
 export const HISTORY_SUMMARY_PREFIX = '[历史摘要]';
 
 // ============================================================
-// 图片输入提示词（随本次请求所用 API 预设的「发送图片给模型」）
+// 图片输入提示词随本次请求所用 API 预设的识图开关切换。
 // ============================================================
 export function buildImageInputPrompt(imageInput = true) {
     return [
@@ -200,18 +200,14 @@ export function buildImageInputPrompt(imageInput = true) {
 // ============================================================
 // 权限模式提示词
 // ============================================================
-export function buildPermissionModePrompt(permissionMode = 'default', jsApiPermission = 'deny') {
+export function buildPermissionModePrompt(permissionMode = 'default') {
     const executionPermissionLine = permissionMode === 'full'
-        ? 'Execution permission: full. RunSlashCommand and an enabled RunJavaScriptApi execute without per-call confirmation. Proceed with the requested work rather than asking the user to approve each tool call again.'
-        : 'Execution permission: default. RunSlashCommand requests confirmation. An enabled RunJavaScriptApi requests confirmation for state-changing or unresolved operations; recognized reads run directly.';
-    const jsApiLine = jsApiPermission === 'deny'
-        ? `RunJavaScriptApi is a supported assistant tool. The user's "${AGENT_JSAPI_PERMISSION_LABEL}" setting is "${AGENT_JSAPI_PERMISSION_OPTIONS.find(option => option.value === 'deny').label}", so this run does not offer it. To enable it, the user can open the assistant's API settings, change this setting to "${AGENT_JSAPI_PERMISSION_OPTIONS.find(option => option.value === 'allow').label}", and save.`
-        : 'RunJavaScriptApi is enabled.';
+        ? 'Execution permission: full. RunSlashCommand and RunJavaScriptApi execute without per-call confirmation. Proceed with the requested work rather than asking the user to approve each tool call again.'
+        : 'Execution permission: default. RunSlashCommand requests confirmation. RunJavaScriptApi requests confirmation for state-changing or unresolved operations; recognized reads run directly.';
 
     return [
         '# Permission Mode',
         executionPermissionLine,
-        jsApiLine,
         'Keep execution within the requested task. Obtain explicit consent for unrelated or irreversible changes that the user has not already authorized.',
     ].filter(Boolean).join('\n');
 }

@@ -103,6 +103,67 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
 const openEditor = async (id) => { click(document.querySelector(`#nd_char_list .char-card[data-id="${id}"] .char-card-summary`)); await settle(); };
 const closeEditor = async () => { click(document.querySelector('#nd_char_list .char-card.editing .char-card-summary')); await settle(); };
 
+// Acceptance: choosing a photo during a new character's first save waits for
+// that receipt, then submits the chosen photo once. Existing characters do not
+// wait for unrelated text edits. Cost: lost user input / a rejected binding.
+test('a chosen photo follows first character persistence without blocking existing characters', async t => {
+    await bootPage();
+    const createElement = document.createElement.bind(document);
+    t.mock.method(document, 'createElement', (...args) => args[0] === 'canvas' ? {
+        getContext: () => ({ fillRect() {}, drawImage() {} }),
+        toBlob: callback => callback(new Blob([new Uint8Array([1, 2, 3])])),
+    } : createElement(...args));
+    const previousBitmap = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap');
+    Object.defineProperty(globalThis, 'createImageBitmap', { configurable: true,
+        value: async () => ({ width: 10, height: 10, close() {} }) });
+    const receivePhoto = message => window.dispatchEvent(Object.assign(new window.Event('message'), {
+        origin: window.location.origin, source: window.parent,
+        data: { source: 'LittleWhiteBox-NovelDraw', type: 'STATUS', target: 'character-reference',
+            requestId: message.requestId, characterId: message.characterId, state: 'success' },
+    }));
+    t.after(() => {
+        deferAck = false;
+        waitingAcks.splice(0).forEach(message => acknowledge(message));
+        posted.filter(message => message.type === 'SAVE_CHARACTER_REFERENCE').forEach(receivePhoto);
+        if (previousBitmap) Object.defineProperty(globalThis, 'createImageBitmap', previousBitmap);
+        else delete globalThis.createImageBitmap;
+    });
+    const choose = async () => {
+        const input = document.querySelector('.char-card.editing .nd-character-reference-input');
+        input.files = [{ type: 'image/png', size: 3 }];
+        input.dispatchEvent(new window.Event('change', { bubbles: true }));
+        await flush();
+    };
+    const photos = () => posted.filter(message => message.type === 'SAVE_CHARACTER_REFERENCE');
+    deferAck = true;
+    click(document.getElementById('nd_char_add'));
+    await settle();
+    const name = document.querySelector('.char-card.editing .char-edit-name');
+    name.value = 'New photo owner';
+    name.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, AUTO_SAVE_DELAY_MS + 50));
+    assert.equal(waitingAcks.length, 1);
+    const first = waitingAcks.shift();
+    const before = photos().length;
+    await choose();
+    const early = photos().length;
+    acknowledge(first);
+    await settle();
+    assert.equal(early, before, 'photo must wait for the initial character receipt');
+    assert.equal(photos().length, before + 1, 'one selection submits once after the receipt');
+    receivePhoto(photos().at(-1));
+
+    name.value = 'Renamed photo owner';
+    name.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, AUTO_SAVE_DELAY_MS + 50));
+    await choose();
+    assert.equal(photos().length, before + 2, 'an existing character photo does not wait for name edits');
+    receivePhoto(photos().at(-1));
+    waitingAcks.splice(0).forEach(message => acknowledge(message));
+    deferAck = false;
+    await closeEditor();
+});
+
 test('add-form / remove-form drive the real character edit card', async () => {
     await bootPage();
     const list = document.getElementById('nd_char_list');

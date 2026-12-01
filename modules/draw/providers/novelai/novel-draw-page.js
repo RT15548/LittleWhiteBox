@@ -1,4 +1,6 @@
-import { getVibeModelKey as getVibeModelKeyLocal, clampVibeInfoExtracted as clampVibeInfoLocal, vibeEncodingKey as vibeEncodingKeyLocal, normalizeVibeEncodings as sanitizeVibeEncodings, clampVibeStrength } from './vibe.js';
+import { getVibeModelKey as getVibeModelKeyLocal, clampVibeInfoExtracted as clampVibeInfoLocal, vibeEncodingKey as vibeEncodingKeyLocal, normalizeVibeEncodings as sanitizeVibeEncodings, clampVibeStrength, resolvePresetVibes } from './vibe.js';
+import { isNovelV45Model } from './novel-model-capabilities.js';
+import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_FORMATS, CHARACTER_REFERENCE_SAVE_ACK_MS, characterReferenceUrl, prepareCharacterReferenceFile } from './character-reference-files.js';
 import { GALLERY_JPEG_COPY } from '../../shared/gallery-image-codec.js';
 import { DOMPurify } from '../../../../../../../../lib.js';
 import { createGalleryImageWindow } from '../../shared/gallery-image-window.js';
@@ -1526,8 +1528,87 @@ function editingCardOf(id) {
     return Array.from(document.querySelectorAll('#nd_char_list .char-card.editing')).find(node => node.dataset.id === id) || null;
 }
 
+const referenceSaves = new Map();
+
+function renderCharacterReference(char) {
+    const file = char.novelReferenceFile;
+    const save = referenceSaves.get(char.id);
+    const disabled = save?.pending ? ' aria-disabled="true"' : '';
+    return `
+        <span class="form-label">${REF_COPY.label}</span>
+        <img ${file ? `src="${escapeHtml(characterReferenceUrl(file))}"` : 'hidden'} alt="${REF_COPY.label}">
+        <button type="button" class="btn btn-sm" data-action="pick-reference"${disabled}>${file ? REF_COPY.replace : REF_COPY.add}</button>
+        <button type="button" class="btn btn-sm" data-action="remove-reference"${disabled}${file ? '' : ' hidden'}>${REF_COPY.remove}</button>
+        <input type="file" class="nd-character-reference-input" accept="${CHARACTER_REFERENCE_FORMATS}" hidden>
+        <small class="form-hint">${REF_COPY.cost}</small>
+        <span class="status-text ${save?.pending ? '' : 'error'}" role="status">${escapeHtml(save?.text || '')}</span>`;
+}
+
+function refreshCharacterReference(id) {
+    const char = state.characterTags.find(item => item.id === id);
+    const row = editingCardOf(id)?.querySelector('.nd-character-reference');
+    if (!char || !row) return;
+    const file = char.novelReferenceFile;
+    const save = referenceSaves.get(id);
+    const pic = row.querySelector('img');
+    const pick = row.querySelector('[data-action="pick-reference"]');
+    const remove = row.querySelector('[data-action="remove-reference"]');
+    const status = row.querySelector('[role="status"]');
+    pic.hidden = !file;
+    if (file) pic.setAttribute('src', characterReferenceUrl(file));
+    else pic.removeAttribute('src');
+    pick.textContent = file ? REF_COPY.replace : REF_COPY.add;
+    for (const button of [pick, remove]) {
+        if (save?.pending) button.setAttribute('aria-disabled', 'true');
+        else button.removeAttribute('aria-disabled');
+    }
+    // Keep the current control mounted. If it ceases to apply, move only its own focus.
+    if (!file && document.activeElement === remove) pick.focus();
+    remove.hidden = !file;
+    status.textContent = save?.text || '';
+    status.classList.toggle('error', !save?.pending);
+}
+
+async function saveCharacterReference(id, file) {
+    if (referenceSaves.get(id)?.pending) return;
+    const requestId = `character-reference-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    referenceSaves.set(id, { requestId, pending: true, text: REF_COPY.saving });
+    refreshCharacterReference(id);
+    try {
+        // First save includes the draft in its payload before its receipt arrives.
+        if (draftCharacters.has(id) || charSavePending?.newCharacterId === id) {
+            const result = await charAutoSave?.saver.flush();
+            if (draftCharacters.has(id)) throw new Error(result?.error || '请先填写角色名称');
+        }
+        const bytes = file ? await prepareCharacterReferenceFile(file) : null;
+        referenceSaves.get(id).timer = setTimeout(() =>
+            receiveCharacterReferenceStatus({ requestId, characterId: id, state: 'error' }), CHARACTER_REFERENCE_SAVE_ACK_MS);
+        postToParent({ type: 'SAVE_CHARACTER_REFERENCE', characterId: id, requestId, bytes });
+    } catch (error) {
+        clearTimeout(referenceSaves.get(id)?.timer);
+        referenceSaves.set(id, { text: error.message });
+        refreshCharacterReference(id);
+    }
+}
+
+function receiveCharacterReferenceStatus(data) {
+    const { requestId, characterId: id, filename } = data;
+    const pending = referenceSaves.get(id);
+    if (pending?.requestId !== requestId) return;
+    clearTimeout(pending.timer);
+    if (data.state === 'success') {
+        referenceSaves.delete(id);
+        const char = state.characterTags.find(item => item.id === id);
+        if (char) {
+            if (filename) char.novelReferenceFile = filename;
+            else delete char.novelReferenceFile;
+        }
+    } else referenceSaves.set(id, { text: data.text || REF_COPY.saveFailed });
+    refreshCharacterReference(id);
+}
+
 // 发出保存并等宿主回执（STATUS，target: 'char-tags'）；失败或超时返回 false。
-function saveCharacterLibraryAcked() {
+function saveCharacterLibraryAcked(newCharacterId = null) {
     return new Promise((resolve) => {
         const requestId = `char-${Date.now()}-${Math.random().toString(36).slice(2)}`;
         const timer = setTimeout(() => {
@@ -1535,7 +1616,7 @@ function saveCharacterLibraryAcked() {
             charSavePending = null;
             resolve(false);
         }, CHAR_SAVE_ACK_TIMEOUT_MS);
-        charSavePending = { requestId, resolve, timer };
+        charSavePending = { requestId, resolve, timer, newCharacterId };
         saveCharacterLibrary(undefined, requestId);
     });
 }
@@ -1576,7 +1657,7 @@ async function saveEditedCharacter(id, value) {
     if (!char) return { ok: false, error: '角色已不存在' };
     applyCharacterEdit(char, value);
     const wasDraft = draftCharacters.delete(id);
-    const ok = await saveCharacterLibraryAcked();
+    const ok = await saveCharacterLibraryAcked(wasDraft ? id : null);
     if (!ok) {
         if (wasDraft) registerDraftCharacter(char);
         return { ok: false, error: '保存失败' };
@@ -2018,6 +2099,7 @@ function renderCharList({ keepDraft = false } = {}) {
                 ${summary}
                 <div class="char-edit-form">
                     ${nameRowHtml}
+                    <div class="nd-character-reference">${renderCharacterReference(c)}</div>
                     ${aliasesHtml}
                     ${formsHtml}
                     ${renderCharacterEditorNote()}
@@ -2119,7 +2201,12 @@ function revealEditorSection(section, id, trigger) {
 const insertSanitizedHtml = (target, html, position = 'beforeend') => target.insertAdjacentHTML(position, DOMPurify.sanitize(html));
 
 function handleCharAction(action, id, card, trigger, event) {
-    if (action === 'menu') {
+    if (action === 'pick-reference') {
+        if (referenceSaves.get(id)?.pending) return;
+        card?.querySelector('.nd-character-reference-input')?.click();
+    } else if (action === 'remove-reference') {
+        observeBackgroundTask(saveCharacterReference(id, null), { source: import.meta.url, operation: 'removeCharacterReference' });
+    } else if (action === 'menu') {
         if (trigger) getCardMenu()?.toggle(trigger);
     } else if (action === 'toggle-enabled') {
         const char = state.characterTags.find(c => c.id === id);
@@ -3916,6 +4003,7 @@ function flushVibeBinding(post = true) {
     preset.vibe = {
         groupId: vibeSelectedGroupId || '',
         selections: structuredClone(vibeDraftSelections),
+        ...(preset.vibe?.preferCharacterReference === true ? { preferCharacterReference: true } : {}),
     };
     if (post) postToParent({ type: 'SAVE_PRESET_VIBE', presetId: preset.id, vibe: preset.vibe });
 }
@@ -4055,6 +4143,7 @@ function makeIconBtn(iconClass, title, onClick, danger = false) {
 function renderVibeList(modelKey) {
     const list = $('nd_vibe_list');
     if (!list) return;
+    renderReferencePriority();
     list.innerHTML = '';
 
     const tile = document.createElement('button');
@@ -4248,6 +4337,35 @@ function renderVibeList(modelKey) {
 
         list.appendChild(row);
     });
+}
+
+const prioritySaves = new Map();
+
+function renderReferencePriority() {
+    const row = $('nd_reference_priority');
+    const select = $('nd_reference_priority_select');
+    const preset = state.paramsPresets.find(item => item.id === state.selectedParamsPresetId);
+    row.hidden = !preset || !isNovelV45Model(currentFormModel())
+        || !resolvePresetVibes({ params: { model: currentFormModel() }, vibe: { selections: vibeDraftSelections } }, getVibeLibrary()).references.length;
+    if (row.hidden) return;
+    const save = prioritySaves.get(preset.id);
+    select.value = (save?.pending ? save.preferCharacterReference : preset.vibe?.preferCharacterReference) ? 'character' : 'vibe';
+    select.disabled = save?.pending === true;
+    const status = $('nd_reference_priority_status');
+    status.textContent = save?.pending ? REF_COPY.saving : (save?.failed ? REF_COPY.priorityFailed : '');
+    status.classList.toggle('error', save?.failed === true);
+}
+
+function receiveReferencePriorityStatus({ presetId, requestId, state: result }) {
+    const pending = prioritySaves.get(presetId);
+    if (pending?.requestId !== requestId) return;
+    clearTimeout(pending.timer);
+    if (result === 'success') {
+        const preset = state.paramsPresets.find(item => item.id === presetId);
+        if (preset) preset.vibe = { ...preset.vibe, preferCharacterReference: pending.preferCharacterReference };
+        prioritySaves.delete(presetId);
+    } else prioritySaves.set(presetId, { failed: true });
+    renderReferencePriority();
 }
 
 // ── Vibe 组保存栏：下拉选组整体套用勾选+强度；＋另存 / ✏重命名 / 💾覆盖 / 🗑删 ──
@@ -5397,6 +5515,14 @@ window.addEventListener('message', event => {
                 handleCharSaveStatus(data);
                 break;
             }
+            if (data.target === 'character-reference') {
+                receiveCharacterReferenceStatus(data);
+                break;
+            }
+            if (data.target === 'reference-priority') {
+                receiveReferencePriorityStatus(data);
+                break;
+            }
             if (data.target === 'api-presets' || (data.target === 'api' && data.requestId)) {
                 handleApiSaveStatus(data);
                 break;
@@ -5698,6 +5824,13 @@ function initializePage() {
     
     // 角色编辑卡里的文本框（外貌 / 条目标签）随内容长高；折叠 / 展开、重绘、宽度变化后自动补量。
     installTextareaAutofit($('nd_char_list'));
+    $('nd_char_list').addEventListener('change', event => {
+        if (!event.target.matches('.nd-character-reference-input')) return;
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        const id = event.target.closest('.char-card')?.dataset.id;
+        if (file && id) observeBackgroundTask(saveCharacterReference(id, file), { source: import.meta.url, operation: 'uploadCharacterReference' });
+    });
     $('nd_char_list').addEventListener('click', e => {
         const groupBtn = e.target.closest('[data-group-action]');
         if (groupBtn) {
@@ -5903,6 +6036,25 @@ function initializePage() {
     });
 
     // ── Vibe 氛围转移 ──
+    $('nd_reference_priority_label').textContent = REF_COPY.priority;
+    const referencePriority = $('nd_reference_priority_select');
+    for (const value of ['vibe', 'character']) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = REF_COPY[value];
+        referencePriority.appendChild(option);
+    }
+    referencePriority.addEventListener('change', () => {
+        const preset = state.paramsPresets.find(item => item.id === state.selectedParamsPresetId);
+        if (!preset || prioritySaves.get(preset.id)?.pending) return;
+        const presetId = preset.id;
+        const requestId = `reference-priority-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const preferCharacterReference = referencePriority.value === 'character';
+        const timer = setTimeout(() => receiveReferencePriorityStatus({ presetId, requestId, state: 'error' }), CHARACTER_REFERENCE_SAVE_ACK_MS);
+        prioritySaves.set(presetId, { requestId, preferCharacterReference, pending: true, timer });
+        renderReferencePriority();
+        postToParent({ type: 'SAVE_REFERENCE_PRIORITY', presetId, requestId, preferCharacterReference });
+    });
     $('nd_vibe_file')?.addEventListener('change', e => {
         const files = e.target.files;
         if (files?.length) observeBackgroundTask(handleVibeFiles(files), { source: import.meta.url, operation: 'uploadVibe' });

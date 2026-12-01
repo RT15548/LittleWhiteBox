@@ -6,6 +6,7 @@ const zlib = require('node:zlib');
 const { randomBytes } = require('node:crypto');
 const { name: pluginName } = require('../../../../../server-plugin/littlewhitebox-server/manifest.json');
 const { readNovelV5FinalImage } = require('./v5-stream.js');
+const { splitMultipartCharacterReference } = require('../../../providers/novelai/character-reference-contract.cjs');
 
 const NOVELAI_DEFAULT_BASE_URL = 'https://image.novelai.net';
 const MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
@@ -110,7 +111,8 @@ async function openUpstreamResponse({ url, key, payload, rawBody, contentType, i
 
 function createMultipartRequest(payload) {
     const boundary = `----LittleWhiteBox${randomBytes(12).toString('hex')}`;
-    const json = JSON.stringify(payload);
+    const multipart = splitMultipartCharacterReference(payload);
+    const json = JSON.stringify(multipart.payload);
     const head = Buffer.from(
         `--${boundary}\r\nContent-Disposition: form-data; name="request"; filename="blob"\r\n`
         + 'Content-Type: application/json\r\n\r\n',
@@ -118,7 +120,10 @@ function createMultipartRequest(payload) {
     );
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
     return {
-        body: Buffer.concat([head, Buffer.from(json, 'utf8'), tail]),
+        body: Buffer.concat([head, Buffer.from(json, 'utf8'), ...multipart.parts.flatMap(({ name, base64 }) => [
+            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="blob"\r\nContent-Type: image/png\r\n\r\n`),
+            Buffer.from(base64, 'base64'),
+        ]), tail]),
         contentType: `multipart/form-data; boundary=${boundary}`,
     };
 }

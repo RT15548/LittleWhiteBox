@@ -1,5 +1,6 @@
 import { resolveApiBaseUrl, joinApiUrl } from '../../../shared/common/openai-url-utils.js';
 import Anthropic from '@anthropic-ai/sdk';
+import { sha256 } from '../../../libs/js-sha256.mjs';
 import { buildSamplingParameters } from '../sampling.js';
 import { resolveModelFamily } from '../../../shared/host-llm/model-family.js';
 import { resolveAgentAuth } from '../provider-auth.js';
@@ -23,21 +24,86 @@ const PROMPT_CACHE_CONTROL = Object.freeze({ type: 'ephemeral' });
 const CACHEABLE_MESSAGE_BLOCKS = new Set(['text', 'image', 'tool_use', 'tool_result']);
 const ANTHROPIC_USAGE_LOG = '[AgentCore][AnthropicUsage]';
 
-function applyPromptCaching(body) {
-    // Separate stable tools/system from the growing conversation. Explicit block
-    // markers also work with Messages proxies that drop top-level cache_control.
-    if (body.system) {
-        body.system = [{ type: 'text', text: body.system }];
-    } else {
-        delete body.system;
+function cacheable(block) {
+    return CACHEABLE_MESSAGE_BLOCKS.has(block?.type) && (block.type !== 'text' || block.text.trim());
+}
+
+const cacheTextEncoder = new TextEncoder();
+const CACHE_HASH_CHUNK_BYTES = 64 * 1024;
+const CACHE_HASH_SLICE_MS = 6;
+
+function yieldCacheHash() {
+    return new Promise(resolve => {
+        // A task (not a microtask) lets queued input/rendering run without the
+        // timer-clamping penalty during a long sequence of slices.
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = () => {
+            port1.close();
+            port2.close();
+            resolve();
+        };
+        port2.postMessage(null);
+    });
+}
+
+// Crypto.subtle is available on HTTPS/localhost. Plain HTTP LAN pages still
+// compute the same digest, but yield to the browser between brief CPU slices.
+function createCacheHasher(signal) {
+    const subtle = globalThis.crypto?.subtle;
+    let sliceStartedAt = performance.now();
+    return async (prefix, value) => {
+        signal?.throwIfAborted();
+        const input = cacheTextEncoder.encode(prefix + JSON.stringify(value));
+        if (subtle) {
+            const digest = new Uint8Array(await subtle.digest('SHA-256', input));
+            return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+        const hash = sha256.create();
+        for (let offset = 0; offset < input.length; offset += CACHE_HASH_CHUNK_BYTES) {
+            hash.update(input.subarray(offset, offset + CACHE_HASH_CHUNK_BYTES));
+            if (performance.now() - sliceStartedAt >= CACHE_HASH_SLICE_MS) {
+                await yieldCacheHash();
+                signal?.throwIfAborted();
+                sliceStartedAt = performance.now();
+            }
+        }
+        return hash.hex();
+    };
+}
+
+async function matchPromptCache(body, { endpoint, auth, previous, signal }) {
+    const hash = createCacheHasher(signal);
+    let digest = await hash('', [endpoint, auth, body.model, body.tools, body.system, body.tool_choice, body.thinking, body.output_config]);
+    let position = 0;
+    let previousEnd, breakpoint;
+    // Hash one block at a time. Only a position and digest survive the request.
+    for (const message of body.messages) {
+        digest = await hash(digest, message.role);
+        for (const block of message.content) {
+            position++;
+            digest = await hash(digest, block);
+            if (!cacheable(block)) continue;
+            breakpoint = { position, digest };
+            if (position === previous?.position && digest === previous.digest) previousEnd = block;
+        }
     }
-    const lastMessageBlock = body.messages
-        .flatMap(message => message.content)
-        .filter(block => CACHEABLE_MESSAGE_BLOCKS.has(block.type)
-            && (block.type !== 'text' || block.text.trim()))
-        .at(-1);
-    for (const block of [body.tools?.at(-1), body.system?.at(-1), lastMessageBlock]) {
+    return { previousEnd, breakpoint };
+}
+
+function applyPromptCaching(body, previousEnd) {
+    const end = body.messages.findLast(message => message.content.some(cacheable))?.content.findLast(cacheable);
+    if (body.system) body.system = [{ type: 'text', text: body.system }];
+    else delete body.system;
+    for (const block of [body.tools?.at(-1), body.system?.at(-1), previousEnd, end]) {
         if (block) block.cache_control = { ...PROMPT_CACHE_CONTROL };
+    }
+}
+
+function clearReplayedCacheMarkers(body) {
+    // Native response blocks are cloned for replay. A relay may echo markers;
+    // only the markers chosen for this request count toward the four-slot limit.
+    for (const message of body.messages) {
+        for (const block of message.content) if (block && Object.hasOwn(block, 'cache_control')) delete block.cache_control;
     }
 }
 
@@ -293,6 +359,12 @@ export class AnthropicAdapter {
     }
 
     buildRequestBody(task, protocol = resolveAnthropicRequestProtocol(this.config, task)) {
+        const body = this.prepareRequest(task, protocol);
+        if (resolveModelFamily(this.config.model) === 'claude') applyPromptCaching(body);
+        return body;
+    }
+
+    prepareRequest(task, protocol) {
         const reasoning = protocol.effectiveReasoning;
         const sourceTools = Array.isArray(task.tools) ? task.tools : [];
         const tools = sourceTools.map((tool) => ({
@@ -311,7 +383,6 @@ export class AnthropicAdapter {
             } : {}),
             ...(task.maxTokens ? { max_tokens: task.maxTokens } : {}),
         };
-        if (resolveModelFamily(this.config.model) === 'claude') applyPromptCaching(body);
         if (!shouldOmitTemperatureForReasoning(
             { ...this.config, provider: 'anthropic' },
             reasoning,
@@ -337,6 +408,7 @@ export class AnthropicAdapter {
             model: this.config.model, reasoning,
         });
         Object.assign(body, samplingParams);
+        if (resolveModelFamily(this.config.model) === 'claude') clearReplayedCacheMarkers(body);
         return body;
     }
 
@@ -386,7 +458,21 @@ export class AnthropicAdapter {
     async runChat(task, sent) {
         const protocol = resolveAnthropicRequestProtocol(this.config, task);
         const effectiveReasoning = protocol.effectiveReasoning;
-        const body = this.buildRequestBody(task, protocol);
+        const body = this.prepareRequest(task, protocol);
+        let cacheMatch;
+        if (resolveModelFamily(this.config.model) === 'claude') {
+            if (task.anthropicPromptCache) cacheMatch = await matchPromptCache(body, {
+                endpoint: messagesUrl(this.config), auth: this.auth.headers, previous: task.anthropicPromptCache.previous, signal: task.signal,
+            });
+            applyPromptCaching(body, cacheMatch?.previousEnd);
+        }
+        // Hashing yields to the page. A caller whose request inputs changed in
+        // that window rebuilds the request instead of sending the old one.
+        if (task.isCurrent && !task.isCurrent()) {
+            const error = new Error('Request inputs changed before dispatch.');
+            error.code = 'AGENT_REQUEST_STALE';
+            throw error;
+        }
         const requestInspection = this.inspectRequest(task, { body, protocol });
         sent.requestInspection = requestInspection;
         let response;
@@ -494,6 +580,10 @@ export class AnthropicAdapter {
                 path: messagesUrl(this.config),
             });
         }
+
+        // A failed dispatch does not establish a known cache write. Inspection
+        // and other requests that do not carry this conversation state cannot replace it.
+        if (task.anthropicPromptCache) task.anthropicPromptCache.previous = cacheMatch?.breakpoint;
 
         const completion = readResponseCompletion('anthropic', response.stop_reason);
         const toolCalls = (response.content || [])

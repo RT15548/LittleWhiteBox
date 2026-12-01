@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { parse } from 'acorn';
 import { isUserHidden } from '../data/message-visibility.js';
+import { createMemoryInjection } from '../generate/injection-placement.js';
 import { selectL1Evidence } from '../vector/retrieval/l1-evidence-selection.js';
 import { buildTemporalTurnCarrier } from '../vector/retrieval/temporal-turn-carrier.js';
 import { summarizeL0Floors } from '../vector/pipeline/l0-floor-status.js';
@@ -130,18 +131,19 @@ test('pending L0 counts skip manual raw input and restore the same floor after u
 test('publishing a captured prompt after hide does not reprepare or revoke its memory', async () => {
     const chat = [{ mes: 'captured source' }];
     const prepared = { chatId: 'visibility-chat', diagnostics: { type: 'normal' },
-        text: chat[0].mes, depth: 1, role: 0 };
+        text: chat[0].mes, boundary: 0, role: 0 };
     chat[0].is_system = true;
     const extension_prompts = {};
     const runtime = entry(['commitMemoryPrompt'], {
         getContext: () => ({ chatId: 'visibility-chat', chat }), isStorySummaryEnabledForCurrentChat: () => true,
         throwIfSignalAborted: signal => signal?.throwIfAborted(), createAbortError: () => new Error('abort'),
         performance, MODULE_ID: 'test', EXT_PROMPT_KEY: 'memory', extension_prompts,
-        extension_prompt_types: { IN_CHAT: 1 }, commitIfSignalActive: (_signal, commit) => { commit(); return true; },
+        extension_prompt_types: { IN_CHAT: 1 }, createMemoryInjection,
+        commitIfSignalActive: (_signal, commit) => { commit(); return true; },
         formatRecallDiagnostics: () => 'report', postToFrame() {}, recallReuse: { adopt() {} },
         lastRecallLogText: '', xbLog: { info() {} },
         prepareMemoryPrompt: () => assert.fail('captured input must not be recomputed'),
     });
-    await runtime.commitMemoryPrompt(prepared);
+    await runtime.commitMemoryPrompt(prepared, undefined, () => () => 2);
     assert.equal(extension_prompts.memory.value, prepared.text);
 });

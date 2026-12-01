@@ -2,6 +2,7 @@
 const { pipeline } = require('node:stream/promises');
 const { generateImage, encodeVibe, openImageStream, testConnection } = require('./providers/novelai/client.js');
 const novelBackendTransport = require('../providers/novelai/backend-transport-contract.cjs');
+const { registerReferenceDirectory } = require('./providers/novelai/reference-files.cjs');
 const { parseTimeout } = require('./providers/upstream.js');
 const { createRequestAbortScope } = require('../../../server-plugin/littlewhitebox-server/request-abort.js');
 const LOG_PREFIX = '[littlewhitebox-server]';
@@ -43,6 +44,10 @@ function registerGenerateRoute(router, path) {
         try {
             if (scope.signal.aborted) return;
             const body = req.body || {};
+            if (body.operation === novelBackendTransport.prepareReferencesOperation) {
+                registerReferenceDirectory(req.user);
+                return res.status(200).send({ ok: true });
+            }
             if (body.operation !== undefined && body.operation !== novelBackendTransport.encodeVibeOperation) {
                 return res.status(400).send({ ok: false, error: 'Unsupported NovelAI transport operation' });
             }

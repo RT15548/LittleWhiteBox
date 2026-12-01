@@ -2709,10 +2709,6 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         agentSettings = createSummaryAgentSettings(agentRoot, postMsg, setHtml);
         const openAgentApi = parent => { agentSettingsParent = parent; selectSettingsTab('tab-agent-api'); };
         memoryMaintenancePage = createMemoryMaintenancePage($('tab-agent'), postMsg, { openApi: () => openAgentApi('tab-agent') });
-        const agentLink = document.createElement('button');
-        agentLink.type = 'button'; agentLink.className = 'workspace-model-link'; agentLink.textContent = WORKSPACE_COPY.agentApi;
-        agentLink.onclick = () => openAgentApi('tab-models');
-        $('tab-models').append(agentLink);
         loadConfig();
         tlPagingEnabled = localStorage.getItem(TL_PAGING_KEY) === '1';
 

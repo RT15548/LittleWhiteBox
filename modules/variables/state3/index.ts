@@ -3,6 +3,7 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 import { mergeAbortSignals } from '../../../shared/common/abort-utils.js';
 import { isGenerating } from '../../../shared/common/sillytavern-generation-state.js';
 import { waitForAfterAiReady } from '../../../core/after-ai-gate.js';
+import { captureReplyVersion, trackSwipeDeletion } from '../shared/reply-version.js';
 import { createSettlementService } from './runtime/service.js';
 import { createHostAdapter, state3Context as getContext, inGroup, latestUserIndex, type ChatMessage } from './runtime/host.js';
 import { compileDefinition } from './definition/compile.js';
@@ -37,7 +38,7 @@ export function initState3() {
     let resultMessage: ChatMessage | undefined;
     let beforeResult: Success | undefined;
     let swipeRecovery: MutationObserver | undefined;
-    let pendingGeneration: { chat: ChatMessage[]; message?: ChatMessage; waiting: boolean; replacement?: ChatMessage; length: number } | undefined;
+    let pendingGeneration: { chat: ChatMessage[]; message?: ChatMessage; sameVersion?: () => boolean; waiting: boolean; replacement?: ChatMessage; length: number } | undefined;
     let lifecycle = new AbortController(), selectedMode = state3Selected();
     let newChat: { chat: ChatMessage[]; metadata: object } | undefined;
     let openingWork: { epoch: AbortController; promise: Promise<Result | undefined> } | undefined;
@@ -243,7 +244,7 @@ export function initState3() {
         lifecycle.abort(); lifecycle = new AbortController();
         if (!keepBefore || !lastResult?.ok || lastResult.saved !== false) {lastResult = undefined; resultMessage = undefined;}
         // The before-generation owner handles generation cancellation/reuse.
-        if (!keepBefore) {updater.cancel(); beforeResult = undefined;}
+        if (!keepBefore) {before.cancel(); beforeResult = undefined;}
         page?.targetChanged();
     }
     function clearSwipeRecovery() { swipeRecovery?.disconnect(); swipeRecovery = undefined; }
@@ -258,7 +259,6 @@ export function initState3() {
             if (message.swipe_id === message.swipes!.length) {return;}
             clearSwipeRecovery();
             if (message.swipe_id === pendingSwipe) {refresh(); return;}
-            pendingGeneration = undefined;
             observeBackgroundTask(report(restoreSelection('swipe', ctx.chat.indexOf(message))), { source: import.meta.url, operation: 'swipe-recovery' });
         });
         const chat = document.getElementById('chat'), floor = chat?.querySelector(`.mes[mesid="${index}"]`);
@@ -266,9 +266,17 @@ export function initState3() {
         if (floor) {swipeRecovery.observe(floor, { attributes: true, attributeFilter: ['swipeid'] });}
     }
     async function restoreSelection(kind: 'delete' | 'swipe', index?: number) {
-        const change = adapter.selectionChange(kind, index);
         if (!state3Selected()) {return;}
-        invalidateResult();
+        const change = adapter.selectionChange(kind, index);
+        const ctx = getContext(), status = before.status();
+        const waitingHere = pendingGeneration && index !== undefined && (pendingGeneration.message ?? ctx.chat.at(-1)) === ctx.chat[index];
+        if (kind === 'swipe' && waitingHere) {pendingGeneration = undefined;}
+        const workIndex = status.index ?? status.retryIndex;
+        if (kind === 'delete' || change.previous.length || change.next.length || index === workIndex || index === 0 && openingWork || waitingHere) {
+            invalidateResult();
+        } else if (index !== undefined && resultMessage === ctx.chat[index]) {
+            lastResult = undefined; resultMessage = undefined; page?.targetChanged();
+        }
         // Receipt restoration publishes synchronously. Initialization must start
         // from that common baseline, without waiting for an older disk save.
         const restoration = change.previous.length || change.next.length
@@ -303,18 +311,25 @@ export function initState3() {
         return report(restoreSelection('delete'));
     });
     events.on(event_types.MESSAGE_SWIPED, (index: number) => {
-        pendingGeneration = undefined;
         const restoring = report(restoreSelection('swipe', Number(index)));
         watchSwipeRecovery(Number(index));
         return restoring;
     });
-    events.on(event_types.MESSAGE_EDITED, () => { pendingGeneration = undefined; clearSwipeRecovery(); invalidateResult(); refresh(); });
+    events.on(event_types.MESSAGE_EDITED, refresh);
+    events.on(event_types.MESSAGE_SWIPE_DELETED, ({ messageId, swipeId }: { messageId: number; swipeId: number }) => {
+        const message = getContext().chat[messageId];
+        if (state3Selected() && message) {trackSwipeDeletion(message, swipeId);}
+    });
     // The host emits MESSAGE_SWIPED after deleting the selected swipe; that event owns restoration.
     events.on(event_types.SETTINGS_UPDATED, modeChanged);
     events.on(event_types.CHARACTER_MESSAGE_RENDERED, (index: number) => { refresh(); afterGeneration(Number(index)); });
     events.on(event_types.GENERATION_STARTED, async (type: string, _options: unknown, dryRun: boolean) => {
         if (dryRun) {return syncProjection();}
         if (!state3Selected() || !['normal', 'regenerate', 'swipe', 'continue', undefined, ''].includes(type)) {return;}
+        if (type === 'continue') {
+            const status = before.status(), last = getContext().chat.length - 1;
+            if (pendingGeneration || status.index === last || status.retryIndex === last) {return;}
+        }
         const epoch = lifecycle, initialization = initializeGreeting();
         if (initialization) {
             let initialized: Result | undefined;
@@ -343,7 +358,7 @@ export function initState3() {
         if (index !== undefined) {
             const message = ctx.chat[index];
             if (!message || message.is_user || message.is_system || !message.mes?.trim()) {return;}
-            generation.message = message;
+            if (!generation.message) {generation.message = message; generation.sameVersion = captureReplyVersion(message);}
         }
         // Completion can arrive before the reply notification. Keep the turn
         // eligible; the later received/rendered event starts its single waiter.
@@ -362,6 +377,7 @@ export function initState3() {
                 if (updater.status().busy) {return;}
                 // Consume before awaiting the model, including failed requests.
                 pendingGeneration = undefined;
+                if (!generation.sameVersion!()) {return;}
                 if (current.chatMetadata[CHAT_KEY] && readSettings().auto && adapter.bundle().definition.updates.includes('after')) {
                     await retain(updater.update(owned({ stage: 'after' as const, index: messageId })), messageId);
                 }

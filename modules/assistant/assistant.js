@@ -10,7 +10,8 @@ import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from "
 import { SlashCommandParser } from "../../../../../slash-commands/SlashCommandParser.js";
 import { extensionFolderPath } from "../../core/constants.js";
 import { isTrustedIframeEvent, postToIframe } from "../../core/iframe-messaging.js";
-import { AssistantStorage } from "../../core/server-storage.js";
+import { AssistantPermissionStorage, AssistantStorage } from "../../core/server-storage.js";
+import { createAssistantPermissionPreference } from './shared/permission-settings.js';
 import { createAssistantHostWindow } from "./assistant-host-window.js";
 import { shouldAutoRevealWorkspace } from './shared/window-layout.js';
 import { TOOL_NAMES } from "./app-src/tooling.js";
@@ -46,15 +47,13 @@ import {
     AGENT_SETTINGS_CONFIG_VERSION,
     DEFAULT_PRESET_NAME,
     buildDefaultPreset,
-    normalizeJsApiPermission,
-    normalizePermissionMode,
     normalizeAssistantSettings,
-    normalizePresetName,
 } from "../agent-core/config.js";
 import { createPlanLedger, isPlanToolName } from "../agent-core/plan-ledger.js";
 import {
     loadSharedAgentSettings,
     saveSharedAgentSettings,
+    SHARED_AGENT_SETTINGS_KEY,
 } from "../agent-core/settings-repository.js";
 import { plansTable as assistantPlansTable } from "./shared/session-db.js";
 import {
@@ -98,6 +97,7 @@ const CONFIG_SAVE_ERROR = 'xb-assistant:config-save-error';
 const SKILLS_UPDATED = 'xb-assistant:skills-updated';
 const LOCAL_SOURCES_UPDATED = WORKSPACE_MESSAGE_TYPES.UPDATED;
 const EDITOR_CONTEXT_UPDATED = 'xb-assistant:editor-context';
+const HANDOFF_STORED = 'xb-assistant:handoff-stored';
 const WORKSPACE_PREFIX = 'LittleWhiteBox_Assistant_';
 const DEFAULT_WORKSPACE_FILE = `${WORKSPACE_PREFIX}Worklog.md`;
 const DEFAULT_IDENTITY_FILE = `${WORKSPACE_PREFIX}Identity.md`;
@@ -132,9 +132,13 @@ let settingsCache = null;
 let settingsLoaded = false;
 let localSourcesCache = [];
 let editorContextCache = null;
+let editorContextSequence = 0;
+let pendingCardReload = null;
+const assistantPermission = createAssistantPermissionPreference(AssistantPermissionStorage, () => AssistantStorage.getStrict(SHARED_AGENT_SETTINGS_KEY));
 let localSourcesToolRuntime = null;
 let assistantFrameReady = false;
 let pendingOpenSettingsReveal = false;
+let pendingCardWorkspace = null;
 let pendingDraftMessage = '';
 const planLedger = createPlanLedger({ plansTable: assistantPlansTable });
 
@@ -148,11 +152,12 @@ function summarizeLocalSourcesForDebug(localSources) {
     };
 }
 
+// Selected code is whitespace-sensitive: blank input is dropped, other text stays verbatim.
 function trimEditorContextText(text = '', limit = 1200) {
-    const normalized = String(text || '').trim();
-    if (!normalized) return '';
-    if (normalized.length <= limit) return normalized;
-    return `${normalized.slice(0, limit)}...`;
+    const value = String(text || '');
+    if (!value.trim()) return '';
+    if (value.length <= limit) return value;
+    return `${value.slice(0, limit)}...`;
 }
 
 function normalizeEditorContextPayload(payload = null) {
@@ -178,9 +183,11 @@ function normalizeEditorContextPayload(payload = null) {
     };
 }
 
+// The handoff stays here until the assistant reports it stored in a sent user message,
+// so closing the window before sending keeps it, and a stored one is never sent again.
 function postEditorContextToIframe() {
     const iframe = getAssistantHostWindow().getIframe();
-    if (!iframe) return false;
+    if (!assistantFrameReady || !iframe) return false;
     postToIframe(iframe, {
         type: EDITOR_CONTEXT_UPDATED,
         payload: editorContextCache,
@@ -189,7 +196,8 @@ function postEditorContextToIframe() {
 }
 
 function setAssistantEditorContext(payload = null) {
-    editorContextCache = normalizeEditorContextPayload(payload);
+    const context = normalizeEditorContextPayload(payload);
+    editorContextCache = context && { ...context, id: ++editorContextSequence };
     postEditorContextToIframe();
     return editorContextCache;
 }
@@ -208,16 +216,8 @@ function handleAssistantEditorContextEvent(event) {
     setAssistantEditorContext(detail);
 }
 
-async function persistAssistantSettings(settings, { silent = true } = {}) {
-    const next = normalizeAssistantSettings({
-        ...settings,
-        updatedAt: Date.now(),
-        configVersion: CONFIG_VERSION,
-    }, {
-        defaultWorkspaceFileName: DEFAULT_WORKSPACE_FILE,
-        normalizeWorkspaceName,
-    });
-    const result = await saveSharedAgentSettings(next, {
+async function persistAssistantSettings(patch, { silent = true } = {}) {
+    const result = await saveSharedAgentSettings(patch, {
         storage: AssistantStorage,
         silent,
         normalizeOptions: {
@@ -270,9 +270,9 @@ function buildRuntimeConfig() {
         updatedAt: Number(settings.updatedAt) || 0,
         provider: currentPreset.provider || 'openai-compatible',
         workspaceFileName: settings.workspaceFileName || DEFAULT_WORKSPACE_FILE,
-        jsApiPermission: normalizeJsApiPermission(settings.jsApiPermission),
-        permissionMode: normalizePermissionMode(currentPreset.permissionMode),
         currentPresetName: settings.currentPresetName || DEFAULT_PRESET_NAME,
+        compactionApi: settings.compactionApi,
+        logisticsConfig: settings.logisticsConfig,
         delegatePresetName: settings.delegatePresetName || settings.currentPresetName || DEFAULT_PRESET_NAME,
         delegateConfig: settings.delegateConfig || {},
         delegateConfigured: settings.delegateConfigured === true,
@@ -3225,16 +3225,17 @@ function getAssistantHostWindow() {
             overlayId: OVERLAY_ID,
             minimizedStyleId: MINIMIZED_STYLE_ID,
             htmlPath: HTML_PATH,
-            onCloseRequest: () => closeAssistant(),
+            onCloseRequest: requestAssistantClose,
         });
     }
     return hostWindow;
 }
 
+// The draft stays here until a window reports taking it; a closing window defers it,
+// so the draft reaches the next window instead of being discarded with the old one.
 function revealDraftMessage() {
     if (!pendingDraftMessage || !assistantFrameReady) return;
     postToIframe(getAssistantHostWindow().getIframe(), { type: 'xb-assistant:compose', payload: { text: pendingDraftMessage } });
-    pendingDraftMessage = '';
 }
 
 export async function syncAssistantWorkspaceDirectory(fromPath, toPath) {
@@ -3259,9 +3260,16 @@ export async function openCardWorkspace({ variables = false, version, path, mess
     await workspaceRepository.saveWorkspaceUiState({ ...workspace, isWorkspaceOpen: reveal || shouldAutoRevealWorkspace(), workspacePanelMode: 'workspace',
         selectedFilePath: request.selectedFilePath,
         fileSearchQuery: '', showModifiedOnly: false });
+    pendingCardWorkspace = { path: request.selectedFilePath, reveal, localSources: workspace.localSources };
     openAssistant({ draftMessage: request.draftMessage });
-    if (assistantFrameReady) postToIframe(getAssistantHostWindow().getIframe(), { type: 'xb-assistant:card-workspace', payload: { path: request.selectedFilePath, reveal, localSources: workspace.localSources } });
+    revealCardWorkspace();
     return card;
+}
+
+function revealCardWorkspace() {
+    if (!pendingCardWorkspace || !assistantFrameReady) return;
+    postToIframe(getAssistantHostWindow().getIframe(), { type: 'xb-assistant:card-workspace', payload: pendingCardWorkspace });
+    pendingCardWorkspace = null;
 }
 
 function openAssistant(options = {}) {
@@ -3340,13 +3348,44 @@ function openAssistantSettings() {
     }
 }
 
+function requestAssistantClose() {
+    const iframe = getAssistantHostWindow().getIframe();
+    if (assistantFrameReady && postToIframe(iframe, { type: 'xb-assistant:prepare-close' })) return;
+    closeAssistant();
+}
+
 function closeAssistant() {
     window.removeEventListener('message', handleIframeMessageEvent);
     getAssistantHostWindow().close();
     getLocalSourcesToolRuntime().clearLocalSources();
     assistantFrameReady = false;
     pendingOpenSettingsReveal = false;
-    pendingDraftMessage = '';
+    pendingCardReload = null;
+    pendingCardWorkspace = null;
+}
+
+async function reloadCardFromComposer(iframe, args, requestId, options) {
+    const { prepareCardReload, applyCardReload } = await import('../card-workspace/service.js');
+    const { signal, onLocalSourcesUpdated } = options;
+    if (args.action === 'prepare') {
+        pendingCardReload = null;
+        const plan = await prepareCardReload(signal);
+        signal.throwIfAborted();
+        if (!iframe.isConnected) throw new Error('tool_aborted');
+        pendingCardReload = { iframe, id: requestId, plan };
+        return { id: requestId, name: plan.selected.name, loaded: plan.loaded, drafts: plan.drafts };
+    }
+    const pending = pendingCardReload;
+    if (args.action !== 'apply' || pending?.iframe !== iframe || pending.id !== args.id) throw new Error('tool_aborted');
+    pendingCardReload = null;
+    const card = await applyCardReload(pending.plan, signal);
+    const { localSources } = await workspaceRepository.readWorkspace();
+    const workspace = getLocalSourcesToolRuntime();
+    await workspace.hydrateLocalSources(localSources);
+    onLocalSourcesUpdated(localSources, workspace.getWorkspaceState());
+    // A handoff about the previous card no longer describes this workspace.
+    if (editorContextCache?.source === 'card-files') clearAssistantEditorContext();
+    return card;
 }
 
 async function handleIframeMessage(event) {
@@ -3359,7 +3398,11 @@ async function handleIframeMessage(event) {
     switch (type) {
         case 'xb-assistant:ready': {
             assistantFrameReady = true;
+            observeBackgroundTask(assistantPermission.read().then(permissionMode => {
+                if (iframe.isConnected) postToIframe(iframe, { type: 'xb-assistant:permission', payload: { permissionMode } });
+            }), { source: import.meta.url, operation: 'loadAssistantPermission' });
             await pushAssistantConfigToIframe();
+            revealCardWorkspace();
             postEditorContextToIframe();
             revealDraftMessage();
             if (pendingOpenSettingsReveal) {
@@ -3369,6 +3412,12 @@ async function handleIframeMessage(event) {
         }
         case 'xb-assistant:close':
             closeAssistant();
+            break;
+        case HANDOFF_STORED:
+            if (editorContextCache && editorContextCache.id === payload?.id) editorContextCache = null;
+            break;
+        case 'xb-assistant:compose-taken':
+            if (pendingDraftMessage === payload?.text) pendingDraftMessage = '';
             break;
         case 'xb-assistant:minimize':
             getAssistantHostWindow().minimize();
@@ -3391,29 +3440,7 @@ async function handleIframeMessage(event) {
         case 'xb-assistant:save-config': {
             const patch = payload && typeof payload === 'object' ? payload : {};
             const requestId = String(patch.requestId || '');
-            const current = getAssistantSettings();
-            const next = normalizeAssistantSettings({
-                ...current,
-                workspaceFileName: normalizeWorkspaceName(patch.workspaceFileName || current.workspaceFileName),
-                jsApiPermission: normalizeJsApiPermission(patch.jsApiPermission ?? current.jsApiPermission),
-                ...normalizeWebSettings(patch, current),
-                currentPresetName: normalizePresetName(patch.currentPresetName || current.currentPresetName),
-                delegatePresetName: normalizePresetName(patch.delegatePresetName || current.delegatePresetName || patch.currentPresetName || current.currentPresetName),
-                delegateConfig: patch.delegateConfig && typeof patch.delegateConfig === 'object'
-                    ? patch.delegateConfig
-                    : current.delegateConfig,
-                delegateConfigured: typeof patch.delegateConfigured === 'boolean'
-                    ? patch.delegateConfigured
-                    : current.delegateConfigured,
-                presets: patch.presets && typeof patch.presets === 'object'
-                    ? patch.presets
-                    : current.presets,
-            }, {
-                defaultWorkspaceFileName: DEFAULT_WORKSPACE_FILE,
-                normalizeWorkspaceName,
-            });
-
-            const result = await persistAssistantSettings(next, { silent: false });
+            const result = await persistAssistantSettings(patch, { silent: false });
             if (result.ok) {
                 postToIframe(iframe, {
                     type: CONFIG_SAVED,
@@ -3433,6 +3460,19 @@ async function handleIframeMessage(event) {
             }
             break;
         }
+        case 'xb-assistant:save-compaction-api': {
+            const result = await persistAssistantSettings({ compactionApi: payload.role });
+            postToIframe(iframe, { type: 'xb-assistant:compaction-api-saved',
+                payload: { requestId: payload.requestId, ok: result.ok } });
+            break;
+        }
+        case 'xb-assistant:set-permission': {
+            await assistantPermission.select(payload?.permissionMode);
+            break;
+        }
+        case 'xb-assistant:discard-card-reload':
+            if (pendingCardReload?.iframe === iframe && pendingCardReload.id === payload?.id) pendingCardReload = null;
+            break;
         case 'xb-assistant:get-host-request-headers':
             replyAssistantHostResult(String(payload?.requestId || ''), {
                 ok: true,
@@ -3447,6 +3487,7 @@ async function handleIframeMessage(event) {
             await getLocalSourcesToolRuntime().flush();
             replyAssistantHostResult(String(payload?.requestId || ''), { ok: true });
             break;
+        case WORKSPACE_MESSAGE_TYPES.CARD_RELOAD:
         case 'xb-assistant:tool-call': {
             const requestId = payload?.requestId || '';
             const toolName = payload?.name || '';
@@ -3467,7 +3508,19 @@ async function handleIframeMessage(event) {
             try {
                 let workspaceObservations = [];
                 let workspaceConflictSnapshot;
-                let result = isPlanToolName(toolName)
+                const onLocalSourcesUpdated = (nextSources, workspaceState) => {
+                    postToIframe(iframe, {
+                        type: LOCAL_SOURCES_UPDATED,
+                        payload: {
+                            localSources: nextSources,
+                            workspaceVersion: workspaceState?.version,
+                            kernelVersion: workspaceState?.kernelVersion || WORKSPACE_KERNEL_VERSION,
+                        },
+                    });
+                };
+                let result = type === WORKSPACE_MESSAGE_TYPES.CARD_RELOAD
+                    ? await reloadCardFromComposer(iframe, args, requestId, { signal: controller.signal, onLocalSourcesUpdated })
+                    : isPlanToolName(toolName)
                     ? await executeToolCall(toolName, args, {
                         signal: controller.signal,
                         assistantSessionId,
@@ -3478,16 +3531,7 @@ async function handleIframeMessage(event) {
                         isRecipientActive: () => iframe.isConnected,
                         onWorkspaceObserved: observations => { workspaceObservations = observations; },
                         onWorkspaceConflict: snapshot => { workspaceConflictSnapshot = snapshot; },
-                        onLocalSourcesUpdated: (nextSources, workspaceState) => {
-                            postToIframe(getAssistantHostWindow().getIframe(), {
-                                type: LOCAL_SOURCES_UPDATED,
-                                payload: {
-                                    localSources: nextSources,
-                                    workspaceVersion: workspaceState?.version,
-                                    kernelVersion: workspaceState?.kernelVersion || WORKSPACE_KERNEL_VERSION,
-                                },
-                            });
-                        },
+                        onLocalSourcesUpdated,
                     });
                 if (toolName === TOOL_NAMES.WRITE_IDENTITY) {
                     const identityFile = await readIdentityNote({}, {
@@ -3575,7 +3619,7 @@ export async function initAssistant() {
     window.xiaobaixAssistant = {
         open: openAssistant,
         openSettings: openAssistantSettings,
-        closeSettings: closeAssistant,
+        closeSettings: requestAssistantClose,
         getSettings: () => ({ ...getAssistantSettings() }),
         refreshConfig: () => {
             settingsLoaded = false;

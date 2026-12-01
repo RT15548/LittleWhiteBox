@@ -26,6 +26,7 @@ test.before(async () => {
     }
     writeFileSync(path.join(h.tempDir, 'context-copy.js'), readFileSync('modules/variables/shared/context-copy.ts', 'utf8'));
     const source = readFileSync('modules/variables/updater/controller.js', 'utf8')
+        .replace("'../shared/reply-version.js'", JSON.stringify(pathToFileURL(path.resolve('modules/variables/shared/reply-version.js')).href))
         .replaceAll("'../state2/", "'./")
         .replace("import { latestReply, hasBodyUpdate } from './context.js';", `
 const latestReply = ctx => ({ floor: ctx.chat.length - 1, swipeId: 0, message: ctx.chat.at(-1) });
@@ -153,13 +154,24 @@ test('live annotations never persist; history recomputes results after reopen an
     assert.deepEqual(controller.result().batches[0], history);
 });
 
-test('chat, body, swipe, deletion and external rollback discard live explanations instead of attaching them to history', async () => {
-    for (const change of ['chat', 'body', 'swipe', 'delete', 'rollback']) {
+// Losing a paid result or applying it twice changes the player's balance.
+test('reply postprocessing preserves one paid submission and its result on the same swipe', async () => {
+    const message = ctx().chat[1];
+    const { sent } = setup([response(input(-5))], () => { message.mes += '\n[image:xb-img-1]'; });
+    await controller.update();
+    message.mes += '\nEdited again.';
+    assert.equal(controller.status().phase, 'success');
+    assert.equal(readStoredValue(ctx(), '角色').金币, 95);
+    assert.equal(sent.length, 1);
+    assert.equal(message.mes, 'passage\n[image:xb-img-1]\nEdited again.');
+});
+
+test('chat, swipe, deletion and external rollback discard live explanations instead of attaching them to history', async () => {
+    for (const change of ['chat', 'swipe', 'delete', 'rollback']) {
         h.reset(); ctx().chat = [{ mes: 'init' }, { mes: 'passage' }];
         api = h.executor.createStateApi(); api.applyText('<state>角色: {"金币":100}</state>', { floor: 0 });
         setup([response({ ops: [{ ...input(-5).ops[0], reason: 'live-only' }] })]); await controller.update();
         if (change === 'chat') ctx().chatId = 'other';
-        if (change === 'body') ctx().chat[1].mes = 'edited';
         if (change === 'swipe') ctx().chat[1].swipe_id = 1;
         if (change === 'delete') ctx().chat.pop();
         if (change === 'rollback') api.beginUpdate({ floor: 1, swipeId: 0 }).commit({ ops: [] });

@@ -49,10 +49,13 @@ test('independent update uses its real execution point and preserves the later s
         api = h.executor.createStateApi();
         api.applyText('<state>角色: {"金钱":100}</state>', { floor: 0 });
         api.beginTurn({ floor: 1, swipeId: 0 }).commit(inc(-20));
-        ctx().chat.push({ mes: 'user', is_user: true, swipe_id: 0, swipe_info: [{ extra: {} }] });
+        ctx().chat.push({ mes: 'user', is_user: true, swipe_id: 0, swipes: ['user'], swipe_info: [{ extra: {} }] });
         api.apply(inc(10));
         const tail = structuredClone(ctx().chat[2]);
         const turn = api.beginUpdate({ floor: 1, swipeId: 0 });
+        ctx().chat[1].mes += '\n[image:qa-1]';
+        h.executor.applyStateForMessage(1, ctx().chat[1].mes);
+        h.executor.handleStateSwipe(2);
         assert.equal(money(), 100);
         assert.equal(ctx().chat[1].extra[key].resumeAt, 0);
         assert.deepEqual(ctx().chat[2], tail);
@@ -275,11 +278,14 @@ test('invalid replacement publishes nothing; rolled-back slot survives reload', 
 });
 
 for (const [mode, start] of [['replacement', begin], ['continuation', continueTurn]]) {
-    test(`${mode} rejects results after swipe, body, chat and variable changes`, () => {
+    test(`${mode} accepts prose edits but rejects replaced targets or changed variable state`, () => {
+        const sameReply = start();
+        ctx().chat[1].mes += ' edit';
+        assert.equal(sameReply.commit(inc(-5)).status, 'success');
         begin().commit(inc(-20));
         for (const mutate of [
             () => { ctx().chat[1].swipe_id++; },
-            () => { ctx().chat[1].mes += ' edit'; },
+            () => { ctx().chat[1] = structuredClone(ctx().chat[1]); },
             () => { ctx().chatMetadata = structuredClone(ctx().chatMetadata); },
             () => { ctx().chat = ctx().chat.slice(); },
             () => api.apply(inc(1)),
@@ -428,17 +434,11 @@ for (const [mutation, mutate] of [
     ['delete a user', () => ctx().chat.pop()],
     ['replace a user', () => { ctx().chat[2] = structuredClone(ctx().chat[2]); }],
     ['reorder users', () => { [ctx().chat[2], ctx().chat[3]] = [ctx().chat[3], ctx().chat[2]]; }],
-    ['edit the first user', () => { ctx().chat[2].mes += ' edit'; }],
-    ['edit the last user', () => { ctx().chat[3].mes += ' edit'; }],
-    ['switch a user swipe', () => { ctx().chat[2].swipe_id = 1; }],
-    ['edit a saved user swipe', () => { ctx().chat[2].swipes[0] += ' edit'; }],
-    ['edit user swipe data', () => { ctx().chat[2].swipe_info[0].extra.foreign = 'edit'; }],
     ['edit a user state record', () => { ctx().chat[2].extra[key].entries[0].ops[0].delta++; }],
     ['turn a user into an AI', () => { ctx().chat[2].is_user = false; }],
     ['turn a user into a system', () => { ctx().chat[2].is_system = true; }],
     ['replace the AI', () => { ctx().chat[1] = structuredClone(ctx().chat[1]); }],
     ['switch the AI swipe', () => { ctx().chat[1].swipe_id = 1; }],
-    ['edit the AI body', () => { ctx().chat[1].mes += ' edit'; }],
     ['turn the AI into a user', () => { ctx().chat[1].is_user = true; }],
 ]) {
     test(`replacement behind users rejects stale results after ${mutation}`, () => {
@@ -455,6 +455,41 @@ for (const [mutation, mutate] of [
         assert.deepEqual(snapshot(), before);
     });
 }
+
+// A paid result belongs to a branch, even when native deletion reuses its numeric index.
+test('one turn survives foreign edits and branch renumbering, never a deleted or departed branch', () => {
+    const ai = ctx().chat[1];
+    ai.swipes = ['older', 'selected', 'successor']; ai.swipe_id = 1;
+    ai.swipe_info = ai.swipes.map(() => ({ extra: {} }));
+    ctx().chat.push({ mes: 'player', is_user: true, extra: {} });
+    const start = () => api.beginTurn({ floor: 1, swipeId: ai.swipe_id });
+    const live = start();
+    ctx().chat[2].mes += ' edit'; ctx().chat[2].extra.foreign = 'display';
+    ctx().chatMetadata.variables.foreign = 'keep';
+    ai.swipes.shift(); ai.swipe_info.shift(); ai.swipe_id = 0;
+    h.executor.handleStateSwipeDeleted({ messageId: 1, swipeId: 0, newSwipeId: 0 });
+    assert.equal(live.commit(inc(-10)).status, 'success');
+    assert.equal(money(), 90); assert.equal(ctx().chatMetadata.variables.foreign, 'keep');
+    const departed = start();
+    ai.swipe_id = 1; ai.extra = structuredClone(ai.swipe_info[1].extra); h.executor.handleStateSwipe(1);
+    ai.swipe_id = 0; ai.extra = structuredClone(ai.swipe_info[0].extra); h.executor.handleStateSwipe(1);
+    assert.throws(() => departed.commit(inc(-10)), { code: 'stale_turn_target' });
+    const deleted = start();
+    ai.swipes.shift(); ai.swipe_info.shift();
+    assert.throws(() => deleted.commit(inc(-10)), { code: 'stale_turn_target' });
+    assert.equal(ai.swipe_info[0].extra[key], undefined);
+});
+
+test('native 1.14 deletion that selects a different surviving reply cannot redirect the old turn', () => {
+    const ai = ctx().chat[1];
+    ai.swipes = ['current', 'neighbour', 'unused']; ai.swipe_info = ai.swipes.map(() => ({ extra: {} }));
+    const turn = begin();
+    ai.swipes.pop(); ai.swipe_info.pop();
+    ai.swipe_id = 1; ai.mes = ai.swipes[1]; ai.extra = structuredClone(ai.swipe_info[1].extra);
+    h.executor.handleStateSwipeDeleted({ messageId: 1, swipeId: 2, newSwipeId: 1 });
+    assert.throws(() => turn.commit(inc(-10)), { code: 'stale_turn_target' });
+    assert.equal(money(), 100); assert.equal(ai.extra[key], undefined);
+});
 
 test('replacement invalidates a cached terminal checkpoint without losing its prefix', () => {
     for (let floor = 2; floor < 100; floor++) {

@@ -7,6 +7,7 @@ import { fixture, accepted } from './fixture.js';
 import { equipmentExample } from '../definition/example.js';
 import { compileDefinition } from '../definition/compile.js';
 import { digest } from '../definition/digest.js';
+import { captureReplyVersion } from '../../shared/reply-version.js';
 import { modelSource } from '../definition/stages.js';
 import { beforeReceipt, beforeOutcome, beforeFloorOutcome } from '../runtime/before-result.js';
 import { buildUpdateTask, beforeProsePrompt } from '../model/prompts.js';
@@ -54,7 +55,7 @@ async function harness() {
     let answer: () => unknown | Promise<unknown> = () => ({ completion: 'complete', truncated: false, text: '',
         toolCalls: [{ name: 'write', arguments: JSON.stringify({ state: [{ action: 'unequip', params: {} }] }) }] });
     const env = {
-        getContext: ctx, latestUserIndex, digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, beforeProsePrompt,
+        getContext: ctx, latestUserIndex, digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, beforeProsePrompt, captureReplyVersion,
         compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT,
         AbortController, setTimeout, structuredClone, Promise, isGenerating: () => generating, inGroup: () => false,
         document: { getElementById: () => ({ value: composer }) },
@@ -76,7 +77,7 @@ async function harness() {
         }, observeBackgroundTask(promise: Promise<unknown>) {pending.add(promise); promise.then(() => pending.delete(promise), () => pending.delete(promise));},
     };
     const updaterFactory = runInNewContext(source('model/updater.ts') + '\ncreateState3Updater', env) as typeof createState3Updater;
-    const adapter = { ...f.adapter, submissionBasis: (index: number) => digest({ ...f.saved(), text: chat[index]?.mes, index }) };
+    const adapter = f.adapter;
     const updater = updaterFactory({ service: f.service as never, adapter: adapter as never, available() {if (generating || !selected) {reject('commit-busy');}} });
     const factory = runInNewContext(source('runtime/before-generation.ts') + '\ncreateBeforeGeneration', env) as typeof createBeforeGeneration;
     const retain = async (promise: Promise<Result>) => {const result = await promise; results.push(result); return result;};
@@ -371,7 +372,7 @@ test('E3: automatic and repeated manual local retries use one model request and 
 
 // E5: host regeneration resumes an unchanged paid submission; reload loses only
 // that temporary input, never the player's ability to settle (duplicate API charge / dead end).
-test('E5: regenerate reuses pending input; reload and changed input require a fresh request', async t => {
+test('E5: regenerate reuses the original paid input after editing the same message; reload or a new message starts fresh', async t => {
     const previousWorker = globalThis.Worker; t.after(() => {globalThis.Worker = previousWorker;});
     for (const change of ['none', 'reload', 'edit', 'new-message']) {
         const h = await harness(); t.after(() => h.dispose()); useFunction(h);
@@ -383,7 +384,8 @@ test('E5: regenerate reuses pending input; reload and changed input require a fr
         if (change === 'edit') {h.chat()[1].mes = 'Remove it now.'; await h.emit(h.event_types.MESSAGE_EDITED, 1);}
         await h.generate(change === 'new-message' ? 'normal' : 'regenerate', change === 'new-message' ? 'Remove it now.' : undefined);
         await h.drain();
-        assert.equal(h.requests.length, change === 'none' ? 1 : 2);
+        assert.equal(h.requests.length, ['none', 'edit'].includes(change) ? 1 : 2);
+        if (change === 'edit') {assert.equal(h.f.saved().records[1].entries.at(-1)?.beforeUpdate?.inputDigest, digest('Take off the amulet.'));}
         assert.equal(h.prose.length, 1);
         assert.equal(h.f.saved().records.at(-1)!.entries.length, 1);
         assert.equal(h.updater.status().retryIndex, undefined);
@@ -392,15 +394,14 @@ test('E5: regenerate reuses pending input; reload and changed input require a fr
 });
 
 // E4: a pending submission cannot outlive its basis or owner (stale writes / memory).
-test('E4: pending local submissions are released on cancel, edit, chat, state, rules and disposal', async t => {
+test('E4: pending local submissions are released on cancel, chat, state, rules and disposal', async t => {
     const previousWorker = globalThis.Worker; t.after(() => {globalThis.Worker = previousWorker;});
-    for (const change of ['cancel', 'edit', 'chat', 'state', 'rules', 'dispose']) {
+    for (const change of ['cancel', 'chat', 'state', 'rules', 'dispose']) {
         const h = await harness(); t.after(() => h.dispose()); useFunction(h);
         const gate = localFailures(2); globalThis.Worker = gate.Worker;
         await h.generate('normal', 'Take off the amulet.'); await h.drain();
         assert.equal(h.updater.status().retryIndex, 1);
         if (change === 'cancel') {h.before().cancel();}
-        if (change === 'edit') {h.chat()[1].mes = 'Keep it.'; await h.emit(h.event_types.MESSAGE_EDITED, 1);}
         if (change === 'chat') {await h.emit(h.event_types.CHAT_CHANGED);}
         if (change === 'state') {const saved = h.f.saved(); (saved.state as {hero: {health: number}}).hero.health = 70; h.f.load(saved);}
         if (change === 'rules') {const bundle = h.f.saved().card; bundle.definition.name = 'Changed rules'; h.f.setCard(bundle);}

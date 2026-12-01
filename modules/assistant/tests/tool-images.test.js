@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequestImageProjection, hasImageToolMessages, imageDataUrl, MODEL_IMAGE_LIMITS } from '../app-src/runtime/request-images.js';
+import { createEncodedCopyCache, createRequestImageProjection, hasImageToolMessages, imageDataUrl, MODEL_IMAGE_LIMITS } from '../app-src/runtime/request-images.js';
 import { createAgentAdapter } from '../../agent-core/provider-config.js';
+import { createAttachmentsManager, uploadPartSources } from '../app-src/attachments.js';
 import { buildNativeMessages } from '../../agent-core/adapters/openai-compatible.js';
 import { buildAnthropicMessages } from '../../agent-core/adapters/anthropic.js';
 import { estimateConversationTokens, estimateMessageTokenCosts, IMAGE_PART_TOKEN_ESTIMATE } from '../../agent-core/runtime/context-tokens.js';
+import { createAssistantRuntime } from '../app-src/runtime.js';
+import { TOOL_NAMES } from '../app-src/tooling.js';
 
 // Browser canvas normalization is outside Node; these tests use the byte-preserving encoder.
 const encode = async blob => ({ url: await imageDataUrl(blob) });
@@ -33,6 +36,91 @@ test('image results enter model input after all tool responses without persistin
     assert.equal(anthropic.at(-1).content.some(part => part.type === 'image'), true);
     assert.equal(hasImageToolMessages(history), true);
     assert.equal(hasImageToolMessages([history[0]]), false);
+});
+
+// Contract: later runs reuse identical request copies (time, and a byte-stable cached prefix),
+// while a workspace image deleted since still reaches the model as unavailable.
+test('encoded copies carry across runs without re-encoding, and deletion is still checked', async () => {
+    const copies = createEncodedCopyCache();
+    let encoded = 0, deleted = false;
+    const projectionForRun = () => createRequestImageProjection({ copies,
+        encode: async blob => { encoded++; return encode(blob); },
+        readBlob: async () => { if (deleted) throw new Error('workspace_image_blob_not_found'); return new Blob(['test'], { type: 'image/png' }); } });
+    const first = projectionForRun();
+    await first.load(history);
+    const second = projectionForRun();
+    await second.load(history);
+    assert.equal(encoded, 1);
+    assert.deepEqual(second.project(history), first.project(history));
+    deleted = true;
+    const third = projectionForRun();
+    await third.load(history);
+    assert.equal(imageParts(third.project(history)).length, 0);
+    assert.equal(encoded, 1);
+});
+
+test('an uploaded attachment is encoded once across runs, keyed by the chat attachment', async () => {
+    const copies = createEncodedCopyCache();
+    const attachment = { kind: 'image', name: 'up.png' };
+    const upload = () => {
+        const part = { type: 'image_url', name: 'up.png', image_url: { url: 'data:image/png;base64,dGVzdA==' } };
+        uploadPartSources.set(part, attachment);
+        return [{ role: 'user', content: [{ type: 'text', text: 'See.' }, part] }];
+    };
+    let encoded = 0;
+    const counting = async blob => { encoded++; return encode(blob); };
+    for (let run = 0; run < 3; run++) await createRequestImageProjection({ copies, encode: counting }).load(upload());
+    assert.equal(encoded, 1);
+});
+
+test('upload and workspace copies share one byte budget; the least recently used leaves first', () => {
+    const copies = createEncodedCopyCache();
+    const third = Math.ceil(MODEL_IMAGE_LIMITS.maxRequestBytes * 2 / 3) + 1;
+    const upload = {};
+    copies.set(upload, { url: 'u', length: third });
+    copies.set('workspace:a', { url: 'a', length: third });
+    copies.get(upload);
+    copies.set('workspace:b', { url: 'b', length: third });
+    assert.equal(copies.get('workspace:a'), undefined);
+    assert.ok(copies.get(upload));
+    assert.ok(copies.get('workspace:b'));
+});
+
+// The shared cache must be the only reusable owner of old encoded copies, including
+// across many preparations in one run. A fresh lookup of an evicted image encodes again.
+test('later requests in one run do not resurrect encoded copies evicted from the shared budget', async () => {
+    const copies = createEncodedCopyCache();
+    const uploads = Array.from({ length: 17 }, (_, index) => {
+        const part = uploadPart(`upload-${index}`);
+        uploadPartSources.set(part, { index });
+        return { role: 'user', content: [part] };
+    });
+    const messages = [...uploads, ...history];
+    let encoded = 0;
+    const url = `data:image/jpeg;base64,${'A'.repeat((4 << 20) - 23)}`;
+    const projection = createRequestImageProjection({ copies,
+        encode: async () => { encoded++; return { url }; }, readBlob: async () => new Blob(['tool']) });
+    for (let index = 1; index <= uploads.length; index++) await projection.load(messages.slice(0, index));
+    await projection.load(messages);
+    assert.equal(encoded, uploads.length + 1);
+    await projection.load([uploads[0]]);
+    assert.equal(encoded, uploads.length + 2);
+});
+
+test('Claude-compatible replay reuses the workspace filename after the final tool image', async () => {
+    const projection = createRequestImageProjection({ encode, readBlob: async () => new Blob(['test'], { type: 'image/png' }) });
+    await projection.load(history);
+    const messages = projection.project(history);
+    const adapter = createAgentAdapter({ provider: 'openai-compatible', model: 'claude-opus-4-6', apiKey: 'offline' });
+    const first = adapter.buildRequestBody({ messages }).messages.at(-1).content;
+    const replay = [...messages, { role: 'assistant', content: 'Seen' }, { role: 'user', content: 'Next' }];
+    const old = adapter.buildRequestBody({ messages: replay }).messages[messages.length - 1].content;
+    const strip = parts => JSON.parse(JSON.stringify(parts, (key, value) => key === 'cache_control' ? undefined : value));
+    assert.deepEqual(old, strip(first));
+    assert.equal(first.at(-2).type, 'image_url');
+    assert.equal(first.at(-1).text, file.path);
+    assert.equal(first.at(-1).cache_control?.type, 'ephemeral');
+    assert.equal(first.filter(part => part.text === file.path).length, 1);
 });
 
 test('each image costs the fixed estimate in the whole request and in its history cost', async () => {
@@ -110,6 +198,37 @@ for (const provider of ['google', 'google-vertex']) {
     });
 }
 
+// Contract: the 60 MiB budget bounds every encoded copy kept between requests. Real failure:
+// Gemini's retained chat kept image bytes the shared cache had already evicted (60 + 28 MiB).
+test('Gemini does not keep image bytes from a full replay alive after the request', async t => {
+    t.mock.method(console, 'info', () => {});
+    const sent = [];
+    t.mock.method(globalThis, 'fetch', async (input, init) => {
+        sent.push(await new Request(input, init).json());
+        return new Response(`data: ${JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'Seen' }] }, finishReason: 'STOP' }] })}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const state = { messages: [{ role: 'user', content: 'Look.', attachments: [{ kind: 'image', name: 'up.png', type: 'image/png', dataUrl: 'data:image/png;base64,dGVzdA==' }] }],
+        compactions: [], archivedSkillIds: [] };
+    const attachments = createAttachmentsManager({ state, acceptedImageMimeTypes: ['image/png'] });
+    let adapter;
+    const runtime = createAssistantRuntime({
+        state, pendingToolCalls: new Map(), pendingApprovals: new Map(), TOOL_NAMES,
+        render() {}, persistSession() {}, createRequestId: prefix => `${prefix}-1`,
+        normalizeAttachments: attachments.normalizeAttachments, normalizeThoughtBlocks: () => [], buildUserContentParts: attachments.buildUserContentParts,
+        normalizeSlashSkillTrigger: () => '', getActiveProviderConfig: () => ({ provider: 'google', model: 'gemini-2.5-flash', apiKey: 'offline', baseUrl: 'https://offline.invalid' }),
+        getToolDefinitions: () => [], SYSTEM_PROMPT: 'Fixture.', MAX_CONTEXT_TOKENS: 100000, SUMMARY_TRIGGER_TOKENS: 90000, REQUEST_TIMEOUT_MS: 1000,
+        createAdapter: config => (adapter = createAgentAdapter(config)),
+        post() {},
+    });
+    state.activeRun = { id: 'run', controller: new AbortController(), toolRequestIds: new Set(),
+        imageProjection: createRequestImageProjection({ encode }) };
+    await runtime.runAssistantLoop(state.activeRun);
+    const retained = adapter.activeChat?.getHistory().flatMap(content => content.parts).filter(part => part.inlineData) ?? [];
+    assert.equal(sent.flatMap(body => body.contents.flatMap(content => content.parts)).filter(part => part.inlineData).length, 1);
+    assert.equal(retained.length, 0);
+});
+
 test('an image result preserves the current native assistant tool envelope', async () => {
     const messages = structuredClone(history);
     const envelope = { ...messages[1], reasoning_content: 'native thought', custom_provider_field: { signature: 'original' } };
@@ -168,8 +287,8 @@ test('one byte budget covers historical uploads, current uploads and tool images
         { role: 'user', content: [current] }, ...history.slice(1, 2),
         { ...history[2], content: JSON.stringify({ ok: true, images: [file, second] }) }, history[3]];
     const original = structuredClone(messages);
-    // Each fixture represents a 3MiB encoded image, below the single-image cap.
-    const url = `data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}`;
+    // Sized so exactly three of the four images fit the request byte cap.
+    const url = `data:image/png;base64,${'A'.repeat(Math.floor(MODEL_IMAGE_LIMITS.maxRequestBytes / 3.5))}`;
     const projection = createRequestImageProjection({ encode: async () => ({ url }),
         readBlob: async () => new Blob(['tool'], { type: 'image/png' }) });
     await projection.load(messages);

@@ -1,8 +1,9 @@
 import { buildWebSettingsMarkup } from './web-settings.js';
 import { buildSamplingSettingsMarkup } from './sampling-settings.js';
 import { buildVertexSettingsMarkup } from './vertex-settings.js';
-import { PROVIDER_OPTIONS } from '../provider-resolution.js';
-import { AGENT_IMAGE_INPUT_COPY, AGENT_JSAPI_PERMISSION_LABEL, AGENT_PERMISSION_MODE_LABEL } from '../config.js';
+import { connectionFieldPrefix } from './connection-fields.js';
+import { getDirectProvider, getProviderLabel, PROVIDER_OPTIONS } from '../provider-resolution.js';
+import { AGENT_IMAGE_INPUT_COPY, AGENT_PERMISSION_MODE_LABEL, LOGISTICS_API_LABEL } from '../config.js';
 function escapeHtml(text = '') {
     return String(text || '')
         .replace(/&/g, '&amp;')
@@ -12,8 +13,45 @@ function escapeHtml(text = '') {
         .replace(/'/g, '&#39;');
 }
 
+export function getProviderOptionGroups(directLabel = '前端直连') {
+    return [
+        { label: directLabel, options: PROVIDER_OPTIONS.filter(item => !item.directProvider) },
+        { label: '酒馆后端', options: PROVIDER_OPTIONS.filter(item => item.directProvider) },
+    ];
+}
+
+export function syncHostedProviderHint(select) {
+    if (!select) return;
+    const direct = getDirectProvider(select.value);
+    const id = `${select.id}-hint`;
+    let hint = select.nextElementSibling?.id === id ? select.nextElementSibling : null;
+    if (!direct) {
+        hint?.remove();
+        select.removeAttribute('aria-describedby');
+        return;
+    }
+    if (!hint) {
+        hint = select.ownerDocument.createElement('small');
+        hint.id = id;
+        select.after(hint);
+        select.setAttribute('aria-describedby', id);
+    }
+    hint.textContent = `酒馆后端的兼容性因版本而异。遇到 400 错误时，可试试直连「${getProviderLabel(direct)}」。`;
+}
+
+function buildProviderMarkup(scope, directLabel) {
+    const id = `${connectionFieldPrefix(scope)}-provider`;
+    const providerOptionsMarkup = getProviderOptionGroups(directLabel).map(({ label, options }) => `<optgroup label="${escapeHtml(label)}">${
+        options.map(item => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join('')
+    }</optgroup>`).join('');
+    return `<label>
+        <span>连接方式</span>
+        <select id="${id}">${providerOptionsMarkup}</select>
+    </label>`;
+}
+
 function buildModelListAuthMarkup(scope = 'main') {
-    const prefix = scope === 'delegate' ? 'xb-assistant-delegate' : 'xb-assistant';
+    const prefix = connectionFieldPrefix(scope);
     return `<label id="${prefix}-model-list-auth-wrap" style="display: none">
         <span>模型列表鉴权</span>
         <select id="${prefix}-model-list-auth"></select>
@@ -21,12 +59,50 @@ function buildModelListAuthMarkup(scope = 'main') {
 }
 
 function buildBaseUrlMarkup(scope = 'main') {
-    const prefix = scope === 'delegate' ? 'xb-assistant-delegate' : 'xb-assistant';
+    const prefix = connectionFieldPrefix(scope);
     return `<label>
         <span>Base URL</span>
         <input id="${prefix}-base-url" type="text" aria-describedby="${prefix}-base-url-hint" />
         <small id="${prefix}-base-url-hint" hidden>填写服务地址，不要在末尾加 /v1；系统默认使用 /v1beta。</small>
     </label>`;
+}
+
+export function buildAgentConnectionMarkup(scope, directLabel, isBusy = false) {
+    const prefix = connectionFieldPrefix(scope);
+    return `${buildProviderMarkup(scope, directLabel)}
+    ${buildBaseUrlMarkup(scope)}
+    <label>
+        <span>API Key</span>
+        <div class="xb-assistant-inline-input">
+            <input id="${prefix}-api-key" type="password" />
+            <button id="${prefix}-toggle-key" type="button" class="secondary ghost">显示</button>
+        </div>
+    </label>
+    <label>
+        <span>Model</span>
+        <input id="${prefix}-model" type="text" />
+    </label>
+    ${buildVertexSettingsMarkup(scope)}
+    ${buildModelListAuthMarkup(scope)}
+    <div class="xb-assistant-inline-input xb-assistant-model-row">
+        <label class="xb-assistant-grow">
+            <span>已拉取模型</span>
+            <select id="${prefix}-model-pulled">
+                <option value="">手动填写</option>
+            </select>
+        </label>
+        <button id="${prefix}-pull-models" type="button" class="secondary" ${isBusy ? 'disabled' : ''}>拉取模型</button>
+    </div>
+    <div class="xb-assistant-inline-status" id="${prefix}-model-pull-status" aria-live="polite" hidden></div>
+    <label>
+        <span>最大输出 Token</span>
+        <input id="${prefix}-max-tokens" type="number" min="1" step="1" inputmode="numeric" />
+    </label>`;
+}
+
+export function buildToolModeMarkup(scope) {
+    const prefix = connectionFieldPrefix(scope);
+    return `<label id="${prefix}-tool-mode-wrap"><span>Tool 调用格式</span><select id="${prefix}-tool-mode"></select></label>`;
 }
 
 export function buildPresetActionIcon(name) {
@@ -103,8 +179,12 @@ export function syncConfigSaveButton(button, configSave, { className = 'xb-assis
     button.setAttribute('aria-label', saveButton.title);
     button.setAttribute('aria-busy', String(configSave?.status === 'saving'));
     button.toggleAttribute('disabled', disabled || configSave?.status === 'saving');
-    // eslint-disable-next-line no-unsanitized/property -- Static first-party SVG generated by this module.
-    button.innerHTML = buildPresetActionIcon(getAgentConfigSaveIconName(configSave));
+    if (button.hasAttribute('data-text-save')) {
+        button.textContent = saveButton.title;
+    } else {
+        // eslint-disable-next-line no-unsanitized/property -- Static first-party SVG generated by this module.
+        button.innerHTML = buildPresetActionIcon(getAgentConfigSaveIconName(configSave));
+    }
 }
 
 export function syncAgentSettingsPanelFeedback(root, options = {}) {
@@ -119,10 +199,11 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
     const normalizedLoadError = String(configLoadError || '').trim();
     const saveDisabled = isBusy || !!normalizedLoadError || String(configSave?.status || '') === 'saving';
 
-    ['#xb-assistant-save', '#xb-assistant-delegate-save'].forEach((selector) => {
+    ['#xb-assistant-save', '#xb-assistant-delegate-save', '#xb-assistant-logistics-save'].forEach((selector) => {
         const button = root.querySelector(selector);
         if (!button) return;
-        syncConfigSaveButton(button, configSave, { disabled: saveDisabled });
+        syncConfigSaveButton(button, configSave, { disabled: saveDisabled,
+            className: button.hasAttribute('data-text-save') ? 'xb-assistant-text-button' : 'xb-assistant-icon-button' });
     });
 
     [
@@ -131,6 +212,7 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
         '#xb-assistant-rename-preset',
         '#xb-assistant-pull-models',
         '#xb-assistant-delegate-pull-models',
+        '#xb-assistant-logistics-pull-models',
     ].forEach((selector) => {
         root.querySelector(selector)?.toggleAttribute('disabled', isBusy);
     });
@@ -151,6 +233,7 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
         showAssistantPermissions = true,
         showImageInput = false,
         showDelegateSettings = true,
+        showLogisticsSettings = showDelegateSettings,
         showWebSettings = true,
         activePage = 'main',
         delegatePresetHint = 'DelegateRun 分身会使用这里的独立 API 配置；可以和主助手使用不同 Provider、Base URL、模型和 Tool 调用格式。',
@@ -164,29 +247,47 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
     const saveIcon = getAgentConfigSaveIconName(configSave);
     const saveDisabled = isBusy || !!normalizedLoadError || String(configSave?.status || '') === 'saving' ? 'disabled' : '';
     const deleteDisabled = isBusy || !canDeletePreset ? 'disabled' : '';
-    const normalizedPage = activePage === 'delegate' ? 'delegate' : 'main';
+    const normalizedPage = showLogisticsSettings && activePage === 'logistics' ? 'logistics' : showDelegateSettings && activePage === 'delegate' ? 'delegate' : 'main';
     const mainActive = normalizedPage === 'main';
     const delegateActive = normalizedPage === 'delegate';
     const assistantPermissionMarkup = showAssistantPermissions ? `
-            <label>
-                <span>${escapeHtml(AGENT_JSAPI_PERMISSION_LABEL)}</span>
-                <select id="xb-assistant-jsapi-permission"></select>
-            </label>
             <label>
                 <span>${escapeHtml(AGENT_PERMISSION_MODE_LABEL)}</span>
                 <select id="xb-assistant-permission-mode"></select>
             </label>` : '';
     const imageInputMarkup = (scope) => showImageInput ? `
             <label class="xb-assistant-checkbox-row">
-                <span>${escapeHtml(AGENT_IMAGE_INPUT_COPY.label)}<small>${escapeHtml(AGENT_IMAGE_INPUT_COPY.hint)}</small></span>
+                <span>${escapeHtml(AGENT_IMAGE_INPUT_COPY.label)}</span>
                 <span class="xb-assistant-checkbox-control">
-                    <input id="${scope === 'delegate' ? 'xb-assistant-delegate-model-image-input' : 'xb-assistant-model-image-input'}" type="checkbox" />
+                    <input id="${connectionFieldPrefix(scope)}-model-image-input" type="checkbox" />
                 </span>
             </label>` : '';
+    const apiFields = (scope, extraSettings = '', permissions = '') => `
+            ${buildAgentConnectionMarkup(scope, options.directProviderLabel, isBusy)}
+            ${buildSamplingSettingsMarkup(scope)}
+            ${extraSettings}
+            ${buildToolModeMarkup(scope)}
+            ${imageInputMarkup(scope)}
+            ${permissions}
+            <label>
+                <span>Reasoning 模式</span>
+                <select id="${connectionFieldPrefix(scope)}-reasoning-mode"></select>
+                <small id="${connectionFieldPrefix(scope)}-reasoning-capability"></small>
+            </label>
+            <label id="${connectionFieldPrefix(scope)}-reasoning-effort-wrap">
+                <span>思考强度</span>
+                <select id="${connectionFieldPrefix(scope)}-reasoning-effort"></select>
+            </label>
+            <label id="${connectionFieldPrefix(scope)}-reasoning-budget-wrap">
+                <span>思考 Token 预算</span>
+                <input id="${connectionFieldPrefix(scope)}-reasoning-budget" type="number" step="1" inputmode="numeric" />
+                <small>支持 -1 时表示由模型自动决定</small>
+            </label>`;
     const tabsMarkup = showDelegateSettings ? `
             <div class="xb-assistant-config-tabs" role="tablist" aria-label="API 配置分页">
                 <button id="xb-assistant-config-tab-main" type="button" class="xb-assistant-config-tab ${mainActive ? 'is-active' : ''}" data-config-page="main" role="tab" aria-selected="${mainActive ? 'true' : 'false'}">主助手 API</button>
                 <button id="xb-assistant-config-tab-delegate" type="button" class="xb-assistant-config-tab ${delegateActive ? 'is-active' : ''}" data-config-page="delegate" role="tab" aria-selected="${delegateActive ? 'true' : 'false'}">分身 API</button>
+                ${showLogisticsSettings ? `<button id="xb-assistant-config-tab-logistics" type="button" class="xb-assistant-config-tab ${normalizedPage === 'logistics' ? 'is-active' : ''}" data-config-page="logistics" role="tab" aria-selected="${normalizedPage === 'logistics'}">${LOGISTICS_API_LABEL}</button>` : ''}
             </div>` : '';
     const delegatePageMarkup = showDelegateSettings ? `
             <div class="xb-assistant-config-page" data-config-page-panel="delegate" ${delegateActive ? '' : 'hidden'}>
@@ -197,60 +298,15 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
                         <button id="xb-assistant-delegate-save" type="button" class="xb-assistant-icon-button ${saveButton.className}" title="${saveButton.title}" aria-label="${saveButton.title}" ${saveDisabled}>${buildPresetActionIcon(saveIcon)}</button>
                     </div>
                 </div>
-                <label>
-                    <span>Provider</span>
-                    <select id="xb-assistant-delegate-provider">
-                        ${PROVIDER_OPTIONS.map(item => `<option value="${item.value}">${item.label}</option>`).join('')}
-                    </select>
-                </label>
-                ${buildBaseUrlMarkup('delegate')}
-                <label>
-                    <span>API Key</span>
-                    <div class="xb-assistant-inline-input">
-                        <input id="xb-assistant-delegate-api-key" type="password" />
-                        <button id="xb-assistant-delegate-toggle-key" type="button" class="secondary ghost">显示</button>
-                    </div>
-                </label>
-                <label>
-                    <span>Model</span>
-                    <input id="xb-assistant-delegate-model" type="text" />
-                </label>
-                ${buildVertexSettingsMarkup('delegate')}
-                ${buildModelListAuthMarkup('delegate')}
-                <div class="xb-assistant-inline-input xb-assistant-model-row">
-                    <label class="xb-assistant-grow">
-                        <span>已拉取模型</span>
-                        <select id="xb-assistant-delegate-model-pulled">
-                            <option value="">手动填写</option>
-                        </select>
-                    </label>
-                    <button id="xb-assistant-delegate-pull-models" type="button" class="secondary" ${isBusy ? 'disabled' : ''}>拉取模型</button>
+                ${apiFields('delegate')}
+            </div>` : '';
+    const logisticsPageMarkup = showLogisticsSettings ? `
+            <div class="xb-assistant-config-page" data-config-page-panel="logistics" ${normalizedPage === 'logistics' ? '' : 'hidden'}>
+                <div class="xb-assistant-preset-row">
+                    <span class="xb-assistant-config-note" data-logistics-model></span>
+                    <button id="xb-assistant-logistics-save" type="button" data-text-save class="xb-assistant-text-button ${saveButton.className}" ${saveDisabled}>${saveButton.title}</button>
                 </div>
-                <div class="xb-assistant-inline-status" id="xb-assistant-delegate-model-pull-status" aria-live="polite" hidden></div>
-                <label>
-                    <span>最大输出 Token</span>
-                    <input id="xb-assistant-delegate-max-tokens" type="number" min="1" step="1" inputmode="numeric" />
-                </label>
-                ${buildSamplingSettingsMarkup('delegate')}
-                <label id="xb-assistant-delegate-tool-mode-wrap">
-                    <span>Tool 调用格式</span>
-                    <select id="xb-assistant-delegate-tool-mode"></select>
-                </label>
-                ${imageInputMarkup('delegate')}
-                <label>
-                    <span>Reasoning 模式</span>
-                    <select id="xb-assistant-delegate-reasoning-mode"></select>
-                    <small id="xb-assistant-delegate-reasoning-capability"></small>
-                </label>
-                <label id="xb-assistant-delegate-reasoning-effort-wrap">
-                    <span>思考强度</span>
-                    <select id="xb-assistant-delegate-reasoning-effort"></select>
-                </label>
-                <label id="xb-assistant-delegate-reasoning-budget-wrap">
-                    <span>思考 Token 预算</span>
-                    <input id="xb-assistant-delegate-reasoning-budget" type="number" step="1" inputmode="numeric" />
-                    <small>支持 -1 时表示由模型自动决定</small>
-                </label>
+                ${apiFields('logistics')}
             </div>` : '';
 
     const presetRowMarkup = presetLayout === 'list'
@@ -277,64 +333,10 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
             ${tabsMarkup}
             <div class="xb-assistant-config-page" data-config-page-panel="main" ${mainActive ? '' : 'hidden'}>
             ${presetRowMarkup}
-            <label>
-                <span>Provider</span>
-                <select id="xb-assistant-provider">
-                    ${PROVIDER_OPTIONS.map(item => `<option value="${item.value}">${item.label}</option>`).join('')}
-                </select>
-            </label>
-            ${buildBaseUrlMarkup()}
-            <label>
-                <span>API Key</span>
-                <div class="xb-assistant-inline-input">
-                    <input id="xb-assistant-api-key" type="password" />
-                    <button id="xb-assistant-toggle-key" type="button" class="secondary ghost">显示</button>
-                </div>
-            </label>
-            <label>
-                <span>Model</span>
-                <input id="xb-assistant-model" type="text" />
-            </label>
-            ${buildVertexSettingsMarkup()}
-            ${buildModelListAuthMarkup()}
-            <div class="xb-assistant-inline-input xb-assistant-model-row">
-                <label class="xb-assistant-grow">
-                    <span>已拉取模型</span>
-                    <select id="xb-assistant-model-pulled">
-                        <option value="">手动填写</option>
-                    </select>
-                </label>
-                <button id="xb-assistant-pull-models" type="button" class="secondary" ${isBusy ? 'disabled' : ''}>拉取模型</button>
-            </div>
-            <div class="xb-assistant-inline-status" id="xb-assistant-model-pull-status" aria-live="polite" hidden></div>
-            <label>
-                <span>最大输出 Token</span>
-                <input id="xb-assistant-max-tokens" type="number" min="1" step="1" inputmode="numeric" />
-            </label>
-            ${buildSamplingSettingsMarkup('main')}
-            ${showWebSettings ? buildWebSettingsMarkup() : ''}
-            <label id="xb-assistant-tool-mode-wrap">
-                <span>Tool 调用格式</span>
-                <select id="xb-assistant-tool-mode"></select>
-            </label>
-            ${imageInputMarkup('main')}
-            ${assistantPermissionMarkup}
-            <label>
-                <span>Reasoning 模式</span>
-                <select id="xb-assistant-reasoning-mode"></select>
-                <small id="xb-assistant-reasoning-capability"></small>
-            </label>
-            <label id="xb-assistant-reasoning-effort-wrap">
-                <span>思考强度</span>
-                <select id="xb-assistant-reasoning-effort"></select>
-            </label>
-            <label id="xb-assistant-reasoning-budget-wrap">
-                <span>思考 Token 预算</span>
-                <input id="xb-assistant-reasoning-budget" type="number" step="1" inputmode="numeric" />
-                <small>支持 -1 时表示由模型自动决定</small>
-            </label>
+            ${apiFields('main', showWebSettings ? buildWebSettingsMarkup() : '', assistantPermissionMarkup)}
             </div>
             ${delegatePageMarkup}
+            ${logisticsPageMarkup}
             <div class="xb-assistant-runtime" id="xb-assistant-runtime">${escapeHtml(runtimeText)}</div>
             </fieldset>
             ${showInlineToast ? `<div class="xb-assistant-toast xb-assistant-toast-inline" id="xb-assistant-toast" aria-live="polite">${escapeHtml(normalizedLoadError || inlineToastText)}</div>` : ''}

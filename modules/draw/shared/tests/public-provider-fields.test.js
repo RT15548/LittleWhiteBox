@@ -13,7 +13,7 @@ import { snapshotNovelRequestConfig, isNovelImageBackendJobEnabled } from '../..
 import { isNovelV5Model } from '../../providers/novelai/novel-model-capabilities.js';
 import { V5_QUALITY_IDS, V5_UC_IDS } from '../../providers/novelai/novel-v5-request.js';
 import { createVibeEncodingService } from '../../providers/novelai/vibe-encoding.js';
-import { getVibeModelKey, vibeEncodingKey } from '../../providers/novelai/vibe.js';
+import { resolvePresetVibes } from '../../providers/novelai/vibe.js';
 import { imageBlob } from '../image-collection.js';
 
 // Contracts: the real provider adapters transmit all declared parameters, compile before queuing,
@@ -31,7 +31,7 @@ function novelDefaults() {
     const presetCode = source.slice(presetStart, source.indexOf('\n};', presetStart) + 3);
     const normalizeCode = source.slice(source.indexOf('function normalizeV5QualityPresetId('), source.indexOf('/** 当前生效的 API 配置'));
     return runInNewContext(`${presetCode}\n${normalizeCode}\n({DEFAULT_PARAMS_PRESET,normalizeParamsPreset,ensurePresetVibeReady})`, {
-        V5_QUALITY_IDS, V5_UC_IDS, createVibeEncodingService, getVibeModelKey, vibeEncodingKey,
+        V5_QUALITY_IDS, V5_UC_IDS, createVibeEncodingService, resolvePresetVibes,
     });
 }
 

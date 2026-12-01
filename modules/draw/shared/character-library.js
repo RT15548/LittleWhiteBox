@@ -16,6 +16,7 @@
 
 import { CHARACTER_LOCK_COPY as LOCK_COPY } from './character-lock-copy.js';
 import { applyLocalNamedTagEnabled, normalizeNamedTagList, stripNamedTagEnabled } from './named-tag-items.js';
+import novelCharacterReference from '../providers/novelai/character-reference-contract.cjs';
 import {
     applyLocalFormsEnabled,
     normalizeForms,
@@ -112,6 +113,7 @@ function stripLocalEnabled(character) {
     const rest = { ...character };
     delete rest.enabled;
     delete rest.formDisabled;
+    delete rest.novelReferenceFile;
     return {
         ...rest,
         ...(Array.isArray(rest.outfits) ? { outfits: stripNamedTagEnabled(rest.outfits) } : {}),
@@ -145,6 +147,7 @@ export function normalizeCharacter(raw, { id } = {}) {
         ...(char.formDisabled === true && forms.length ? { formDisabled: true } : {}),
         ...(groupId ? { groupId } : {}),
         ...(char.locked === true ? { locked: true } : {}),
+        ...(novelCharacterReference.isCharacterReferenceFile(char.novelReferenceFile) ? { novelReferenceFile: char.novelReferenceFile } : {}),
     };
 }
 
@@ -548,6 +551,7 @@ export function duplicateCharacters(library, ids, { toGroupId, makeId } = {}) {
         };
         // 副本不继承上锁：用户复制出来通常就是要改。
         delete copy.locked;
+        delete copy.novelReferenceFile;
         // 形态各自换新 id（没有额外形态的角色不带该键，副本也不带）。
         if (Array.isArray(copy.forms)) copy.forms = withFreshFormIds(copy.forms, makeId || defaultMakeId);
         newIds.push(id);

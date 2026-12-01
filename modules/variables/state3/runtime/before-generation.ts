@@ -7,6 +7,7 @@ import { state3Context as getContext, inGroup, latestUserIndex, type ChatMessage
 import { state3Selected } from './settings.js';
 import { CHAT_KEY } from '../definition/format.js';
 import { digest } from '../definition/digest.js';
+import { captureReplyVersion } from '../../shared/reply-version.js';
 import { diagnostic, reject } from '../engine/diagnostics.js';
 import { beforeReceipt, beforeFloorOutcome } from './before-result.js';
 import { beforeProsePrompt } from '../model/prompts.js';
@@ -58,15 +59,16 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         const finished = new Promise<void>(resolve => {finish = resolve;});
         const ctx = getContext(), message = ctx.chat[index], own = { controller: new AbortController(), message, chatId: ctx.chatId, finished };
         active = own; refresh();
-        const { signal } = own.controller, inputDigest = digest(message.mes);
+        const { signal } = own.controller, inputDigest = digest(message.mes), sameVersion = captureReplyVersion(message);
         const current = () => active === own && !signal.aborted && getContext().chatId === own.chatId
-            && getContext().chat[index] === message && digest(message.mes) === inputDigest && supportsBefore();
+            && getContext().chat[index] === message && sameVersion() && supportsBefore();
         let result: Result | undefined;
         try {
             await waitForIdle(signal);
             if (!current()) {return;}
             result = await retain(updater.update({ index, stage: 'before', signal }), index);
             if (!current()) {return;}
+            if (!result.ok && result.diagnostics.some(issue => issue.code === 'stale-target' || issue.code === 'cancelled')) {return result;}
             const previous = receiptAt(index)?.beforeUpdate;
             if (!result.ok && updater.status().retryIndex !== index && (!previous || previous.outcome === 'failed')) {
                 // Failure is recorded on the already-rolled-back state. Never
@@ -75,6 +77,8 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
                 result = await retain(service.recordBefore(index, { inputDigest, outcome: 'failed', diagnostics: result.diagnostics }, { signal })
                     .then(recorded => extensions ? { ...recorded, extensions } : recorded), index);
             }
+            if (result.ok && autoResume && isGenerating()) {await waitForIdle(signal);}
+            if (!current()) {return;}
         } finally {
             finish();
             if (active === own) {active = undefined; refresh();}
@@ -125,7 +129,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         }
     }
     events.on(event_types.GENERATION_STARTED, (type: string, _options: unknown, dryRun: boolean) => {
-        if (!dryRun) {
+        if (!dryRun && !['quiet', 'impersonate', 'continue'].includes(type)) {
             const index = latestUser(), ctx = getContext();
             // Regenerating the same unfinished player turn resumes its paid input.
             // New messages and other generation modes discard it; retryIndex checks its basis.
@@ -141,10 +145,9 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         }
     });
     events.on(event_types.MESSAGE_SENT, (index: number) => { if (eligible && isGenerating()) {candidate = getContext().chat[Number(index)];} });
-    events.on(event_types.GENERATION_STOPPED, () => { cancel(); clearPrompt(); });
+    events.on(event_types.GENERATION_STOPPED, () => { clearPrompt(); });
     events.on(event_types.GENERATION_ENDED, clearPrompt);
     events.on(event_types.CHAT_CHANGED, changed);
-    events.on(event_types.MESSAGE_EDITED, () => { cancel(); clearPrompt(); refresh(); });
     events.on(event_types.MESSAGE_DELETED, () => { if (active && !getContext().chat.includes(active.message)) {cancel();} clearPrompt(); });
     registerGenerateInterceptor(ID, intercept, GENERATE_INTERCEPTOR_ORDER.VARIABLES);
     return {

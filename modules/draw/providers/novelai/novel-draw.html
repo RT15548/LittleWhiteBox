@@ -748,6 +748,18 @@ body:has(#view-gallery.active #nd_batch.btn-primary) .gallery-notice { top: calc
 .auto-learn-mode-row select { max-width: 200px; }
 
 /* ── Vibe 氛围转移 ── */
+.nd-character-reference, #nd_reference_priority {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 8px;
+}
+.nd-character-reference img { width: 38px; height: 46px; object-fit: contain; border-radius: 4px; }
+.nd-character-reference .status-text:empty, .nd-character-reference [hidden], #nd_reference_priority[hidden],
+#nd_reference_priority_status:empty { display: none; }
+.nd-character-reference [aria-disabled="true"] { opacity: .5; cursor: wait; }
+#nd_reference_priority select { width: auto; }
 .nd-vibe-group-bar {
     display: flex;
     align-items: center;
@@ -1226,6 +1238,11 @@ button.nd-vibe-badge:disabled { cursor: default; }
 
                     <!-- 列表展示库里全部单个 Vibe：勾选=本预设启用，✕=从库删除 -->
                     <div id="nd_vibe_list" class="nd-vibe-list"></div>
+                    <label id="nd_reference_priority" hidden>
+                        <span id="nd_reference_priority_label"></span>
+                        <select id="nd_reference_priority_select" class="input"></select>
+                        <span id="nd_reference_priority_status" class="status-text" role="status"></span>
+                    </label>
                     <input type="file" id="nd_vibe_file" accept="image/*" multiple hidden>
                     <div id="nd_vibe_status" class="status-text"></div>
                 </div>

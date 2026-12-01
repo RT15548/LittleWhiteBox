@@ -201,6 +201,7 @@ test('deadline saves and reloads retire only reusable memory without warnings or
                 serviceTests: { cancel() {} }, finishVectorConfigTransition: async () => false,
                 recallCancellationNotice, notifyRecallFailure: notice => notices.push(notice),
                 clearExtensionPrompt: () => { clearedPrompts++; },
+                requestFloors: { clear() {} },
             });
             try {
                 if (operation === 'save') {

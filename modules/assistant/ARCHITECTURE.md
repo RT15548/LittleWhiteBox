@@ -7,7 +7,7 @@
 当前真正需要守住的，不只是 `host shell / iframe shell / feature UI` 三层，还包括：
 
 - 会话与持久化边界
-- `[Current context]` / `[Current plans]` 这类提示词前缀注入
+- 送模请求的布局与供应商前缀缓存
 - `Plan*` 与 `DelegateRun` 这两类编排能力
 - provider 适配器与工具主循环的分工
 
@@ -46,10 +46,10 @@ Files:
 
 Responsibilities:
 
-- `assistant-overlay.html` 保持极薄，只负责挂载 `dist/assistant-app.js`
+- `assistant-overlay.html` 保持极薄，只通过构建清单加载 `apps/assistant` 入口
 - `main.js` 负责装配 state、session store、runtime、workspace、settings 和 render 调度
 - `app-shell.js` 负责根级 markup
-- `app-chrome.js` 负责 toolbar、sidebar、compose 区、workspace chrome 等壳层 UI
+- `app-chrome.js` 负责 toolbar、文件侧栏、compose 区、workspace chrome 等壳层 UI；`settings-menu.js` 独立管理设置入口和各页可见性，不重建表单。
 - `styles.js` 负责 iframe 全局样式
 
 `main.js` 应保持“装配器”角色，而不是重新长成一个全能大文件。
@@ -118,21 +118,28 @@ Current storage model:
 
 IndexedDB v3 升级时，将当前 v1/v2 会话中已存的工作区一次性搬入独立表，并移除该会话的旧字段；事务失败则完整回滚。不读取、不合并非当前会话。日常读写不再回退到旧会话，避免用户主动删除的文件被恢复。启动读取失败时停止加载，不发送空工作区给宿主。
 
-### 5. Context Prefix Injection
+### 5. 请求前缀与缓存
 
 Files:
 
-- `app-src/context/current-context.js`
-- `../agent-core/current-plans.js`
-- `app-src/main.js`
+- `app-src/runtime.js`（`toProviderMessages`）
+- `app-src/context/handoff.js`
 
-Responsibilities:
+供应商按请求开头逐字复用已算过的输入（Gemini 隐式缓存、Claude/OpenAI 前缀缓存）。从第一个变化的字节起，后面全部重算并按未缓存计价。所以请求按“越稳定越靠前”排列：
 
-- `current-context.js` 负责把工作区焦点、记忆区文件焦点、外部编辑器选区转成 `[Current context]`
-- `agent-core/current-plans.js` 负责把当前 session 未完成计划转成 `[Current plans]`
-- `main.js` 在真正发起模型请求前组装这些前缀
+1. 系统提示：基础提示、图片输入说明、权限、技能目录、身份记忆；开启答复交付时再加交付说明。改权限、识图开关、技能目录或身份记忆时整包重算。
+2. 工具定义：读取技能使工具集变化时整包重算一次；同一会话每个技能只发生一次。
+3. 历史摘要：仅在压缩后存在，放在保留历史的第一条用户消息开头（历史不以用户消息开头时单独作为第一条用户消息）。只在压缩时改变；压缩本身改写历史，各类 harness 都要重算。
+4. 历史消息：只追加。已发出的消息内容不再改写。
+5. 本轮追加：最终答复提醒作为末尾的用户消息；连续同错提醒写进那次失败的工具结果（`reminder` 字段）。
 
-这些内容是临时注入的 prompt context，不是聊天消息本身。
+规则：
+
+- 已发出的内容不改动；变化只在末尾追加，或在发送时固定进当前用户消息并随会话保存。
+- 发送时的位置：点击发送时，把酒馆页面的交接（变量页“让助手改卡”、`window.xiaobaixAssistant.setEditorContext`）和助手工作区当时打开的文件、选区或光标，分来源写进这条消息的 `handoff` 字段，此后原样回放并计入压缩摘要。选区随面板、文件和视图切换失效，发送时保留选文的空白和实际行号；之后切文件、移光标都不改旧消息。宿主保留页面交接，iframe 每次就绪时重新收到；这条消息保存成功后 iframe 才通知宿主丢弃（保存期间到达的新交接继续保留）。保存期间可编辑下一条草稿；失败时不留消息、不请求模型，原稿、原附件和交接保留。关闭会等待正在保存的发送与交接确认，不等模型；保存失败时留在原地供重试。未发送就关窗口不会丢交接；载入别的卡会丢弃未发送的交接。
+- 图片：送模副本统一编码为 JPEG（不改原文件）；每次请求最多 100 张、30 MiB，超限时最旧的图片换成文字说明。上传图和工作区图跨轮共用一个 60 MiB 编码缓存；当前请求构造完成后即释放投影的临时引用，旧副本只在该共享缓存里复用。每轮仍会重新检查工作区图片是否已删除。
+- 每轮的 `[Assistant][ModelRequest] round:result` 日志带 `promptCache.inputTokens`（总输入）与 `promptCache.cachedInputTokens`（其中命中缓存的部分），各直连渠道同一口径；渠道没报缓存数时不带该字段，不当作零。
+- 新增任何送模内容都要写明它落在上面哪一段、什么时候变化；不用系统消息或已发出的历史来表达“当前状态”。
 
 ### 6. Tool And Execution Plane
 
@@ -143,6 +150,7 @@ Files:
 - `app-src/runtime/approvals.js`
 - `app-src/runtime/context-stats.js`
 - `app-src/runtime/history-compaction.js`
+- `app-src/runtime/compaction-provider.js`
 - `app-src/runtime/host-tool-requests.js`
 - `app-src/runtime/streaming-messages.js`
 - `../agent-core/runtime/delegate-runner.js`
@@ -150,12 +158,13 @@ Files:
 Responsibilities:
 
 - `runtime.js` 负责主模型循环、tool calling、审批、context budget、历史压缩、streaming 消息维护
+- 共享 Agent 设置独立保存 `logisticsConfig`（完整的后勤 API 连接）和 `compactionApi`（默认 `main`，可选 `logistics`）。API 页编辑连接，压缩页选择使用者。每次压缩开始时解析一次，所有分段共用它；后勤失败保留原历史，不向主助手发摘要请求。摘要单独保存在会话检查点中，下次主请求以 `user` 文本携带，不重放后勤模型的工具调用、思考或签名。
 - `tooling.js` 负责工具 schema、调用摘要、结果展示摘要
 - `agent-core/runtime/delegate-runner.js` 负责 `DelegateRun` 的子任务执行，不走 host 普通工具通道
 
 Important runtime rules:
 
-- 上下文仪表和每轮请求前的压缩判断共用 Agent Core 本地估算器，计入送模消息、工具定义和会回放的 provider payload；不请求宿主 tokenizer。先计入必留的系统提示、工具和最新用户输入（含本轮附加上下文），必留部分超限时不发摘要请求。最新用户消息之前全部归入摘要；只在这条消息之后，从末尾按完整调用批次向前保留原文，最多占可用输入预算的 15%，空间紧张时优先给摘要留位。只有压后整包更小且未超限才替换历史。无收益时保留原文，原包可发则同一运行继续；同一运行不为同一段原文重复购买无收益摘要。
+- 上下文仪表和每轮请求前的压缩判断共用 Agent Core 本地估算器，计入送模消息、工具定义和会回放的 provider payload；不请求宿主 tokenizer。先计入必留的系统提示、工具和最新用户输入（含其交接上下文），必留部分超限时不发摘要请求。最新用户消息之前全部归入摘要；只在这条消息之后，从末尾按完整调用批次向前保留原文，最多占可用输入预算的 15%，空间紧张时优先给摘要留位。只有压后整包更小且未超限才替换历史。无收益时保留原文，原包可发则同一运行继续；同一运行不为同一段原文重复购买无收益摘要。
 - 压缩记录属于会话，最新成功记录是送模摘要的唯一来源。一次压缩横跨最新用户发言时先合并前史，再合入本轮；记录中保留边界处的前史摘要和已归档技能 ID，不复制工具原文。删除用户整轮或重答可在刷新后回到这个边界，丢弃本轮记录；单删最终回复则保留该轮工具和记忆。边界随记录一起保存、写入失败一起回滚、清空会话一起删除。消息携带其发生时的记录序号以恢复时间顺序；运行中状态只在内存。
 - `Plan*` 只管理状态，不执行实际工作
 - `DelegateRun` 是 runtime 内部能力，不是 host 侧普通工具
@@ -180,14 +189,12 @@ Files:
 
 - `../agent-core/plan-ledger.js`
 - `assistant.js`
-- `../agent-core/current-plans.js`
 - `app-src/state/session-store.js`
 
 Responsibilities:
 
 - 维护当前 session 的 `PlanCreate / PlanUpdate / PlanList / PlanGet`
 - 统一处理 `status / priority / blockedBy / completedAt`
-- 为 `[Current plans]` 注入提供稳定来源
 - 跟随 session 生命周期：清空对话时一起切走
 
 Current behavior rules:
@@ -260,7 +267,7 @@ Preferred direction:
 - `agent-core/*` -> 无具体 App UI、无具体工具域的通用 Agent 能力；assistant/ebook 都可以依赖它
 - `agent-core/tools/*` -> 无 `local/...` / `book/...` 认知的工具原语，例如 patch 和文本文件类型判断
 - `assistant.js` -> 宿主桥接、窗口控制、host tool / storage / runtime 接线
-- `main.js` -> iframe app 装配、状态 wiring、前缀注入与渲染调度
+- `main.js` -> iframe app 装配、状态 wiring 与渲染调度
 - `runtime.js` -> tool loop 编排；细节下沉到 `runtime/*`
 - `ui/*` / `workspace/*` -> 界面渲染和本地交互
 - `shared/*` -> assistant 自己的规则、schema、持久化标准化、workspace kernel
@@ -280,7 +287,7 @@ Avoid:
 
 1. 新的持久化能力先定义 session 生命周期，再决定存储位置。
 2. 新的通用 Agent 能力先判断是否属于 `agent-core`；如果两个 Agent App 都要用，不能挂在 `assistant/app-src` 下面。
-3. 新的 prompt 前缀上下文，优先做成 `current-context.js` / `agent-core/current-plans.js` 这种独立 builder，不要在 runtime 里到处拼字符串。
+3. 新的送模上下文先按「请求前缀与缓存」定位置和变化时机，再做成独立 builder，不在 runtime 里到处拼字符串。
 4. 新的编排能力先判断它属于：
    - 状态账本：类似 `Plan*`
    - 同步执行：类似 `DelegateRun`

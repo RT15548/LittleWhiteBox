@@ -1,6 +1,7 @@
 import { getContext } from '../../../../../../extensions.js';
 import { parseJsonInput, publicOperationName, StateInputError, getStateInputSchema } from './json-input.js';
 import { createTurnStateApi, resumePendingTurn } from './turn-state.js';
+import { leaveReplyVersion, trackSwipeDeletion } from '../shared/reply-version.js';
 import { executeStateOperations } from './executor.js';
 import { replaceRules } from './guard-core.js';
 import { bodyBlocks, readRecord, readRecords, writeRecord, ownedRoots, bodyUpdate, parseEntry, withEntry, upgradeChatPaths } from './records.js';
@@ -57,19 +58,20 @@ export function cleanupStateService() {
     runtimes = new WeakMap();
 }
 
-function prepare(ctx, context = getContext, legacy) {
+function prepare(ctx, context = getContext, legacy, resume = true) {
     if (!ctx?.chatMetadata || !Array.isArray(ctx.chat)) throw Object.assign(new Error(MESSAGES[SERVICE_ERROR.NO_CHAT]), { code: SERVICE_ERROR.NO_CHAT });
     const legacyConverted = convertLegacyLog(ctx, legacy);
     const identity = chatIdentity(ctx);
     let runtime = runtimes.get(ctx.chat);
-    if (!runtime || runtime.identity !== identity) {
+    const opening = !runtime || runtime.identity !== identity;
+    if (opening) {
         if (upgradeChatPaths(ctx, legacyConverted)) scheduleSave(ctx, context);
         const records = readRecords(ctx.chat);
         runtime = { identity, roots: ownedRoots(records), pendingTurn: records.some(record => record?.resumeAt !== undefined) };
         runtimes.set(ctx.chat, runtime);
     }
     else if (legacyConverted && upgradeChatPaths(ctx, true)) scheduleSave(ctx, context);
-    if (resumePendingTurn(ctx, runtime)) scheduleSave(ctx, context);
+    if ((opening || resume) && resumePendingTurn(ctx, runtime)) scheduleSave(ctx, context);
     return runtime;
 }
 
@@ -164,7 +166,8 @@ export function applyStateForMessage(floor, text, ctx = getContext()) {
         const update = bodyUpdate(previous, bodyBlocks(String(text ?? '')));
         // Use the staged historical boundary, but publish no conversion until new input is valid.
         const entry = update.kind === 'unchanged' ? null : parseEntry(update.blocks);
-        prepare(ctx, getContext, legacy);
+        // A redraw with unchanged state blocks must leave the in-flight turn's replay cursor alone.
+        prepare(ctx, getContext, legacy, update.kind !== 'unchanged');
         if (update.kind === 'unchanged') return legacyResult(emptyExecution(), true);
         return commitEntry(ctx, floor, entry, update.kind === 'replace', getContext).result;
     } catch (error) {
@@ -187,6 +190,7 @@ export function handleStateSwipe(floor, ctx = getContext(), selection) {
     const legacy = stageLegacyLog(ctx);
     const message = ctx.chat[floor];
     const isNew = !selection && Number.isInteger(message.swipe_id) && message.swipe_id >= (message.swipes?.length || 0);
+    if (!selection) leaveReplyVersion(message);
     const records = readRecords(ctx.chat).map((record, index) => record || legacy?.get(ctx.chat[index]));
     if (selection) records[floor] = readRecord(selection);
     let entry;
@@ -195,6 +199,10 @@ export function handleStateSwipe(floor, ctx = getContext(), selection) {
         const blocks = bodyBlocks((selection || message).mes ?? message.content ?? '');
         if (blocks.length) entry = parseEntry(blocks);
     }
+    // Switching an unrelated floor with the same ledger cannot consume a
+    // still-running update's deferred suffix. Real ledger changes rebuild below.
+    const pending = runtimes.get(ctx.chat)?.pendingTurn;
+    if (!entry && pending?.unchanged && pending.floor !== floor && pending.unchanged(records)) return legacyResult(emptyExecution(), true);
     const runtime = prepare(ctx, getContext, legacy);
     if (entry) records[floor] = withEntry(undefined, entry);
     const rebuilt = calculateRebuild(ctx, records, runtime.roots, entry);
@@ -205,9 +213,10 @@ export function handleStateSwipe(floor, ctx = getContext(), selection) {
     return legacyResult(rebuilt.result || emptyExecution());
 }
 
-export function handleStateSwipeDeleted({ messageId, newSwipeId }, ctx = getContext()) {
+export function handleStateSwipeDeleted({ messageId, swipeId, newSwipeId }, ctx = getContext()) {
     const message = ctx.chat?.[messageId];
     if (!message || !Number.isInteger(newSwipeId)) return;
+    if (trackSwipeDeletion(message, swipeId)) return;
     // 1.14 loads the selected swipe before this event; 1.18 loads it afterwards.
     // Only copy our record, never overwrite another module's live extras.
     return handleStateSwipe(messageId, ctx, {

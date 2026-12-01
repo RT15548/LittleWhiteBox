@@ -100,8 +100,8 @@ export function createContextStatsController(deps) {
     } = deps;
 
     // Estimated input one request can carry: the reply shares the window with it.
-    function requestInputLimit() {
-        const reply = Number(getActiveProviderConfig()?.maxTokens) || 0;
+    function requestInputLimit(providerConfig = getActiveProviderConfig()) {
+        const reply = Number(providerConfig?.maxTokens) || 0;
         return Math.floor(MAX_CONTEXT_TOKENS - reply);
     }
 

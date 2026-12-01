@@ -1,6 +1,7 @@
 import { parseJsonInput } from './json-input.js';
-import { readRecord, readRecords, writeRecord, prefixDigests, RECORD_VERSION } from './records.js';
-import { calculateRebuild, publishRebuild } from './rebuild.js';
+import { readRecord, readRecords, writeRecord, ownedRoots, RECORD_VERSION } from './records.js';
+import { calculateRebuild, publishRebuild, managedState } from './rebuild.js';
+import { captureReplyVersion } from '../shared/reply-version.js';
 
 // Replacement and continuation submissions share ownership. Ordinary API calls
 // and body initialization never acquire this marker and are never rolled back.
@@ -46,32 +47,27 @@ export function createTurnStateApi({ context, prepare, save, receipt, notify }) 
             writeRecord(message, rollbackRecord);
             publishRebuild(ctx.chatMetadata, rebuilt);
             runtime.roots = rebuilt.roots;
-            runtime.pendingTurn = deferred;
             save(ctx, context);
         }
         // Only the submission's durable slot survives refresh; the in-flight
         // request and stale-result check exist for this call only.
         const identity = [ctx.chatId, ctx.characterId, ctx.groupId];
         const chat = ctx.chat, metadata = ctx.chatMetadata;
-        const body = message.mes;
-        // Tail users are replayed, never rewritten. Snapshot their complete saved
-        // content as well as object identity so a stale request cannot cross edits.
+        const sameVersion = captureReplyVersion(message);
         const length = chat.length, tail = chat.slice(floor + 1);
-        const tailContent = JSON.stringify(tail);
-        const signature = () => JSON.stringify([
-            prefixDigests(readRecords(chat)).at(-1),
-            metadata.variables, metadata.LWB_RULES_V2,
-        ]);
+        const roots = ownedRoots(readRecords(chat));
+        const signature = (ledger = readRecords(chat)) => JSON.stringify([ledger, managedState(metadata, roots)]);
         const baseline = signature();
+        if (deferred) runtime.pendingTurn = { floor, unchanged: ledger => signature(ledger) === baseline };
         let committed = false;
         function assertCurrent() {
             const current = context();
             if (committed || current?.chat !== chat || current.chatMetadata !== metadata
                 || JSON.stringify([current.chatId, current.characterId, current.groupId]) !== JSON.stringify(identity)
                 || current.chat.length !== length || current.chat[floor] !== message || message.is_user || message.is_system
-                || (message.swipe_id ?? 0) !== swipeId || message.mes !== body
-                || tail.some((item, index) => chat[floor + index + 1] !== item)
-                || JSON.stringify(tail) !== tailContent || signature() !== baseline) fail('stale_turn_target');
+                || !sameVersion()
+                || tail.some((item, index) => chat[floor + index + 1] !== item || !item.is_user || item.is_system)
+                || signature() !== baseline) fail('stale_turn_target');
         }
         const observation = { assertCurrent };
         if (observing) return observation;

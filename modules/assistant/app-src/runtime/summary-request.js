@@ -54,9 +54,9 @@ export function buildSummaryRequest(source, providerConfig, signal) {
                 { content: { type: 'string', description: 'The complete summary in Markdown.' } }, ['content']),
         ],
         toolChoice: 'auto',
-        temperature: Math.min(providerConfig.temperature ?? 0.2, 0.2),
+        temperature: providerConfig.temperature,
         maxTokens: providerConfig.maxTokens,
-        reasoning: { mode: 'inherit', output: 'hide' },
+        reasoning: { ...providerConfig.reasoning, output: 'hide' },
         signal,
     };
 }

@@ -1,4 +1,5 @@
 import { hasTrailingArgumentData, repairLooseToolArguments } from './loose-tool-arguments.js';
+import { TOOL_ARGUMENTS_INVALID } from './tool-arguments.js';
 
 function normalizeToolCallArguments(toolCall = {}) {
     const name = String(toolCall?.name || '').trim();
@@ -106,7 +107,7 @@ export function resolveResultToolCalls(result = {}, providerConfig = {}, options
                 if (!args || typeof args !== 'object' || Array.isArray(args)) { throw new TypeError('Expected an argument object'); }
             } catch (cause) {
                 const error = new Error('Model tool arguments are incomplete or invalid.', { cause });
-                error.code = 'AGENT_TOOL_ARGUMENTS_INVALID';
+                error.code = TOOL_ARGUMENTS_INVALID;
                 error.toolCallId = call.id;
                 throw error;
             }

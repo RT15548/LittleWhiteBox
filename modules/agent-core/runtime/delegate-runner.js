@@ -3,6 +3,7 @@ import {
     hasVisibleText,
     resolveResultToolCalls,
 } from './protocol.js';
+import { parseToolCallArguments } from './tool-arguments.js';
 
 const RESULT_SUMMARY_LIMIT = 420;
 const TRACE_SUMMARY_LIMIT = 240;
@@ -84,7 +85,7 @@ function buildDelegateSystemPrompt(basePrompt = '') {
         [
             '# 子任务执行规则',
             ' - 只处理 [Task] 里的子任务；[Context] 和 [Expected deliverable] 是主助手显式交给你的背景和边界。',
-            ' - 不默认知道主对话、[Current context]、[Current plans] 或主助手未写出的推理。',
+            ' - 不默认知道主对话或主助手未写出的推理。',
             ' - 需要查证或改动时使用可用工具；不要和用户闲聊。',
             ' - 不创建或更新计划，也不再委派其他子任务。',
             ' - 最终回复给主助手，写清结论、依据、改动、风险和未解决点。',
@@ -174,7 +175,6 @@ export function createDelegateRunner(deps = {}) {
         getSystemPrompt,
         getRequestContext = () => ({}),
         resolveToolDefinitions,
-        safeJsonParse,
         isAbortError,
         TOOL_NAMES,
         prepareRequest,
@@ -249,8 +249,9 @@ export function createDelegateRunner(deps = {}) {
             } else if (pendingFinalAnswerReminderText && continueSession) {
                 requestTask.finalAnswerReminderText = pendingFinalAnswerReminderText;
             } else {
+                // The reminder trails the history; a system message would rewrite the cached request prefix.
                 requestTask.messages = pendingFinalAnswerReminderText
-                    ? [...messages, { role: 'system', content: pendingFinalAnswerReminderText }]
+                    ? [...messages, { role: 'user', content: pendingFinalAnswerReminderText }]
                     : messages;
             }
 
@@ -323,9 +324,11 @@ export function createDelegateRunner(deps = {}) {
                     if (parentRun?.controller?.signal?.aborted) {
                         throw new Error('assistant_aborted');
                     }
-                    const parsedArguments = safeJsonParse(toolCall.arguments, {});
+                    const { args: parsedArguments, failure } = parseToolCallArguments(toolCall);
                     let toolResult;
-                    if (!allowedToolNames.has(toolCall.name)) {
+                    if (failure) {
+                        toolResult = failure;
+                    } else if (!allowedToolNames.has(toolCall.name)) {
                         toolResult = buildUnavailableToolResult(toolCall.name);
                     } else {
                         emitDelegateProgress(parentRun, {

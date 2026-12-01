@@ -1,10 +1,11 @@
 import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { createIdentifier as createVibeCacheKey } from '../../../../shared/common/identifier.js';
 import { assembleCharacterPrompts, joinTags } from '../../shared/character-prompts.js';
-import { getNovelModelCapability, isNovelV5Model } from './novel-model-capabilities.js';
+import { getNovelModelCapability, isNovelV5Model, supportsNovelCharacterReference } from './novel-model-capabilities.js';
 import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-request-config.js';
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
+import referenceContract from './character-reference-contract.cjs';
 
 const MAX_SEED = 0xFFFFFFFF;
 
@@ -205,7 +206,7 @@ export function buildNovelAIRequestBody({
 export function compileNovelPromptForTask(task, recipe = {}) {
     const characterPrompts = Array.isArray(task?.characterPrompts)
         ? task.characterPrompts.filter(Boolean)
-        : assembleCharacterPrompts(task?.chars || [], recipe.knownCharacters || [], { acceptGrid: false })
+        : assembleCharacterPrompts(task?.chars || [], recipe.knownCharacters || [], { acceptGrid: false, resolvedForms: task?.resolvedForms })
             .map(({ prompt, uc, center }) => ({ prompt, uc, center }));
     return {
         scene: joinTags(recipe.positivePrefix, task?.scene),
@@ -241,6 +242,50 @@ export function compileNovelImageRequest(request, generationRecipe, seed) {
     };
 }
 
+function withLibraryIdentity(task) {
+    if (!task.resolvedForms) return structuredClone(task.chars || []);
+    return (task.chars || []).map((character, index) => {
+        const libraryCharacterId = task.resolvedForms[index]?.libraryCharacterId;
+        return { ...structuredClone(character), ...(libraryCharacterId ? { libraryCharacterId } : {}) };
+    });
+}
+
+function referenceOptions(recipe) {
+    const model = recipe.params?.model ?? recipe.defaultParams?.model;
+    const vibes = getVibeModelKey(model) ? normalizeVibeReferences(recipe.vibeReferences) : [];
+    return { vibes, enabled: supportsNovelCharacterReference(model) && (!vibes.length || recipe.preferCharacterReference === true) };
+}
+
+export function getPotentialNovelReferenceFiles(cast, recipe) {
+    if (!referenceOptions(recipe).enabled) return [];
+    const ids = new Set(cast.map(character => character?.libraryCharacterId));
+    return [...new Set((recipe.knownCharacters || [])
+        .filter(character => ids.has(character.id) && referenceContract.isCharacterReferenceFile(character.novelReferenceFile))
+        .map(character => character.novelReferenceFile))];
+}
+
+function selectImageReferences(continuityChars, knownById, recipe) {
+    const { vibes, enabled } = referenceOptions(recipe);
+    if (!enabled) {
+        return { vibeReferences: vibes };
+    }
+    const candidates = new Set();
+    for (const character of continuityChars) {
+        const id = character.libraryCharacterId;
+        if (referenceContract.isCharacterReferenceFile(knownById.get(id)?.novelReferenceFile)) candidates.add(id);
+        if (candidates.size > 1) return { vibeReferences: vibes };
+    }
+    const [id] = candidates;
+    return id === undefined ? { vibeReferences: vibes } : {
+        vibeReferences: [], characterReferenceFile: knownById.get(id).novelReferenceFile,
+    };
+}
+
+export function getSelectedNovelReferenceFiles(tasks, recipe) {
+    const knownById = new Map((recipe.knownCharacters || []).map(character => [character.id, character]));
+    return [...new Set(tasks.map(task => selectImageReferences(withLibraryIdentity(task), knownById, recipe).characterReferenceFile).filter(Boolean))];
+}
+
 export function compile(scenePlan, generationRecipe) {
     const recipe = requireObject(generationRecipe, 'NovelAI generationRecipe');
     const tasks = Array.isArray(scenePlan) ? scenePlan : scenePlan?.tasks;
@@ -260,14 +305,20 @@ export function compile(scenePlan, generationRecipe) {
     if (!['new_only', 'auto_update'].includes(recipe.autoLearnMode)) {
         throw new TypeError('NovelAI generationRecipe.autoLearnMode 无效');
     }
-    const artifacts = tasks.map((task) => {
+    const knownById = new Map((recipe.knownCharacters || []).map(character => [character.id, character]));
+    const prepared = tasks.map((task, index) => {
         const promptData = compileNovelPromptForTask(task, recipe);
-        return {
+        const continuityChars = withLibraryIdentity(task);
+        const { vibeReferences, characterReferenceFile } = selectImageReferences(continuityChars, knownById, recipe);
+        const image = compileNovelImageRequest({
+            ...promptData, orientation: task.orientation, params: recipe.params, vibeReferences,
+        }, recipe, normalizeSeed(recipe.seeds[index], index));
+        const artifact = {
             task,
             promptData,
             tags: task?.scene || '',
-            vibeNames: getNovelVibeNames(recipe.params?.model ?? recipe.defaultParams?.model, recipe.vibeReferences),
-            continuityChars: structuredClone(task?.chars || []),
+            vibeNames: vibeReferences.map(item => item.name).filter(Boolean).join('、'),
+            continuityChars,
             providerMetadata: {
                 presetId: String(recipe.presetId || ''),
                 autoLearnCharacters: recipe.autoLearnEnabled && Array.isArray(task?.chars)
@@ -276,27 +327,16 @@ export function compile(scenePlan, generationRecipe) {
                 autoLearnMode: recipe.autoLearnMode,
             },
         };
+        return { artifact, item: { request: {
+            transport: image.transport, url: image.apiUrl, payload: image.payload,
+            ...(characterReferenceFile ? { characterReferenceFile } : {}),
+        }, timeout } };
     });
     return {
         provider: 'novelai',
         context: { key: String(recipe.apiKey || ''), insecure: recipe.insecureTLS === true },
         delay: { min: minDelay, max: maxDelay },
-        items: artifacts.map(({ task, promptData }, index) => {
-            const prepared = compileNovelImageRequest({
-                ...promptData,
-                orientation: task.orientation,
-                params: recipe.params,
-                vibeReferences: recipe.vibeReferences,
-            }, recipe, normalizeSeed(recipe.seeds[index], index));
-            return {
-                request: {
-                    transport: prepared.transport,
-                    url: prepared.apiUrl,
-                    payload: prepared.payload,
-                },
-                timeout,
-            };
-        }),
-        artifacts,
+        items: prepared.map(entry => entry.item),
+        artifacts: prepared.map(entry => entry.artifact),
     };
 }

@@ -1,5 +1,8 @@
 'use strict';
 
+const { webcrypto } = require('node:crypto');
+const references = require('../../../providers/novelai/character-reference-contract.cjs');
+const { readReferenceFile } = require('./reference-files.cjs');
 const {
     generateImageBuffer,
     generateV5ImageBuffer,
@@ -12,9 +15,15 @@ function createUpstreamError(result) {
     return error;
 }
 
-async function execute({ context, item, signal }) {
+async function execute({ owner, context, item, signal }) {
     const { key, insecure } = context;
-    const { transport, url, payload } = item.request;
+    const { transport, url, characterReferenceFile } = item.request;
+    let { payload } = item.request;
+    if (characterReferenceFile) {
+        const bytes = await readReferenceFile(owner, characterReferenceFile, signal);
+        const { createIdentifier } = await import('../../../../../shared/common/identifier.js');
+        payload = references.withCharacterReference(payload, bytes, createIdentifier(webcrypto));
+    }
     const result = transport === 'msgpack-stream'
         ? await generateV5ImageBuffer({ url, key, payload, insecure, signal })
         : await generateImageBuffer({ url, key, payload, insecure, signal });
@@ -41,7 +50,12 @@ function normalize(context, items, { parseTimeout, parseUrl }) {
         if (!request.payload || typeof request.payload !== 'object' || Array.isArray(request.payload)) return { error: `items[${index}].request.payload is required` };
         const timeout = parseTimeout(source.timeout);
         if (timeout === null) return { error: `items[${index}].timeout must be a positive number` };
-        normalized.push({ kind: request.transport, request: { transport: request.transport, url, payload: request.payload }, timeout });
+        const characterReferenceFile = request.characterReferenceFile;
+        if (characterReferenceFile !== undefined && !references.isCharacterReferenceFile(characterReferenceFile)) {
+            return { error: `items[${index}].request.characterReferenceFile is invalid` };
+        }
+        normalized.push({ kind: request.transport, request: { transport: request.transport, url, payload: request.payload,
+            ...(characterReferenceFile ? { characterReferenceFile } : {}) }, timeout });
     }
     return { context: { key, insecure: context?.insecure === true }, items: normalized };
 }

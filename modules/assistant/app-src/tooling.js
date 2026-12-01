@@ -2,6 +2,7 @@ import { filterSkillTools } from '../shared/skill-tools.js';
 import { COORDINATION_TOOLS, SKILL_MANAGEMENT_TOOLS } from '../skills/contract.js';
 import { formatWebSearchResults, WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME, getWebSearchToolDefinition, getWebFetchToolDefinition, isWebConfigured } from '../../agent-core/web/tools.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
+import { TOOL_ARGUMENTS_INVALID } from '../../agent-core/runtime/tool-arguments.js';
 import { getToolResultReadDefinition, TOOL_RESULT_READ, withPagedToolResult } from '../../agent-core/runtime/tool-result-contract.js';
 import { CARD_TOOL, CARD_ASSETS_TOOL, SET_CARD_AVATAR_ACTION } from '../../card-workspace/assistant-contract.js';
 import { drawTools, DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, DRAW_COPY } from '../../draw/assistant/contract.js';
@@ -670,11 +671,11 @@ export function isWebTool(name) {
     return name === TOOL_NAMES.WEB_SEARCH || name === TOOL_NAMES.WEB_FETCH;
 }
 
-/** @param {{ providerConfig?: object, jsApiEnabled?: boolean, imageInput?: boolean, skillIds?: string[], role?: string }} options */
-export function getAssistantToolDefinitions({ providerConfig = {}, jsApiEnabled = false, imageInput = true, skillIds = [], role = 'main' } = {}) {
+/** @param {{ providerConfig?: object, imageInput?: boolean, skillIds?: string[], role?: string }} options */
+export function getAssistantToolDefinitions({ providerConfig = {}, imageInput = true, skillIds = [], role = 'main' } = {}) {
     const webEnabled = isWebConfigured(providerConfig);
     return filterSkillTools(buildToolDefinitions({ imageInput }), skillIds, { role }).filter(({ function: { name } }) =>
-        (jsApiEnabled || name !== TOOL_NAMES.RUN_JAVASCRIPT_API) && (webEnabled || !isWebTool(name)));
+        webEnabled || !isWebTool(name));
 }
 
 function safeJsonParse(text, fallback = null) {
@@ -961,6 +962,10 @@ export function formatToolResultDisplay(message) {
             summary: message.content || '',
             details: '',
         };
+    }
+
+    if (parsed.error === TOOL_ARGUMENTS_INVALID) {
+        return { summary: parsed.message, details: parsed.raw };
     }
 
     if (message.toolName === TOOL_NAMES.CARD_FILES && parsed.ok === true && parsed.sourcePath) {

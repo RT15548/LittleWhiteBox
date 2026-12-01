@@ -16,7 +16,7 @@ Use this five-layer structure as the default content map. The Chinese terms belo
 | --- | --- |
 | 世界规则 | 物理、生理、地理、超自然；不以任何人意志转移。 |
 | 系统规则 | 法律、组织、经济、文化、习俗、禁忌；能改，但个人撼不动。 |
-| 人物 | 事实、来路、策略（怎么做、换来、代价、失灵）、账本、暗面（已发生、梯度、底线、漏洞、说辞、痕迹）、如果……就……、亲密。 |
+| 人物 | 她是谁、怎么过日子，在初见的人、亲近的人（含伴侣）、她最想要的那个灵肉交融的人、恨她的人眼里各是什么样，以及谁也不知道的事；写法见[写给模型的文字](<writing.md>)。 |
 | 文风 / 注意事项 / 输出格式 | 怎样叙述、需要遵守什么、回复怎样组织。 |
 | 开场时点 / 开场白 | 故事从哪个状态开始，玩家最先看到什么。 |
 
@@ -118,7 +118,7 @@ When global recursive scanning is enabled, lore content can trigger more lore en
 
 Choose these based on the intended dependency direction. If every scene needs a fact, keep it in the compact foundation instead of hiding it behind a multi-entry trigger chain. If an occasional entry needs another occasional entry, make that activation relationship explicit and check both the direct and recursive cases.
 
-Mutually exclusive stages need a selection mechanism. An inclusion `group` selects among eligible entries, normally by weighted choice; group scoring, timing and `groupOverride` can change that selection. It does not compare variables. For a LittleWhiteBox relationship stage driven by a numeric value, use [the existing `<varevent>` stage mechanism](<xiaobaix-capabilities.md#varevent>) and its documented condition rules. Merely assigning all stage entries the character's name activates conflicting descriptions together.
+Mutually exclusive stages need a selection mechanism. An inclusion `group` selects among eligible entries, normally by weighted choice; group scoring, timing and `groupOverride` can change that selection. It does not compare variables. For a LittleWhiteBox relationship stage driven by a numeric value, use [the existing `<varevent>` stage mechanism](<xiaobaix-capabilities.md#varevent>) and its documented condition rules; each stage describes the current state of the relationship rather than a separate list of behavioral rules. Merely assigning all stage entries the character's name activates conflicting descriptions together.
 
 An event that must happen only once needs a completion fact in the card's state and a condition that reads it. A keyword disappearing from the recent scan window is not a lasting record of completion. Keep that record in the existing variable system rather than creating a second state history in reply text.
 

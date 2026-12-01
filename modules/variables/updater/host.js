@@ -10,6 +10,7 @@ import { buildUpdateTask } from './handoff.js';
 import { requestUpdate } from './transport.js';
 import { createUpdateController } from './controller.js';
 import { createUpdaterView } from './view.js';
+import { captureReplyVersion } from '../shared/reply-version.js';
 
 let runtime;
 
@@ -18,9 +19,9 @@ export function initVariableUpdater(stateApi) {
     const events = createModuleEvents('variableUpdater');
     let pendingGeneration, frame, swipeRecovery;
     const enabled = () => extension_settings.LittleWhiteBox?.variablesCore?.enabled && extension_settings.LittleWhiteBox?.variablesMode === '2.0';
-    function assertAvailable() {
+    function assertAvailable(starting) {
         if (!enabled()) throw new Error(COPY.enable);
-        if (isGenerating()) throw new Error(COPY.busy);
+        if (starting && isGenerating()) throw new Error(COPY.busy);
     }
     async function assemble(ctx, target, signal) {
         const material = await collectMaterial(ctx, target, signal);
@@ -76,6 +77,7 @@ export function initVariableUpdater(stateApi) {
     }
     events.on(event_types.GENERATION_STARTED, (type, _options, dryRun) => {
         if (dryRun || !['normal', 'regenerate', 'swipe', 'continue', undefined, ''].includes(type)) return;
+        if (type === 'continue' && (pendingGeneration || controller.activeTarget() === getContext().chat.at(-1))) return;
         if (type !== 'swipe') clearSwipeRecovery();
         cancelled();
         const chat = getContext().chat;
@@ -86,6 +88,7 @@ export function initVariableUpdater(stateApi) {
         const ctx = getContext(), message = ctx.chat[Number(id)];
         if (pendingGeneration?.chat === ctx.chat && message && !message.is_user && !message.is_system) {
             pendingGeneration.message = message;
+            pendingGeneration.sameVersion ??= captureReplyVersion(message);
             updateWhenReady();
         }
         refresh();
@@ -94,7 +97,7 @@ export function initVariableUpdater(stateApi) {
         const generation = pendingGeneration, ctx = getContext();
         if (!generation?.message || generation.chat !== ctx.chat || generation.readyMessage !== generation.message) return;
         pendingGeneration = null;
-        if (hasBodyUpdate(generation.message)) return;
+        if (!generation.sameVersion() || hasBodyUpdate(generation.message)) return;
         if (enabled() && readSettings().auto) observeBackgroundTask(controller.update().catch(error => {
             globalThis.toastr?.error(error.message, COPY.title);
         }), { source: import.meta.url, operation: 'autoUpdate' });
@@ -113,8 +116,15 @@ export function initVariableUpdater(stateApi) {
         } else cancelled();
     });
     events.on(event_types.CHAT_CHANGED, loadChat);
-    events.on(event_types.MESSAGE_SWIPED, id => { cancelled(); watchSwipeRecovery(id); });
-    for (const event of [event_types.MESSAGE_SWIPE_DELETED, event_types.MESSAGE_UPDATED]) events.on(event, () => { clearSwipeRecovery(); cancelled(); });
+    function selectionChanged(id, switched) {
+        const message = getContext().chat[Number(id)];
+        if (switched && pendingGeneration && (pendingGeneration.message ?? getContext().chat.at(-1)) === message) pendingGeneration = null;
+        if ((switched && controller.activeTarget() === message) || !controller.stillSelected()) controller.invalidate();
+        refresh();
+    }
+    events.on(event_types.MESSAGE_SWIPED, id => { selectionChanged(id, true); watchSwipeRecovery(id); });
+    events.on(event_types.MESSAGE_SWIPE_DELETED, ({ messageId }) => { clearSwipeRecovery(); selectionChanged(messageId, false); });
+    events.on(event_types.MESSAGE_UPDATED, () => { clearSwipeRecovery(); refresh(); });
     for (const event of [event_types.USER_MESSAGE_RENDERED, event_types.SETTINGS_UPDATED]) events.on(event, refresh);
     runtime = {
         open: view.open,
@@ -124,6 +134,7 @@ export function initVariableUpdater(stateApi) {
             // Body settlement can complete before our message listener runs.
             // Join the two signals on this turn instead of dropping the first.
             pendingGeneration.readyMessage = message;
+            pendingGeneration.sameVersion ??= captureReplyVersion(message);
             updateWhenReady();
         },
         dispose() { events.cleanup(); clearSwipeRecovery(); controller.dispose(); cancelAnimationFrame(frame); view.dispose(); },

@@ -16,8 +16,10 @@ export function createAttachmentsManager(deps) {
         acceptedImageMimeTypes,
         maxImageAttachments,
         maxImageFileBytes,
+        getReservedAttachmentSlots = () => 0,
         isImageInputEnabled = () => true,
     } = deps;
+    let readingDraftImages = 0;
 
     function normalizeAttachment(item) {
         if (item?.kind !== 'image') return null;
@@ -51,11 +53,9 @@ export function createAttachmentsManager(deps) {
     function buildUserContentParts(message = {}, { imageInput = true } = {}) {
         const sources = Array.isArray(message.attachments) ? message.attachments : [];
         const parts = [];
-        const contextPrefix = String(message.contextPrefix || '').trim();
         const contentText = String(message.content || '').trim();
-        const finalText = [contextPrefix, contentText].filter(Boolean).join('\n\n');
-        if (finalText) {
-            parts.push({ type: 'text', text: finalText });
+        if (contentText) {
+            parts.push({ type: 'text', text: contentText });
         }
         if (!imageInput && sources.length) {
             const attachments = normalizeAttachments(sources);
@@ -116,7 +116,7 @@ export function createAttachmentsManager(deps) {
 
     function validateImageFiles(files) {
         const normalizedFiles = Array.isArray(files) ? files.filter(Boolean) : [];
-        const remainingSlots = Math.max(0, maxImageAttachments - state.draftAttachments.length);
+        const remainingSlots = Math.max(0, maxImageAttachments - state.draftAttachments.length - getReservedAttachmentSlots() - readingDraftImages);
         if (!remainingSlots) {
             return {
                 validFiles: [],
@@ -160,9 +160,10 @@ export function createAttachmentsManager(deps) {
             return reachedLimit || Boolean(rejectedReason);
         }
 
+        readingDraftImages += validFiles.length;
         try {
             const attachments = await Promise.all(validFiles.map((file) => createImageAttachmentFromFile(file)));
-            state.draftAttachments = [...state.draftAttachments, ...attachments].slice(0, maxImageAttachments);
+            state.draftAttachments = [...state.draftAttachments, ...attachments];
             render();
             if (rejectedReason || hadOverflow) {
                 showToast(rejectedReason || `最多只能附 ${maxImageAttachments} 张图片`);
@@ -171,6 +172,8 @@ export function createAttachmentsManager(deps) {
         } catch (error) {
             showToast(String(error?.message || '读取图片失败'));
             return true;
+        } finally {
+            readingDraftImages -= validFiles.length;
         }
     }
 

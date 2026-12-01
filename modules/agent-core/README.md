@@ -12,7 +12,7 @@ SillyTavern 请求头注入，不得反向依赖任何具体功能模块。
 - 模型配置、provider 预设、adapter factory
 - Agent App 共用的配置表单逻辑与基础 markup，例如 API 配置面板
 - provider adapters
-- `Plan*` 账本算法和 `[Current plans]` 上下文构造
+- `Plan*` 账本算法和 `[Current plans]` 上下文构造（电子书使用）
 - `DelegateRun` 子任务执行器
 - Agent 协议账本：provider history 映射、`tool_calls`/`tool` 结果落账、provider payload replay、Google session tool loop 辅助、思考块标准化与流式消息控制
 - Agent App 通用工具原语，例如补丁解析/执行、文本文件类型判断
@@ -37,7 +37,7 @@ createPlanLedger({ plansTable });
 
 ## 预设与渠道
 
-共享 Agent 预设由 `config.js` 定义、`settings-repository.js` 存储；每个命名预设只有一份全字段（渠道、模型、URL、Key、采样、思考、工具模式及 Vertex 专属选项）。主配置与分身配置仍独立。切换渠道只修改 `provider`，不替换模型、不填入渠道默认值、不清除当前渠道不使用的字段。表单草稿只在当前页面内存中，保存仍走既有保存回执；协议适配器只投影当前请求需要的参数，不回写预设。不支持的组合在实际请求时明确报错，不擅自改值。
+共享 Agent 预设由 `config.js` 定义、`settings-repository.js` 存储；每个命名预设只有一份全字段（渠道、模型、URL、Key、采样、思考、工具模式及 Vertex 专属选项）。主助手使用命名预设，分身和后勤各自保存一套完整配置。三者复用同一张模型表单，保存后勤只写 `logisticsConfig`。切换渠道只修改 `provider`，不替换模型、不填入渠道默认值、不清除当前渠道不使用的字段。表单草稿只在当前页面内存中，保存仍走既有保存回执；协议适配器只投影当前请求需要的参数，不回写预设。不支持的组合在实际请求时明确报错，不擅自改值。
 
 持久化格式 v3 不含 `modelConfigs`。读取旧设置时，`settings-migration.js` 在仓库入口按冻结的 v1 规则提取每个预设原来选中渠道的完整配置，Vertex 专属选项保留在同一预设的 `vertex` 字段；v1/v2 的模型列表鉴权统一转为当前默认，其余字段、预设名称和选择不变。旧数据不会进入日常表单和运行时读写，下一次保存只写当前格式。删除预设沿用原删除入口；移除 Vertex 时仅清理 `vertex` 字段与注册，不删除共享的 URL、Key、模型。
 
@@ -49,7 +49,7 @@ Google GenerateContent 的 Gemini 2.5 使用 `thinkingBudget`；其余名称沿�
 
 ## API Key 与免密反代
 
-共享主配置与分身配置的 API Key 均可留空。空值、空白或未提供的 Key 表示不提供模型密码；填写 Key 时按所选 Provider 鉴权。设置和请求共用 CORE 的鉴权规则；模型是否已配置不取决于 Key 是否为空。
+三套配置的 API Key 均可留空。空值、空白或未提供的 Key 表示不提供模型密码；填写 Key 时按所选 Provider 鉴权。设置和请求共用 CORE 的鉴权规则；模型是否已配置不取决于 Key 是否为空。
 
 OpenAI 兼容、Responses、Anthropic 的免密请求不发送认证头；Google 受当前 SDK 约束发送空 `x-goog-api-key`。SDK 内部适配不保存占位密钥，也不把占位值或 Node 环境凭据发给反代。模型拉取和实际请求均保留供应商鉴权错误，不切换身份重试。
 
@@ -85,11 +85,15 @@ Claude 和 Google 的模型列表鉴权与生成鉴权分开：预设中的 `mod
 
 ## 原生 Anthropic 提示缓存
 
-直连 Anthropic Messages 适配器对共享模型识别规则确认的 Claude 家族，统一在最后一个工具定义、系统提示块、最后一个可缓存的对话内容块上发送 `cache_control: { type: 'ephemeral' }`，使用供应商默认的 5 分钟缓存。DeepSeek 等其他 Anthropic 兼容模型及无法识别的模型别名保持原请求，不根据接口形状猜测缓存能力。思考块和签名不改动，输入历史不携带新增的断点状态；断点每次按最终请求构造，不存本地缓存、不增加重试、不改提示内容。
+直连 Anthropic Messages 适配器对识别为 Claude 家族的模型，在最后一个工具定义、系统提示块和最后一个可缓存的对话块上发送 `cache_control: { type: 'ephemeral' }`，使用供应商默认的 5 分钟缓存。小白助手在同一聊天的多轮请求之间只保留上一次收到供应商响应的对话断点位置和前缀摘要；当前请求从工具、系统提示到那个对话块仍一致时，才在原位置加第四个标记。答复交付的本地开场不参与定位，摘要请求和失败重试不更新这项记录。Claude 直连从每个标记最多检查 20 个位置（含标记本身）；连续的 `tool_use` 块算一个位置，连续的 `tool_result` 块也算一个。思考块和签名不改动，断点不写入聊天历史或磁盘、不增加重试、不改提示内容。DeepSeek 等其他 Anthropic 兼容模型及无法识别的模型别名保持原请求。
 
-缓存标记可在 `requestInspection.request.body` 中检查。流式与非流式结果都保留供应商原始 `usage`，各消费者的控制台统一输出 `[AgentCore][AnthropicUsage]`：`cache_creation_input_tokens` 是写入，`cache_read_input_tokens` 是命中读取，`input_tokens` 是不含缓存的输入。缺失字段保持缺失，不伪装成零或命中；日志不包含提示词、回复正文或密钥。
+发送结果中的 `requestInspection.request.body` 会显示实际携带的缓存标记；未发包的请求预览不计算历史前缀，所以不显示第四个标记。流式与非流式结果都保留供应商原始 `usage`（所有直连适配器同样如此，见下文“用量”），各消费者的控制台统一输出 `[AgentCore][AnthropicUsage]`：`cache_creation_input_tokens` 是写入，`cache_read_input_tokens` 是命中读取，`input_tokens` 是不含缓存的输入。缺失字段保持缺失，不伪装成零或命中；日志不包含提示词、回复正文或密钥。
 
-OpenAI 兼容适配器对同一规则识别为 Claude 的模型（含 `anthropic/claude-*` 这类中转名），在系统消息和最后一条非 assistant 消息的末个文本块上发送同样的 `cache_control`，字符串内容转成单个文本块；这是 OpenRouter 等中转转发给 Anthropic 的格式。Claude 的前缀顺序是工具、系统、消息，系统断点同时覆盖工具定义。末尾的 assistant 预填每轮变化，不设断点。其他模型的请求不变；GPT、DeepSeek 等由服务端按相同前缀自动缓存。
+OpenAI 兼容适配器对同一规则识别为 Claude 的模型（含 `anthropic/claude-*` 这类中转名），在系统消息和最后一条非 assistant 消息的末个文本块上发送同样的 `cache_control`，字符串内容转成单个文本块；这是 OpenRouter 等中转转发给 Anthropic 的格式。以图片结尾的输入消息，每次请求都在末图后带一个文件名文本块（工作区图片复用已有文件名），标记打在那里；标记移走后这条消息的内容也不变。Claude 的前缀顺序是工具、系统、消息，系统断点同时覆盖工具定义。末尾的 assistant 预填每轮变化，不设断点。其他模型的请求不变；GPT、DeepSeek 等由服务端按相同前缀自动缓存。
+
+## 用量
+
+直连适配器在结果的 `usage` 里原样返回供应商用量：Google／Vertex 为 `usageMetadata`，Anthropic、OpenAI 兼容、OpenAI Responses 为各自的 `usage`。OpenAI 兼容的流式请求带 `stream_options: { include_usage: true }`，否则供应商不返回用量。`runtime/prompt-cache-usage.js` 把这些形状读成同一口径：`inputTokens` 是含缓存的总输入，`cachedInputTokens` 是其中命中缓存的部分；供应商没给缓存数时不带该字段。经酒馆转发的适配器不返回用量。
 
 发送标记不等于命中或省钱：重复前缀、模型最低长度与缓存有效期均须满足，首次缓存写入可能比普通输入贵。以 [Anthropic 缓存文档](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 和供应商返回的实际用量为准，不根据本地分词估算账单。
 

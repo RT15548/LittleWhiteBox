@@ -6,7 +6,7 @@ import { readVariables, writeVariables } from './variables.js';
 import { reject } from '../engine/diagnostics.js';
 import { createSaveQueue } from './persistence.js';
 import { decodeBundle } from '../definition/card-files.js';
-import { digest } from '../definition/digest.js';
+import { captureReplyVersion, leaveReplyVersion } from '../../shared/reply-version.js';
 import { isOpeningReceipt } from './history.js';
 import { migrateHistoryV2, type HistoryV2 } from './history-format.js';
 import type { History, HostAdapter, JsonObject, Receipt, Snapshot, Success, SwipeRecord } from '../types.js';
@@ -23,7 +23,7 @@ export interface Context extends CaptureContext {
 }
 interface HostSnapshot extends Snapshot {
     chat: ChatMessage[]; messages: ChatMessage[]; metadata: Record<string, unknown>; chatId: string; characterId: number;
-    message?: ChatMessage; holder?: Holder; text?: string; revision?: number; rules: unknown;
+    message?: ChatMessage; user: boolean; sameVersion?: () => boolean; revision?: number; rules: unknown;
     destination: { ch_name: string; file_name: string; avatar_url: string };
 }
 export const state3Context = () => getContext() as unknown as Context;
@@ -92,15 +92,7 @@ export function createHostAdapter({ committed }: { committed?: (result: Success)
         rememberOrder(): boolean;
         selectionChange(kind: 'delete' | 'swipe', index?: number): { previous: Receipt[]; next: Receipt[]; historical: boolean };
         retrySave(): Promise<{ ok: true; saved: true }>;
-        submissionBasis(index: number): string;
     } = {
-        submissionBasis(index) {
-            const ctx = state3Context(), history = ctx.chatMetadata[CHAT_KEY] as History | undefined;
-            // A pending local retry needs identity, not another copy of chat receipts.
-            return digest({ chat: ctx.chatId, target: { floor: index, swipeId: ctx.chat[index]?.swipe_id ?? 0 }, text: ctx.chat[index]?.mes,
-                revision: history?.revision, state: readVariables((ctx.chatMetadata.variables || {}) as Record<string, unknown>, history?.roots),
-                rules: ctx.characters?.[ctx.characterId]?.data?.extensions?.[CARD_EXTENSION] });
-        },
         bundle() {
             const ctx = state3Context();
             const rules = ctx.characters?.[ctx.characterId]?.data?.extensions?.[CARD_EXTENSION];
@@ -119,7 +111,7 @@ export function createHostAdapter({ committed }: { committed?: (result: Success)
             if (history && history.format !== 3) {reject('history-format');}
             return { chat: ctx.chat, messages: [...ctx.chat], metadata: ctx.chatMetadata, chatId: ctx.chatId, characterId: ctx.characterId,
                 history: clone(history), state: readVariables((ctx.chatMetadata.variables || {}) as Record<string, unknown>, history?.roots),
-                records: selectedRecords(ctx.chat), index, message, text: message?.mes, holder: message && selected(message),
+                records: selectedRecords(ctx.chat), index, message, user: Boolean(message?.is_user), sameVersion: message && captureReplyVersion(message),
                 opening: index === 0 && ctx.chat.length === 1 && !message?.is_user && !message?.is_system && Boolean(message && selected(message)),
                 lastReceiptIndex: ctx.chat.reduce((last, item, floor) => holders(item).some(holder =>
                     Boolean((holder.extra?.[CHAT_KEY] as SwipeRecord | undefined)?.entries.some(entry => !isOpeningReceipt(entry)))) ? floor : last, -1),
@@ -133,8 +125,7 @@ export function createHostAdapter({ committed }: { committed?: (result: Success)
                 && equal(snapshot.state, readVariables((ctx.chatMetadata.variables || {}) as Record<string, unknown>, snapshot.history?.roots))
                 && (!snapshot.opening || (ctx.chat.length === snapshot.messages.length && !ctx.chat[0]?.is_user && !ctx.chat[0]?.is_system
                     && ctx.chat.every((message, index) => message === snapshot.messages[index])))
-                && (!snapshot.message || (ctx.chat.includes(snapshot.message) && snapshot.message.mes === snapshot.text && selected(snapshot.message) === snapshot.holder
-                    && (snapshot.message.swipe_id ?? 0) === snapshot.target.swipeId));
+                && (!snapshot.message || (ctx.chat.includes(snapshot.message) && Boolean(snapshot.message.is_user) === snapshot.user && snapshot.sameVersion!()));
         },
         assertMutable(snapshot) {
             const ctx = state3Context(), message = ctx.chat[snapshot.index];
@@ -216,6 +207,7 @@ export function createHostAdapter({ committed }: { committed?: (result: Success)
                     if (prefix && ctx.chat.length < observed.length) {previous = observed.slice(ctx.chat.length).flatMap(item => item.entries);}
                 } else if (index !== undefined && ctx.chat[index]) {
                     const message = ctx.chat[index], old = observed.find(item => item.message === message);
+                    leaveReplyVersion(message);
                     const current = record(message).entries;
                     if (old && old.entries.map(item => item.id).join() !== current.map(item => item.id).join()) {
                         const later = ctx.chat.slice(index + 1);

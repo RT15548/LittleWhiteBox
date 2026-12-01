@@ -66,7 +66,9 @@ test('request preparation retry preserves the reminder and replays refreshed con
     assert.ok(replay.systemPrompt.includes('fixture-context-2'));
     assert.equal(replay.systemPrompt.includes('fixture-context-1'), false);
     assert.equal(replay.messages.filter(message => message.content === discardedReminder).length, 1);
-    assert.equal(replay.messages.filter(message => message.role === 'system').length, 2);
+    // The reminder trails the history instead of joining the system prefix.
+    assert.equal(replay.messages.at(-1).content, discardedReminder);
+    assert.equal(replay.messages.filter(message => message.role === 'system').length, 1);
     assert.equal(replay.messages.filter(message => message.role === 'tool').length, 1);
     assert.deepEqual(toolContexts, [1, 1, 1, 2]);
     assert.deepEqual(events.filter(event => event.type === 'round_start').map(event => event.round), [1, 2, 3]);

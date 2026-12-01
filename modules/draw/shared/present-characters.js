@@ -16,8 +16,9 @@ function escapeRegexChars(str) {
  *   注意：外部调用方应传 `{ characters, groups }` 库对象，不要直接传 characterTags 数组。
  *   传数组时视为“已经按有效启用过滤过的角色列表”，只再看角色自己的 enabled，**不看分组开关**，
  *   所以把未过滤的 characterTags 数组传进来会静默绕过分组开关（关闭的分组里的角色仍会被识别为在场）。
+ * @param {{ includeLibraryIdentity?: boolean }} [options]
  */
-export function detectPresentCharacters(messageText, characterLibrary) {
+export function detectPresentCharacters(messageText, characterLibrary, { includeLibraryIdentity = false } = {}) {
     const candidates = Array.isArray(characterLibrary)
         ? characterLibrary
         : selectEnabledCharacters(characterLibrary);
@@ -37,6 +38,7 @@ export function detectPresentCharacters(messageText, characterLibrary) {
             // 有多个形态的角色按形态展开成多条（名称 `名称（形态名）`、别名共用）；单形态角色展开后就是它自己，输出与以前一致。
             for (const entry of expandCharacterForms([char])) {
                 present.push({
+                    ...(includeLibraryIdentity && entry.id ? { libraryCharacterId: entry.id } : {}),
                     name: entry.name,
                     aliases: entry.aliases || [],
                     type: entry.type || 'girl',

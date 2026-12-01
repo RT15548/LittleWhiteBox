@@ -63,13 +63,13 @@ export function createHostToolRequestController(deps) {
         });
     }
 
-    function postHostToolCall(requestId, name, args, workspaceMeta) {
+    function postHostToolCall(requestId, name, args, workspaceMeta, requestType = 'xb-assistant:tool-call') {
         console.info('[Assistant][ToolCall] iframe->host', {
             requestId,
             toolName: String(name || ''),
             args: summarizeToolArguments(args),
         });
-        post('xb-assistant:tool-call', {
+        post(requestType, {
             requestId,
             name,
             arguments: args,
@@ -167,7 +167,7 @@ export function createHostToolRequestController(deps) {
                 if (settled) return;
                 const workspaceMeta = buildWorkspaceRequestMeta(name, args, options);
                 dispatched = true;
-                postHostToolCall(requestId, name, args, workspaceMeta);
+                postHostToolCall(requestId, name, args, workspaceMeta, options.requestType);
                 options.onDispatched?.();
             };
             void dispatch().catch(finishReject);
@@ -197,8 +197,9 @@ export function createHostToolRequestController(deps) {
         };
     }
 
+    // Returns the hint once per repeated error; the caller adds it to that failing tool result.
     function recordToolErrorForLightBrake(run, toolName, errorCode) {
-        if (!run || !toolName || !errorCode) return;
+        if (!run || !toolName || !errorCode) return '';
         const nextKey = `${toolName}::${errorCode}`;
         if (run.toolErrorStreakKey === nextKey) {
             run.toolErrorStreakCount += 1;
@@ -207,10 +208,9 @@ export function createHostToolRequestController(deps) {
             run.toolErrorStreakCount = 1;
         }
 
-        if (run.toolErrorStreakCount >= 3 && run.lastLightBrakeKey !== nextKey) {
-            run.lightBrakeMessage = `系统提醒：刚刚连续三次调用工具 \`${toolName}\` 都返回了同一个错误：\`${errorCode}\`。请不要继续重复同一路径，改用别的工具、缩小范围，或先向用户确认缺失信息。`;
-            run.lastLightBrakeKey = nextKey;
-        }
+        if (run.toolErrorStreakCount < 3 || run.lastLightBrakeKey === nextKey) return '';
+        run.lastLightBrakeKey = nextKey;
+        return `系统提醒：刚刚连续三次调用工具 \`${toolName}\` 都返回了同一个错误：\`${errorCode}\`。请不要继续重复同一路径，改用别的工具、缩小范围，或先向用户确认缺失信息。`;
     }
 
     function resetToolErrorLightBrake(run) {

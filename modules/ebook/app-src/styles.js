@@ -2144,7 +2144,7 @@ export function injectEbookStyles(rootId = 'xb-ebook-root') {
         .xb-ebook-settings-body .xb-assistant-config-fields:disabled { opacity: 0.56; }
         .xb-ebook-settings-body .xb-assistant-config-tabs {
             display: grid;
-            grid-template-columns: 1fr 1fr;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
             gap: 6px;
             padding: 4px;
             border-radius: 14px;

@@ -2,7 +2,7 @@ import { WORKSPACE_COPY } from './workspace-copy.js';
 
 // Only the exit journey waits for the host mutation queue. Normal chat and
 // unrelated tools never pass through this barrier.
-export async function closeAssistantWorkspace({ state, cancelRun, flushEditorChanges,
+export async function closeAssistantWorkspace({ state, cancelRun, waitForPendingSend, flushEditorChanges,
     flushHostWrites, workspaceStore, hasPendingChanges, close, render, showToast, describeError }) {
     if (state.isClosingAssistant) return false;
     state.isClosingAssistant = true;
@@ -10,6 +10,8 @@ export async function closeAssistantWorkspace({ state, cancelRun, flushEditorCha
     let closed = false;
     try {
         cancelRun();
+        const pendingSend = waitForPendingSend?.();
+        if (pendingSend && !(await pendingSend).ok) return false;
         if (!await flushEditorChanges()) {
             showToast(WORKSPACE_COPY.pendingBeforeClose);
             return false;

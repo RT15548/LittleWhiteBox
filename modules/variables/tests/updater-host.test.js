@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { captureReplyVersion } from '../shared/reply-version.js';
 
 // Lost/duplicate settlement: regeneration's own deletion must retain its pending
 // update; user deletion, chat switches and duplicate completion must not submit.
@@ -12,10 +13,10 @@ test('updater host preserves regeneration through its own deletion, but cancels 
     const handlers = new Map();
     const event_types = Object.fromEntries(['GENERATION_STARTED', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'CHAT_CHANGED',
         'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'SETTINGS_UPDATED'].map(key => [key, key]));
-    const sandbox = { extension_settings: { LittleWhiteBox: { variablesCore: { enabled: true }, variablesMode: '2.0' } },
+    const sandbox = { captureReplyVersion, extension_settings: { LittleWhiteBox: { variablesCore: { enabled: true }, variablesMode: '2.0' } },
         getContext: () => ctx, isGenerating: () => false, createModuleEvents: () => ({ on: (key, fn) => handlers.set(key, fn), cleanup: () => handlers.clear() }), event_types,
         requestUpdate() {}, readSettings: () => ({ auto: true }), latestReply: () => ({ floor: ctx.chat.length - 1 }), hasBodyUpdate: () => false,
-        createUpdateController: () => ({ update: async () => { updates++; }, cancel() {}, invalidate() {}, dispose() { disposed++; }, status: () => ({}) }),
+        createUpdateController: () => ({ activeTarget: () => undefined, stillSelected: () => true, update: async () => { updates++; }, cancel() {}, invalidate() {}, dispose() { disposed++; }, status: () => ({}) }),
         createUpdaterView: () => ({ refresh() {}, mountControls() {}, dispose() {} }),
         cancelAnimationFrame() {}, requestAnimationFrame: () => 1, observeBackgroundTask() {}, COPY: {},
     };
@@ -33,6 +34,8 @@ test('updater host preserves regeneration through its own deletion, but cancels 
         // A4: core settlement may finish before this listener sees the message.
         // Either order must trigger once, not miss a paid automatic update.
         if (order === 'ready-first') sandbox.host.notifyVariableReplyReady(index);
+        ctx.chat[index].mes += '\nPostprocessed.';
+        emit('MESSAGE_UPDATED', index);
         emit(order === 'rendered-first' ? 'CHARACTER_MESSAGE_RENDERED' : 'MESSAGE_RECEIVED', index);
         if (order !== 'ready-first') sandbox.host.notifyVariableReplyReady(index);
         assert.equal(updates - before, ['regenerate', 'normal'].includes(mode) ? 1 : 0, `${mode}: ${order}`);
@@ -53,10 +56,10 @@ test('S1: pending swipe recovery follows native DOM restoration without settling
     const floor = {}, chatNode = { querySelector: () => floor };
     const event_types = Object.fromEntries(['GENERATION_STARTED', 'MESSAGE_RECEIVED', 'MESSAGE_DELETED', 'CHAT_CHANGED',
         'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_UPDATED', 'CHARACTER_MESSAGE_RENDERED', 'USER_MESSAGE_RENDERED', 'SETTINGS_UPDATED'].map(key => [key, key]));
-    const sandbox = { extension_settings: { LittleWhiteBox: { variablesCore: { enabled: true }, variablesMode: '2.0' } },
+    const sandbox = { captureReplyVersion, extension_settings: { LittleWhiteBox: { variablesCore: { enabled: true }, variablesMode: '2.0' } },
         getContext: () => ctx, isGenerating: () => false, createModuleEvents: () => ({ on: (key, fn) => handlers.set(key, fn), cleanup: () => handlers.clear() }), event_types,
         requestUpdate() {}, readSettings: () => ({ auto: true }), latestReply: () => ({ floor: ctx.chat.length - 1 }), hasBodyUpdate: () => false,
-        createUpdateController: () => ({ update: async () => { updates++; }, cancel() {}, invalidate() {}, dispose() {}, status: () => ({}) }),
+        createUpdateController: () => ({ activeTarget: () => undefined, stillSelected: () => true, update: async () => { updates++; }, cancel() {}, invalidate() {}, dispose() {}, status: () => ({}) }),
         createUpdaterView: () => ({ refresh() {}, mountControls() { mounts++; }, dispose() {} }),
         document: { getElementById: () => chatNode, querySelectorAll: () => [] },
         MutationObserver: class {

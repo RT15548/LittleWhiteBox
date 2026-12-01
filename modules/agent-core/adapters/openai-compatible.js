@@ -1,7 +1,9 @@
 import OpenAI from 'openai';
+import { GOOGLE_SYNTHETIC_HISTORY_SIGNATURE, googleSignatureFromToolId } from '../../../shared/host-llm/google-tool-history.js';
 import { buildSamplingParameters } from '../sampling.js';
 import { resolveAgentAuth } from '../provider-auth.js';
 import { attachRequestInspection, readResponseCompletion } from '../runtime/response-completion.js';
+import { getToolResultImageLabel } from '../runtime/tool-result-context.js';
 import {
     getLastUserMessageIndex,
     shouldPreserveHistoricalReasoning,
@@ -103,8 +105,6 @@ function normalizeToolCallsForReplay(toolCalls = [], fallbackPrefix = 'openai-to
         .filter(Boolean);
 }
 
-const THOUGHT_SIGNATURE_ID_MARKER = '__thought__';
-
 function hasThoughtSignatureMatching(value, predicate) {
     if (Array.isArray(value)) {
         return value.some((item) => hasThoughtSignatureMatching(item, predicate));
@@ -112,8 +112,8 @@ function hasThoughtSignatureMatching(value, predicate) {
     if (!isPlainObject(value)) return false;
     // Some relays carry the signature only in the ID; keep both its bytes and
     // the complete parallel batch opaque, just like an explicit signature field.
-    const signedIdOffset = typeof value.id === 'string' ? value.id.indexOf(THOUGHT_SIGNATURE_ID_MARKER) : -1;
-    if (signedIdOffset >= 0 && predicate(value.id.slice(signedIdOffset + THOUGHT_SIGNATURE_ID_MARKER.length))) return true;
+    const idSignature = googleSignatureFromToolId(value.id);
+    if (idSignature !== undefined && predicate(idSignature)) return true;
     return Object.entries(value).some(([key, nestedValue]) => {
         const normalizedKey = String(key || '').replace(/[_-]/g, '').toLowerCase();
         if (normalizedKey === 'thoughtsignature') return predicate(nestedValue);
@@ -341,13 +341,10 @@ export function isClaudeLikeModel(model = '') {
 }
 
 const PROMPT_CACHE_CONTROL = Object.freeze({ type: 'ephemeral' });
+// Chat Completions streams report usage only when asked; the final chunk then carries it.
+const STREAM_USAGE_OPTIONS = Object.freeze({ include_usage: true });
 
 function markCacheBreakpoint(message) {
-    if (typeof message.content === 'string') {
-        if (!message.content.trim()) return false;
-        message.content = [{ type: 'text', text: message.content, cache_control: { ...PROMPT_CACHE_CONTROL } }];
-        return true;
-    }
     const index = Array.isArray(message.content)
         ? message.content.findLastIndex(item => item?.type === 'text' && String(item.text || '').trim())
         : -1;
@@ -363,8 +360,26 @@ function markCacheBreakpoint(message) {
 // (OpenRouter's documented form) read them on text parts. Tools precede system in Claude's
 // prefix, so the system breakpoint also covers tool definitions. A trailing assistant
 // prefill changes every turn and is not a breakpoint.
+// Relays read the breakpoint on text parts only. Preserve a text anchor after
+// a trailing image on every replay, not just the request that marks it.
+function withTrailingImageLabel(message) {
+    const content = message.content;
+    // One shape whether or not the marker sits here, so the replay stays byte-identical.
+    if (message.role !== 'assistant' && typeof content === 'string') {
+        return content.trim() ? { ...message, content: [{ type: 'text', text: content }] } : message;
+    }
+    if (message.role === 'assistant' || message.role === 'system' || !Array.isArray(content)) return message;
+    const last = content.findLast(part => part?.type !== 'text' || String(part.text || '').trim());
+    if (last?.type !== 'image_url') return message;
+    const label = getToolResultImageLabel(last);
+    if (label && content.includes(label)) return { ...message, content: [...content.filter(part => part !== label), label] };
+    const images = content.some(part => part?.type === 'text' && String(part.text || '').trim())
+        ? [last] : content.filter(part => part?.type === 'image_url');
+    return { ...message, content: [...content, { type: 'text', text: images.map(part => part.name || 'image').join(', ') }] };
+}
+
 export function applyClaudePromptCaching(messages = []) {
-    const marked = messages.map(message => ({ ...message }));
+    const marked = messages.map(message => withTrailingImageLabel({ ...message }));
     const system = marked.find(message => message.role === 'system');
     if (system) markCacheBreakpoint(system);
     const last = marked.findLast(message => message.role !== 'assistant' && message.role !== 'system');
@@ -413,10 +428,6 @@ export function normalizeFinalClaudeLikeMessageRole(messages = [], model = '') {
     ));
 }
 
-// Google's documented marker for function calls that carry no model-issued signature.
-// https://ai.google.dev/gemini-api/docs/thought-signatures
-const GOOGLE_UNSIGNED_CALL_SIGNATURE = 'skip_thought_signature_validator';
-
 export const TOOL_HISTORY_REASONING_MISSING = Object.freeze({
     code: 'AGENT_TOOL_HISTORY_REASONING_MISSING',
     message: 'DeepSeek 思考模式下调用工具时，历史里每次工具调用都必须带非空思考内容；'
@@ -439,8 +450,8 @@ function signUnsignedGeminiToolCalls(message, model = '') {
                 // Google OpenAI-compatible uses snake_case; Gemini relay conversions also use camelCase.
                 // Both carry the same marker. Real signed batches never pass through this projection.
                 google: { ...toolCall.extra_content?.google,
-                    thought_signature: GOOGLE_UNSIGNED_CALL_SIGNATURE,
-                    thoughtSignature: GOOGLE_UNSIGNED_CALL_SIGNATURE },
+                    thought_signature: GOOGLE_SYNTHETIC_HISTORY_SIGNATURE,
+                    thoughtSignature: GOOGLE_SYNTHETIC_HISTORY_SIGNATURE },
             },
         })),
     };
@@ -575,9 +586,10 @@ export function mergeReplayMessages(existing = {}, next = {}) {
     return merged;
 }
 
-export function buildNativeMessages(task, model = '', { preserveReasoningContent = false } = {}) {
+export function buildNativeMessages(task, model = '', { preserveReasoningContent = false, replayAllNativeMessages = false } = {}) {
     const sourceMessages = stripToolProtocolMarker(Array.isArray(task.messages) ? task.messages : []);
-    const lastUserIndex = getLastUserMessageIndex(sourceMessages);
+    // A cached Claude prefix must keep each sent tool call whole after the next user turn.
+    const lastUserIndex = replayAllNativeMessages ? -1 : getLastUserMessageIndex(sourceMessages);
     const collectedMessages = [];
     let skipCorruptedToolResults = false;
 
@@ -1153,6 +1165,7 @@ export class OpenAICompatibleAdapter {
         const samplingParams = buildSamplingParameters('openai-compatible', this.config.sampling);
         const messages = isTaggedMode ? buildTaggedMessages(task, this.config.model) : buildNativeMessages(task, this.config.model, {
             preserveReasoningContent: deepSeekThinkingWithTools,
+            replayAllNativeMessages: modelFamily === 'claude',
         });
         const prepared = prepareGeminiRelayRequest(this.config.model, nativeTools, messages, isTaggedMode);
         const body = {
@@ -1186,7 +1199,7 @@ export class OpenAICompatibleAdapter {
             || resolveTaskReasoning('openai-compatible', this.config, task.reasoning);
         const body = {
             ...(options.body || this.buildRequestBody(task, effectiveReasoning)),
-            ...(stream ? { stream: true } : {}),
+            ...(stream ? { stream: true, stream_options: STREAM_USAGE_OPTIONS } : {}),
         };
         const baseUrl = String(this.config.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
         const controlFields = {
@@ -1224,6 +1237,7 @@ export class OpenAICompatibleAdapter {
             body: JSON.stringify({
                 ...body,
                 stream: true,
+                stream_options: STREAM_USAGE_OPTIONS,
             }),
             signal: task.signal,
         });
@@ -1247,6 +1261,7 @@ export class OpenAICompatibleAdapter {
         };
         let lastFinishReason;
         let lastModel = this.config.model;
+        let usage;
 
         await readSseEventsFromResponse(response, (payload) => {
             if (payload?.error) {
@@ -1254,6 +1269,7 @@ export class OpenAICompatibleAdapter {
                 throw new OpenAI.APIError(undefined, payload.error, undefined, response.headers);
             }
             lastModel = payload?.model || lastModel;
+            if (payload?.usage) usage = payload.usage;
             const choice = payload?.choices?.[0];
             accumulateStreamedAssistantSnapshot(assistantSnapshot, choice);
             if (choice?.finish_reason) {
@@ -1297,6 +1313,7 @@ export class OpenAICompatibleAdapter {
             toolCallsAreNative: standardToolCalls.length > 0,
             thoughts: visibleThoughts(effectiveReasoning, thoughts),
             ...readResponseCompletion('openai', lastFinishReason, !!assistantSnapshot.refusal, describeStreamedResponse(assistantSnapshot, lastFinishReason, lastModel), getStreamedSnapshotText(assistantSnapshot)),
+            ...(usage ? { usage } : {}),
             model: lastModel,
             provider: 'openai-compatible',
             providerPayload,
@@ -1335,6 +1352,7 @@ export class OpenAICompatibleAdapter {
             const stream = await createRequest((requestBody) => this.client.chat.completions.create({
                     ...requestBody,
                     stream: true,
+                    stream_options: STREAM_USAGE_OPTIONS,
                 }, {
                     signal: task.signal,
                 }));
@@ -1344,9 +1362,11 @@ export class OpenAICompatibleAdapter {
             let lastFinishReason;
             let lastModel = this.config.model;
             let providerPayload;
+            let usage;
 
             for await (const chunk of stream) {
                 lastModel = chunk.model || lastModel;
+                if (chunk.usage) usage = chunk.usage;
                 const choice = chunk.choices?.[0];
                 accumulateStreamedAssistantSnapshot(assistantSnapshot, choice);
                 if (choice?.finish_reason) {
@@ -1401,6 +1421,7 @@ export class OpenAICompatibleAdapter {
                 ...readResponseCompletion('openai', lastFinishReason, !!finalMessage.refusal, finalCompletion
                     ? describeCompletionResponse(finalCompletion, finalChoice || {}, finalMessage)
                     : describeStreamedResponse(finalMessage, lastFinishReason, lastModel), getStreamedSnapshotText(finalMessage)),
+                ...((finalCompletion?.usage ?? usage) ? { usage: finalCompletion?.usage ?? usage } : {}),
                 model: lastModel,
                 provider: 'openai-compatible',
                 providerPayload,
@@ -1434,6 +1455,7 @@ export class OpenAICompatibleAdapter {
             toolCallsAreNative: !isTaggedMode && standardToolCalls.length > 0,
             thoughts: visibleThoughts(effectiveReasoning, thoughts),
             ...readResponseCompletion('openai', choice.finish_reason, !!message.refusal, describeCompletionResponse(response, choice, message), contentText),
+            ...(response.usage ? { usage: response.usage } : {}),
             model: response.model || this.config.model,
             provider: 'openai-compatible',
             providerPayload: buildProviderPayload(replayableMessage),

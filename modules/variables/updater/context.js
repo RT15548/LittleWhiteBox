@@ -1,6 +1,7 @@
 import { getContext } from '../../../../../../extensions.js';
 import { ownedRoots, readRecord, readRecords } from '../state2/records.js';
-import { decodeStoredVariable, getRootFromPath } from '../state2/executor.js';
+import { decodeStoredVariable } from '../state2/executor.js';
+import { managedState } from '../state2/rebuild.js';
 import { COPY } from './copy.js';
 import { captureContext } from '../shared/context-capture.js';
 import { buildUpdateTask } from './handoff.js';
@@ -24,10 +25,8 @@ export function hasBodyUpdate(message) {
 
 export function stateMaterial(ctx) {
     const roots = ownedRoots(readRecords(ctx.chat));
-    const variables = ctx.chatMetadata.variables || {}, rules = ctx.chatMetadata.LWB_RULES_V2 || {};
-    return { values: Object.fromEntries([...roots].filter(root => Object.hasOwn(variables, root))
-        .map(root => [root, decodeStoredVariable(variables[root])])),
-    constraints: Object.fromEntries(Object.entries(rules).filter(([path]) => roots.has(getRootFromPath(path)))) };
+    const { values, constraints } = managedState(ctx.chatMetadata, roots);
+    return { values: Object.fromEntries(Object.entries(values).map(([root, value]) => [root, decodeStoredVariable(value)])), constraints };
 }
 
 export async function collectMaterial(ctx, target, signal) {

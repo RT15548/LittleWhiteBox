@@ -15,7 +15,7 @@ const step = (...toolCalls) => ({ text: '', toolCalls });
 const readSkill = id => call(TOOL_NAMES.READ_SKILL, { id });
 const names = task => new Set(task.tools.map(definition => definition.function.name));
 
-function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}, session = false, user = 'Inspect the fixture.', skills = [], imageInput = { main: true, delegate: true }, toolDefinitions, waitForRetry = async () => {} }) {
+function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}, session = false, user = 'Inspect the fixture.', skills = [], imageInput = { main: true, delegate: true }, toolDefinitions, waitForRetry = async () => {}, systemPrompt = enabled => `Fixture image input: ${enabled}` }) {
     t.mock.method(console, 'info', () => {});
     const run = { id: 'skill-runtime', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
     // Runtime tests isolate request policy; real browser normalization has its own boundary test.
@@ -40,7 +40,7 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
         getActiveProviderConfig: () => ({ provider: 'openai-compatible' }),
         getDelegateProviderConfig: () => ({ provider: 'openai-compatible', model: 'delegate-fixture' }),
         getToolDefinitions: ({ role, imageInput: enabled } = {}) => toolDefinitions || buildToolDefinitions({ imageInput: enabled ?? imageInput[role] }),
-        getSystemPrompt: ({ imageInput: enabled } = {}) => `Fixture image input: ${enabled}`,
+        getSystemPrompt: ({ imageInput: enabled } = {}) => systemPrompt(enabled),
         isImageInputEnabled: ({ role }) => imageInput[role],
         SYSTEM_PROMPT: '', MAX_CONTEXT_TOKENS: 100000, SUMMARY_TRIGGER_TOKENS: 90000,
         REQUEST_TIMEOUT_MS: 1000,
@@ -49,7 +49,7 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
             const role = config.model === 'delegate-fixture' ? `delegate-${delegateIndex++}` : 'main';
             const queue = role === 'main' ? steps : delegates[delegateIndex - 1];
             return { supportsSessionToolLoop: session, async chat(task) {
-                requests.push({ role, ...structuredClone({ tools: task.tools, messages: task.messages, toolResponses: task.toolResponses, finalAnswerReminderText: task.finalAnswerReminderText }) });
+                requests.push({ role, ...structuredClone({ systemPrompt: task.systemPrompt, tools: task.tools, messages: task.messages, toolResponses: task.toolResponses, finalAnswerReminderText: task.finalAnswerReminderText }) });
                 assert.ok(queue?.length, 'No unplanned model retries');
                 const next = queue.shift();
                 if (next instanceof Error) throw next;
@@ -70,6 +70,25 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
         return runtime.runAssistantLoop(run);
     } };
 }
+
+// Contract: a provider session keeps the system prompt it was opened with. A changed prompt
+// (e.g. identity written by a tool) must reach the model; an unchanged one keeps the cheap continuation.
+for (const changed of [false, true]) test(`session continuation follows the system prompt (${changed ? 'changed' : 'unchanged'})`, async t => {
+    let identity = 'old identity';
+    const h = harness(t, { session: true, systemPrompt: () => identity,
+        results: { [TOOL_NAMES.READ]: () => { if (changed) identity = 'new identity'; return { ok: true }; } },
+        steps: [step(call(TOOL_NAMES.READ, { filePath: 'local/note.txt' })), done] });
+    await h.start();
+    const [, next] = h.requests;
+    if (changed) {
+        assert.equal(next.toolResponses, undefined);
+        assert.ok(next.messages);
+        assert.equal(next.systemPrompt, 'new identity');
+    } else {
+        assert.equal(next.toolResponses.length, 1);
+        assert.equal(next.systemPrompt, 'old identity');
+    }
+});
 
 const uploadedImage = name => ({ kind: 'image', name, type: 'image/png', size: 7, dataUrl: 'data:image/png;base64,Zml4dHVyZQ==' });
 const requestImages = request => request.messages?.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === 'image_url') || [];
@@ -276,7 +295,9 @@ for (const delegate of [false, true]) test(`image context forces complete sessio
     const images = request => request.messages?.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === 'image_url');
     assert.equal(requests.length, 4);
     const systemParts = request => request.messages.filter(message => message.role === 'system').length;
-    assert.equal(systemParts(requests[3]), systemParts(requests[2]) + 1);
+    // The final-answer reminder trails the replay instead of changing the system prefix.
+    assert.equal(systemParts(requests[3]), systemParts(requests[2]));
+    assert.equal(requests[3].messages.at(-1).role, 'user');
     assert.equal(requests[1].toolResponses, undefined); assert.equal(images(requests[1]).length, 1);
     assert.equal(requests[2].toolResponses, undefined); assert.equal(images(requests[2]).length, 0);
     // Security/storage boundary: model-only image bytes must not enter persisted chat JSON.

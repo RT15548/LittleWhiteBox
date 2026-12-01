@@ -6,6 +6,8 @@ const PATHS = {
     minimize: ['M5 12h14'],
     workspace: ['M3 4h18v16H3Z', 'M15 4v16'],
     folder: ['M3 7V4h6l2 3h10v13H3Z'],
+    plug: ['M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-10 0V8Zm5 8v5'],
+    compress: ['M5 3h14M5 21h14', 'M12 5v5m-3-3 3 3 3-3M12 19v-5m-3 3 3-3 3 3'],
     memory: ['M5 3h15v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M7 3v18M11 8h5M11 12h5'],
     file: ['M5 3h9l5 5v13H5Z', 'M14 3v5h5'],
     original: ['M9 3h9v14H9Z', 'M6 7H3v14h9v-1'],
@@ -18,6 +20,10 @@ const PATHS = {
     restore: ['M3 3v5h5', 'M3 8a9 9 0 1 1 0 8'],
     save: ['M4 3h12l4 4v14H4Z', 'M8 3v6h7V3M8 21v-7h8v7'],
     plus: ['M12 5v14M5 12h14'],
+    chevronDown: ['m6 9 6 6 6-6'],
+    send: ['M12 19V5m-6 6 6-6 6 6'],
+    stop: ['M7 7h10v10H7Z'],
+    image: ['M3 4h18v16H3Z', 'M3 17l5-5 4 4 4-5 5 6M8 8h.01'],
     more: ['M7.2 12a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0Z', 'M13.2 12a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0Z', 'M19.2 12a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0Z'],
 };
 

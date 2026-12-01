@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
+import { buildAgentSettingsPanelMarkup } from '../ui/settings-markup.js';
+import { installSelectValue } from './helpers/select-value.js';
 import { reactive } from 'vue';
 import { normalizeAgentConfig } from '../config.js';
 import { createAgentSettingsPanel } from '../ui/settings-panel.js';
@@ -11,20 +13,10 @@ import { createPresetListKit } from '../../draw/shared/preset-list-kit.js';
 // cancellation writes nothing; failed changes never alter the next save; confirmed
 // changes preserve newer parameter drafts and remap main/delegate references.
 function fixture(t, saveRename, layout = 'list', wrapState = value => value) {
-    const { document, window } = parseHTML(`<html><body>
-        <button id="xb-assistant-preset-collapse"></button>
-        <div id="xb-assistant-preset-list"></div>
-        ${layout === 'select' ? '<input id="xb-assistant-preset-select">' : ''}
-        <input id="xb-assistant-preset-name" type="hidden">
-        <input id="xb-assistant-provider">
-        <input id="xb-assistant-model">
-        <input id="xb-assistant-api-key">
-        <input id="xb-assistant-web-provider">
-        <button id="xb-assistant-save"></button>
-        <button id="xb-assistant-new-preset"></button>
-        <button id="xb-assistant-rename-preset"></button>
-        <button id="xb-assistant-delete-preset"></button>
-    </body></html>`);
+    const { document, window } = parseHTML(`<html><body>${buildAgentSettingsPanelMarkup({
+        presetLayout: layout, showDelegateSettings: false,
+    })}</body></html>`);
+    installSelectValue(t, window);
     const previous = { document: globalThis.document, window: globalThis.window };
     Object.assign(globalThis, { document, window });
     window.prompt = () => 'Renamed';

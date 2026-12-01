@@ -8,7 +8,8 @@ const yamlModuleUrl = pathToFileURL(path.resolve('libs/js-yaml.mjs')).href;
 
 function copySourceFile(tempDir, name, transform = source => source) {
     const source = readFileSync(path.join(sourceRoot, name), 'utf8');
-    writeFileSync(path.join(tempDir, name), transform(source), 'utf8');
+    writeFileSync(path.join(tempDir, name), transform(source).replace("'../shared/reply-version.js'",
+        JSON.stringify(pathToFileURL(path.resolve('modules/variables/shared/reply-version.js')).href)), 'utf8');
 }
 
 export async function createHarness() {

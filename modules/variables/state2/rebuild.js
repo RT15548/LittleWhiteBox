@@ -7,6 +7,12 @@ function scopedRules(rules, roots, include) {
     return Object.fromEntries(Object.entries(rules || {}).filter(([path]) => roots.has(getRootFromPath(path)) === include));
 }
 
+export function managedState(metadata, roots) {
+    const values = metadata.variables || {};
+    return { values: Object.fromEntries([...roots].filter(root => Object.hasOwn(values, root)).map(root => [root, values[root]])),
+        constraints: scopedRules(metadata.LWB_RULES_V2, roots, true) };
+}
+
 /** Compute a replacement without publishing records, variables or guard state midway. */
 export function calculateRebuild(ctx, records, previousRoots, reportEntry) {
     const roots = ownedRoots(records);

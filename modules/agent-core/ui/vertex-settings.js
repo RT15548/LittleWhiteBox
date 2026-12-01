@@ -1,6 +1,6 @@
 import { normalizeVertexConfig, parseVertexServiceAccount, VERTEX_PROVIDER, VERTEX_AUTH_MODES, VERTEX_COPY } from '../vertex-config.js';
 
-const prefixFor = scope => scope === 'delegate' ? 'xb-assistant-delegate' : 'xb-assistant';
+import { connectionFieldPrefix as prefixFor } from './connection-fields.js';
 const pendingImports = new WeakMap();
 
 export function buildVertexSettingsMarkup(scope = 'main') {
@@ -44,8 +44,8 @@ export function syncVertexSettings(root, provider, value, scope = 'main') {
     if (key) key.style.display = active && vertex.authMode === 'service-account' ? 'none' : '';
 }
 
-export function bindVertexSettings(root, changed, showError) {
-    for (const scope of ['main', 'delegate']) {
+export function bindVertexSettings(root, changed, showError, scopes = ['main', 'delegate']) {
+    for (const scope of scopes) {
         const id = prefixFor(scope);
         for (const key of Object.keys(normalizeVertexConfig())) {
             root.querySelector(`#${id}-vertex-${key}`)?.addEventListener(['authMode', 'streamFunctionCallArguments'].includes(key) ? 'change' : 'input', changed);

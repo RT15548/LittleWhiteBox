@@ -1,0 +1,731 @@
+// Darkatse/TauriTavern v2.5.0, commit 342b44824e89cf56e46690b04a6d973db1b014ab.
+// Unmodified function bodies; prepareCoreChat wraps the native Generate projection.
+
+/**
+ * Projects the flat chat transcript into provider turns without mutating it.
+ * Canonical Tool rows are matched by ID, so tool side effects may append other
+ * chat messages between the Assistant call and its results. Invalid history
+ * throws immediately and must not be sent to a provider.
+ *
+ * @param {ChatMessage[]} chat
+ * @param {boolean} stripOldToolCalls
+ * @returns {Array<
+ *     | { type: 'message', sourceIndex: number, message: ChatMessage }
+ *     | {
+ *         type: 'tool-turn',
+ *         sourceIndices: number[],
+ *         assistantMessage: ChatMessage | null,
+ *         metadataMessage: ChatMessage,
+ *         invocations: import('../tool-calling.js').ToolInvocation[],
+ *       }
+ *   >}
+ */
+function projectToolTurns(chat, stripOldToolCalls = false) {
+    if (!Array.isArray(chat)) {
+        throw new TypeError('Chat history must be an array');
+    }
+
+    const canonicalCallsById = new Map();
+    const canonicalCallsByOwner = new Map();
+
+    for (let ownerIndex = 0; ownerIndex < chat.length; ownerIndex++) {
+        const message = chat[ownerIndex];
+        if (message?.tool_calls !== undefined
+            && (!Array.isArray(message.tool_calls) || message.tool_calls.length > 0)
+            && !isAssistant(message)) {
+            fail(`chat[${ownerIndex}].tool_calls is only valid on an Assistant message`);
+        }
+        if (!isAssistant(message) || message.extra?.[IGNORE_SYMBOL]) {
+            continue;
+        }
+
+        const canonicalCalls = readCanonicalToolCalls(message.tool_calls, `chat[${ownerIndex}].tool_calls`);
+        if (canonicalCalls === null) {
+            continue;
+        }
+        const legacyInvocations = message.extra?.tool_invocations;
+        if (legacyInvocations !== undefined && !(Array.isArray(legacyInvocations) && legacyInvocations.length === 0)) {
+            fail(`chat[${ownerIndex}] cannot contain both tool_calls and extra.tool_invocations`);
+        }
+        const calls = canonicalCalls.map(call => ({ ...call, ownerIndex }));
+        canonicalCallsByOwner.set(ownerIndex, calls);
+        for (const call of calls) {
+            const callsWithId = canonicalCallsById.get(call.id) ?? [];
+            callsWithId.push(call);
+            canonicalCallsById.set(call.id, callsWithId);
+        }
+    }
+
+    const resultByCall = new Map();
+    for (let sourceIndex = 0; sourceIndex < chat.length; sourceIndex++) {
+        const message = chat[sourceIndex];
+        if (message?.role !== 'tool' || message.extra?.[IGNORE_SYMBOL]) {
+            continue;
+        }
+
+        const issue = validateCanonicalToolMessage(message, sourceIndex);
+        if (issue) {
+            fail(issue);
+        }
+        const legacyInvocations = message.extra?.tool_invocations;
+        if (legacyInvocations !== undefined && !(Array.isArray(legacyInvocations) && legacyInvocations.length === 0)) {
+            fail(`chat[${sourceIndex}] cannot contain both role "tool" and extra.tool_invocations`);
+        }
+
+        const precedingCalls = (canonicalCallsById.get(message.tool_call_id) ?? [])
+            .filter(call => call.ownerIndex < sourceIndex);
+        const pendingCalls = precedingCalls.filter(call => !resultByCall.has(call));
+        if (pendingCalls.length > 1) {
+            fail(`chat[${sourceIndex}].tool_call_id matches multiple unresolved Assistant tool calls`);
+        }
+        const call = pendingCalls[0];
+        if (!call) {
+            const reason = precedingCalls.length > 0
+                ? `chat[${sourceIndex}].tool_call_id duplicates an earlier Tool result`
+                : `chat[${sourceIndex}].tool_call_id does not match any preceding Assistant tool call`;
+            fail(reason);
+        }
+        resultByCall.set(call, { sourceIndex, message });
+    }
+
+    for (const calls of canonicalCallsById.values()) {
+        for (const call of calls) {
+            if (!resultByCall.has(call)) {
+                fail(`${call.path} has no matching Tool result`);
+            }
+        }
+    }
+
+    const canonicalTurnByOwner = new Map();
+    const canonicalToolSourceIndices = new Set();
+
+    for (const [ownerIndex, calls] of canonicalCallsByOwner) {
+        const results = calls.map(call => resultByCall.get(call));
+
+        const invocations = calls.map((call, index) => toInvocation(call, results[index].message));
+        canonicalTurnByOwner.set(ownerIndex, {
+            type: 'tool-turn',
+            sourceIndices: [ownerIndex, ...results.map(result => result.sourceIndex)],
+            assistantMessage: chat[ownerIndex],
+            metadataMessage: chat[ownerIndex],
+            invocations,
+        });
+    }
+
+    for (const result of resultByCall.values()) {
+        canonicalToolSourceIndices.add(result.sourceIndex);
+    }
+
+    const entries = [];
+    for (let sourceIndex = 0; sourceIndex < chat.length; sourceIndex++) {
+        const message = chat[sourceIndex];
+
+        if (canonicalToolSourceIndices.has(sourceIndex)) {
+            continue;
+        }
+
+        const canonicalTurn = canonicalTurnByOwner.get(sourceIndex);
+        if (canonicalTurn) {
+            entries.push(canonicalTurn);
+            continue;
+        }
+
+        if (message?.extra?.[IGNORE_SYMBOL]) {
+            entries.push({ type: 'message', sourceIndex, message });
+            continue;
+        }
+
+        const legacy = readLegacyToolInvocations(message, sourceIndex);
+        if (legacy.invocations === null) {
+            if (legacy.issue) {
+                fail(legacy.issue);
+            }
+            entries.push({ type: 'message', sourceIndex, message });
+            continue;
+        }
+
+        const previousMessage = chat[sourceIndex - 1];
+        const previousEntry = entries.at(-1);
+        const ownerIndex = sourceIndex - 1;
+        const hasAdjacentOwner = isAssistant(previousMessage)
+            && previousMessage.tool_calls === undefined
+            && !previousMessage.extra?.[IGNORE_SYMBOL]
+            && previousEntry?.type === 'message'
+            && previousEntry.sourceIndex === ownerIndex;
+
+        if (hasAdjacentOwner) {
+            entries.pop();
+            const turn = {
+                type: 'tool-turn',
+                sourceIndices: [ownerIndex, sourceIndex],
+                assistantMessage: previousMessage,
+                metadataMessage: message,
+                invocations: legacy.invocations,
+            };
+            entries.push(turn);
+            continue;
+        }
+
+        entries.push({
+            type: 'tool-turn',
+            sourceIndices: [sourceIndex],
+            assistantMessage: null,
+            metadataMessage: message,
+            invocations: legacy.invocations,
+        });
+    }
+
+    if (!stripOldToolCalls) {
+        return entries;
+    }
+
+    const latestUserIndex = chat.findLastIndex(message => message?.is_user === true);
+    return entries.filter(entry => entry.type !== 'tool-turn'
+        || entry.sourceIndices.some(sourceIndex => sourceIndex >= latestUserIndex));
+}
+
+/**
+ * Returns the source messages retained after old tool turns are stripped,
+ * preserving their physical order without mutating the chat transcript.
+ * @param {ChatMessage[]} chat
+ * @returns {ChatMessage[]}
+ */
+function stripOldToolTurns(chat) {
+    const retainedIndices = new Set(projectToolTurns(chat, true)
+        .flatMap(entry => entry.type === 'message' ? [entry.sourceIndex] : entry.sourceIndices));
+    return chat.filter((_, sourceIndex) => retainedIndices.has(sourceIndex));
+}
+
+/**
+ * Reads the exact SillyTavern 1.18 synthetic system-floor format. This path is
+ * read-only; new chats must use first-class Assistant and Tool messages.
+ * @param {ChatMessage} message
+ * @param {number} sourceIndex
+ * @returns {{ invocations: import('../tool-calling.js').ToolInvocation[] | null, issue: string | null }}
+ */
+function readLegacyToolInvocations(message, sourceIndex) {
+    const invocations = message?.extra?.tool_invocations;
+    if (invocations === undefined) {
+        return { invocations: null, issue: null };
+    }
+    if (Array.isArray(invocations) && invocations.length === 0) {
+        return { invocations: null, issue: null };
+    }
+    if (message?.is_system !== true || message?.is_user !== false || message?.role === 'tool') {
+        return { invocations: null, issue: `chat[${sourceIndex}].extra.tool_invocations is only valid on a legacy system tool floor` };
+    }
+    if (!Array.isArray(invocations)) {
+        return { invocations: null, issue: `chat[${sourceIndex}].extra.tool_invocations is not an array` };
+    }
+
+    const normalized = [];
+    const ids = new Set();
+    for (let invocationIndex = 0; invocationIndex < invocations.length; invocationIndex++) {
+        const invocation = invocations[invocationIndex];
+        const path = `chat[${sourceIndex}].extra.tool_invocations[${invocationIndex}]`;
+        if (typeof invocation?.id !== 'string' || !invocation.id.trim()) {
+            return { invocations: null, issue: `${path}.id is not a non-empty string` };
+        }
+        if (ids.has(invocation.id)) {
+            return { invocations: null, issue: `${path}.id duplicates an earlier tool call id` };
+        }
+        ids.add(invocation.id);
+        if (typeof invocation.name !== 'string' || !invocation.name.trim()) {
+            return { invocations: null, issue: `${path}.name is not a non-empty string` };
+        }
+
+        const parameters = stringifyLegacyValue(invocation.parameters);
+        if (parameters === null) {
+            return { invocations: null, issue: `${path}.parameters is not serializable` };
+        }
+        const result = invocation.result === undefined ? '' : stringifyLegacyValue(invocation.result);
+        if (result === null) {
+            return { invocations: null, issue: `${path}.result is not serializable` };
+        }
+        normalized.push(parameters === invocation.parameters && result === invocation.result
+            ? invocation
+            : { ...invocation, parameters, result });
+    }
+
+    return { invocations: normalized, issue: null };
+}
+
+/** @param {unknown} value */
+function stringifyLegacyValue(value) {
+    if (typeof value === 'string') {
+        return value;
+    }
+    try {
+        const serialized = JSON.stringify(value);
+        return typeof serialized === 'string' ? serialized : null;
+    } catch {
+        return null;
+    }
+}
+
+/** @param {unknown} calls @param {string} path */
+function readCanonicalToolCalls(calls, path) {
+    if (calls === undefined || (Array.isArray(calls) && calls.length === 0)) {
+        return null;
+    }
+    if (!Array.isArray(calls)) {
+        fail(`${path} is not an array`);
+    }
+
+    const normalized = [];
+    const ids = new Set();
+    for (let index = 0; index < calls.length; index++) {
+        const call = calls[index];
+        const callPath = `${path}[${index}]`;
+        if (typeof call?.id !== 'string' || !call.id.trim()) {
+            fail(`${callPath}.id is not a non-empty string`);
+        }
+        if (ids.has(call.id)) {
+            fail(`${callPath}.id duplicates an earlier tool call id`);
+        }
+        ids.add(call.id);
+        if (typeof call.name !== 'string' || !call.name.trim()) {
+            fail(`${callPath}.name is not a non-empty string`);
+        }
+        if (typeof call.parameters !== 'string') {
+            fail(`${callPath}.parameters is not a string`);
+        }
+        normalized.push({
+            id: call.id,
+            name: call.name,
+            parameters: call.parameters,
+            ...(typeof call.displayName === 'string' && call.displayName.trim() ? { displayName: call.displayName } : {}),
+            ...(typeof call.signature === 'string' || call.signature === null ? { signature: call.signature } : {}),
+            ...(Object.hasOwn(call, 'extra_content') ? { extra_content: call.extra_content } : {}),
+            path: callPath,
+        });
+    }
+    return normalized;
+}
+
+/** @param {ChatMessage} message @param {number} sourceIndex */
+function validateCanonicalToolMessage(message, sourceIndex) {
+    if (message.tool_calls !== undefined
+        && (!Array.isArray(message.tool_calls) || message.tool_calls.length > 0)) {
+        return `chat[${sourceIndex}] role "tool" cannot also contain tool_calls`;
+    }
+    if (typeof message.tool_call_id !== 'string' || !message.tool_call_id.trim()) {
+        return `chat[${sourceIndex}].tool_call_id is not a non-empty string`;
+    }
+    if (typeof message.mes !== 'string') {
+        return `chat[${sourceIndex}].mes is not a string`;
+    }
+    return null;
+}
+
+/** @param {any} call @param {ChatMessage} toolMessage */
+function toInvocation(call, toolMessage) {
+    return {
+        id: call.id,
+        ...(call.displayName !== undefined ? { displayName: call.displayName } : {}),
+        name: call.name,
+        parameters: call.parameters,
+        result: toolMessage.mes,
+        ...(call.signature !== undefined ? { signature: call.signature } : {}),
+        ...(Object.hasOwn(call, 'extra_content') ? { extra_content: call.extra_content } : {}),
+        ...(typeof toolMessage.error === 'boolean' ? { error: toolMessage.error } : {}),
+    };
+}
+
+/** @param {unknown} message */
+function isAssistant(message) {
+    return message !== null
+        && typeof message === 'object'
+        && message.role !== 'tool'
+        && message.is_user !== true
+        && message.is_system !== true;
+}
+
+/** @param {string} reason */
+function fail(reason) {
+    throw new Error(`Cannot reconstruct tool history: ${reason}`);
+}
+
+async function prepareCoreChat(chat, type, stripOldToolCalls = false) {
+    const isContinue = type === 'continue';
+    const hiddenToolOwners = new Map();
+    let coreChat = chat.filter(message => {
+        if (main_api === 'openai') {
+            if (message.role === 'tool') {
+                return hiddenToolOwners.get(message.tool_call_id) !== true;
+            }
+            if (!message.is_user && Array.isArray(message.tool_calls)) {
+                for (const call of message.tool_calls) {
+                    hiddenToolOwners.set(call.id, Boolean(message.is_system));
+                }
+            }
+        }
+        return !message.is_system
+            || (main_api === 'openai' && Object.hasOwn(message.extra ?? {}, 'tool_invocations'));
+    });
+    if (type === 'swipe') {
+        coreChat.pop();
+    }
+    if (stripOldToolCalls) {
+        coreChat = stripOldToolTurns(coreChat);
+    }
+
+    const coreChatRegexedMessages = await getRegexedStringBatchAsync(coreChat.map((/** @type {ChatMessage} */ chatItem, index) => ({
+        rawString: chatItem.role === 'tool' ? '' : chatItem === chat[0] && firstMessageText !== null ? firstMessageText : chatItem.mes,
+        placement: chatItem.is_user ? regex_placement.USER_INPUT : regex_placement.AI_OUTPUT,
+        params: { isPrompt: true, depth: (coreChat.length - index - (isContinue ? 2 : 1)) },
+    })));
+
+    const chatMessageIds = new Map(chat.map((message, messageId) => [message, messageId]));
+    coreChat = await Promise.all(coreChat.map(async (/** @type {ChatMessage} */ chatItem, index) => {
+        if (chatItem.role === 'tool') {
+            return { ...chatItem, index };
+        }
+        let regexedMessage = coreChatRegexedMessages[index];
+        regexedMessage = await appendFileContent(chatItem, regexedMessage);
+
+        const titles = [];
+        if (chatItem?.extra?.append_title && chatItem?.extra?.title) {
+            titles.push(chatItem.extra.title);
+        }
+        if (Array.isArray(chatItem?.extra?.media)) {
+            for (const mediaItem of chatItem.extra.media) {
+                if (mediaItem?.title && mediaItem?.append_title) {
+                    titles.push(mediaItem.title);
+                }
+            }
+        }
+        if (titles.length > 0) {
+            regexedMessage = `${regexedMessage}\n\n${titles.join('\n\n')}`;
+        }
+
+        return {
+            ...chatItem,
+            mes: regexedMessage,
+            index,
+            [CHAT_MESSAGE_ID]: chatMessageIds.get(chatItem),
+        };
+    }));
+
+    return coreChat;
+}
+function setOpenAIMessages(chat, stripOldToolCalls = false) {
+    let j = 0;
+    // clean openai msgs
+    const messages = [];
+    const projectedChat = projectToolTurns(chat, stripOldToolCalls);
+    // Get current API and model for thought signature validation
+    const currentApi = oai_settings.chat_completion_source;
+    const currentModel = getChatCompletionModel();
+    const requestContext = getChatCompletionRequestContext(oai_settings, currentModel);
+    const includeReasoningContent = oai_settings.show_thoughts
+        && replaysToolReasoningContent(oai_settings, currentModel);
+
+    for (let i = projectedChat.length - 1; i >= 0; i--) {
+        const entry = projectedChat[j];
+        const contentMessage = entry.type === 'tool-turn' ? entry.assistantMessage : entry.message;
+        const metadataMessage = entry.type === 'tool-turn' ? entry.metadataMessage : entry.message;
+        const sourceMessage = contentMessage ?? metadataMessage;
+        let role = contentMessage?.is_user ? 'user' : 'assistant';
+        let content = contentMessage?.mes;
+
+        // If this symbol flag is set, completely ignore the message.
+        // This can be used to hide messages without affecting the number of messages in the chat.
+        if (sourceMessage.extra?.[IGNORE_SYMBOL]) {
+            j++;
+            continue;
+        }
+
+        // 100% legal way to send a message as system
+        if (contentMessage?.extra?.type === system_message_types.NARRATOR) {
+            role = 'system';
+        }
+
+        // for groups or sendas command - prepend a character's name
+        if (contentMessage) {
+            switch (oai_settings.names_behavior) {
+                case character_names_behavior.NONE:
+                    break;
+                case character_names_behavior.DEFAULT:
+                    if ((selected_group && contentMessage.name !== name1) || (contentMessage.force_avatar && contentMessage.name !== name1 && contentMessage.extra?.type !== system_message_types.NARRATOR)) {
+                        content = `${contentMessage.name}: ${content}`;
+                    }
+                    break;
+                case character_names_behavior.CONTENT:
+                    if (contentMessage.extra?.type !== system_message_types.NARRATOR) {
+                        content = `${contentMessage.name}: ${content}`;
+                    }
+                    break;
+                case character_names_behavior.COMPLETION:
+                    break;
+                default:
+                    break;
+            }
+
+            // remove caret return (waste of tokens)
+            content = content.replace(/\r/gm, '');
+        }
+
+        const name = contentMessage?.name;
+        const media = contentMessage?.extra?.media;
+        const mediaDisplay = contentMessage ? getMediaDisplay(contentMessage) : undefined;
+        const mediaIndex = contentMessage ? getMediaIndex(contentMessage) : undefined;
+        const invocations = entry.type === 'tool-turn' ? entry.invocations.slice() : undefined;
+
+        // Only send provider thought artifacts if they were generated by the same API and model
+        const originApi = metadataMessage?.extra?.api;
+        const originModel = metadataMessage?.extra?.model;
+        const isSameModel = originApi === currentApi && originModel === currentModel;
+        const isOtherGroupMember = selected_group && sourceMessage.name !== name2 && !Array.isArray(invocations);
+        const canReplayProviderTurnMetadata = !isOtherGroupMember
+            && canReplayProviderMetadata(metadataMessage, contentMessage?.mes ?? '', requestContext);
+        const signature = canReplayProviderTurnMetadata ? contentMessage?.extra?.reasoning_signature : null;
+        const reasoning = isSameModel && !isOtherGroupMember ? String(contentMessage?.extra?.reasoning ?? '') : '';
+        const native = canReplayProviderTurnMetadata ? metadataMessage?.extra?.native : null;
+        const reasoningContent = includeReasoningContent && isSameModel && !isOtherGroupMember
+            ? metadataMessage?.extra?.tool_reasoning_content : null;
+        // Remove provider metadata from invocations if the API/model/speaker don't match.
+        if (Array.isArray(invocations) && invocations.length > 0) {
+            invocations.forEach((invocation, index) => {
+                if (!canReplayProviderTurnMetadata
+                    && (invocation.signature || invocation.reasoning || Object.hasOwn(invocation, 'extra_content'))) {
+                    const cloneInvocation = structuredClone(invocation);
+                    delete cloneInvocation.signature;
+                    delete cloneInvocation.reasoning;
+                    delete cloneInvocation.extra_content;
+                    invocations[index] = cloneInvocation;
+                }
+            });
+        }
+
+        const sourceCount = entry.type === 'tool-turn' ? entry.sourceIndices.length : 1;
+        messages[i] = { 'role': role, 'content': content, name: name, 'media': media, 'mediaDisplay': mediaDisplay, 'mediaIndex': mediaIndex, 'invocations': invocations, 'signature': signature, 'reasoning': reasoning, 'native': native, 'reasoningContent': reasoningContent, sourceCount, messageId: sourceMessage[CHAT_MESSAGE_ID] };
+        j++;
+    }
+
+    return messages;
+}
+
+function normalizePromptAssemblyExtensionPrompts(value) {
+    if (value == null) {
+        return null;
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('prompt_assembly.extension_prompts_invalid: extensionPrompts must be an object');
+    }
+    return value;
+}
+
+async function populationInjectionPrompts(prompts, messages, extensionPrompts = null, runtime = null) {
+    const assemblyRuntime = getPromptAssemblyRuntime(runtime);
+    let totalInsertedMessages = 0;
+
+    const roleTypes = {
+        'system': extension_prompt_roles.SYSTEM,
+        'user': extension_prompt_roles.USER,
+        'assistant': extension_prompt_roles.ASSISTANT,
+    };
+
+    const producesMessage = prompt => Boolean(prompt.content || prompt.fields);
+    const injectedDepths = prompts.filter(producesMessage).map(prompt => prompt.injection_depth);
+    let injectionGroup = 0;
+    for (const i of getInChatInjectionDepths(normalizePromptAssemblyExtensionPrompts(extensionPrompts), injectedDepths)) {
+        // Get prompts for current depth
+        const depthPrompts = prompts.filter(prompt => prompt.injection_depth === i && producesMessage(prompt));
+
+        const roleMessages = [];
+        const separator = '\n';
+        const wrap = false;
+
+        // Group prompts by priority
+        const extensionPromptsOrder = '100';
+        const orderGroups = {
+            [extensionPromptsOrder]: [],
+        };
+        for (const prompt of depthPrompts) {
+            const order = prompt.injection_order ?? 100;
+            if (!orderGroups[order]) {
+                orderGroups[order] = [];
+            }
+            orderGroups[order].push(prompt);
+        }
+
+        // Process each order group in order (b - a = low to high ; a - b = high to low)
+        const orders = Object.keys(orderGroups).sort((a, b) => +b - +a);
+        for (const order of orders) {
+            const orderPrompts = orderGroups[order];
+
+            // Order of priority for roles (most important go lower)
+            const roles = ['system', 'user', 'assistant'];
+            for (const role of roles) {
+                const promptPieces = orderPrompts
+                    .filter(prompt => prompt.role === role && !prompt.fields)
+                    .map(prompt => ({ ...promptPiece(prompt), depth: i, text: prompt.content }));
+                const rolePrompts = promptPieces.map(piece => piece.text).join(separator);
+
+                // Get extension prompt
+                const extensionPrompt = order === extensionPromptsOrder
+                    ? await getPromptAssemblyExtensionPrompt(extensionPrompts, extension_prompt_types.IN_CHAT, i, separator, roleTypes[role], wrap, assemblyRuntime)
+                    : { text: '', pieces: [] };
+                const jointPrompt = [rolePrompts, extensionPrompt.text].filter(x => x).map(x => x.trim()).join(separator);
+
+                if (jointPrompt && jointPrompt.length) {
+                    const pieces = [...promptPieces, ...(extensionPrompt.text.trim() ? extensionPrompt.pieces : [])].filter(piece => piece.text.trim());
+                    roleMessages.push({ 'role': role, 'content': jointPrompt, injected: true, pieces });
+                }
+            }
+
+            // Reverse for chronological list order; the group has an atomic budget.
+            const entries = orderPrompts.filter(prompt => prompt.fields);
+            if (entries.length) {
+                for (const { identifier, role, content, fields } of entries.reverse()) {
+                    roleMessages.push({ identifier, role, content, fields, injected: true, injectionGroup, pieces: [{ type: 'prompt', identifier, depth: i }] });
+                }
+                injectionGroup += 1;
+            }
+        }
+
+        if (roleMessages.length) {
+            const injectIdx = i + totalInsertedMessages;
+            messages.splice(injectIdx, 0, ...roleMessages);
+            totalInsertedMessages += roleMessages.length;
+        }
+    }
+
+    messages = messages.reverse();
+    return messages;
+}
+
+async function getPromptAssemblyExtensionPrompt(extensionPrompts, position, depth, separator, role, wrap, runtime = null) {
+    const source = normalizePromptAssemblyExtensionPrompts(extensionPrompts);
+    if (!source) {
+        return { text: '', pieces: [] };
+    }
+
+    const promptPromises = Object.keys(source)
+        .sort()
+        .map(key => ({ key, prompt: source[key] }))
+        .filter(({ prompt }) => prompt.position == position && prompt.value)
+        .filter(({ prompt }) => depth === undefined || prompt.depth === undefined || prompt.depth === depth)
+        .filter(({ prompt }) => role === undefined || prompt.role === undefined || prompt.role === role)
+        .map(async entry => {
+            if (typeof entry.prompt.filter === 'function' && !await entry.prompt.filter()) {
+                return null;
+            }
+            return entry;
+        });
+    const pieces = (await Promise.all(promptPromises)).filter(Boolean)
+        .map(({ key, prompt }) => ({ type: 'extensionPrompt', identifier: key, depth, text: String(prompt.value).trim() }));
+
+    let values = pieces.map(piece => piece.text).join(separator);
+    if (wrap && values.length && !values.startsWith(separator)) {
+        values = separator + values;
+    }
+    if (wrap && values.length && !values.endsWith(separator)) {
+        values = values + separator;
+    }
+    if (values.length) {
+        values = substitutePromptParams(values, {}, runtime);
+    }
+    return { text: values, pieces };
+}
+function getExtensionPromptMaxDepth() {
+    return MAX_INJECTION_DEPTH;
+    /*
+    const prompts = Object.values(extension_prompts);
+    const maxDepth = Math.max(...prompts.map(x => x.depth ?? 0));
+    // Clamp to 1 <= depth <= MAX_INJECTION_DEPTH
+    return Math.max(Math.min(maxDepth, MAX_INJECTION_DEPTH), 1);
+    */
+}
+
+function getInChatInjectionDepths(prompts, depths = []) {
+    const maxDepth = getExtensionPromptMaxDepth();
+    const usedDepths = new Set(depths);
+    for (const prompt of Object.values(prompts ?? {})) {
+        if (prompt.position != extension_prompt_types.IN_CHAT || !prompt.value) continue;
+        // A prompt without a depth matches every depth.
+        if (prompt.depth === undefined) return Array.from({ length: maxDepth + 1 }, (_, depth) => depth);
+        usedDepths.add(prompt.depth);
+    }
+    return [...usedDepths].filter(depth => Number.isInteger(depth) && depth >= 0 && depth <= maxDepth).sort((a, b) => a - b);
+}
+
+async function getExtensionPrompt(position = extension_prompt_types.IN_PROMPT, depth = undefined, separator = '\n', role = undefined, wrap = true) {
+    const filterByFunction = async (prompt) => {
+        const hasFilter = typeof prompt.filter === 'function';
+        if (hasFilter && !await prompt.filter()) {
+            return false;
+        }
+        return true;
+    };
+    const promptPromises = Object.keys(extension_prompts)
+        .sort()
+        .map((x) => extension_prompts[x])
+        .filter(x => x.position == position && x.value)
+        .filter(x => depth === undefined || x.depth === undefined || x.depth === depth)
+        .filter(x => role === undefined || x.role === undefined || x.role === role)
+        .filter(filterByFunction);
+    const prompts = await Promise.all(promptPromises);
+
+    let values = prompts.map(x => x.value.trim()).join(separator);
+    if (wrap && values.length && !values.startsWith(separator)) {
+        values = separator + values;
+    }
+    if (wrap && values.length && !values.endsWith(separator)) {
+        values = values + separator;
+    }
+    if (values.length) {
+        values = substituteParams(values);
+    }
+    return values;
+}
+
+async function doChatInject(messages, isContinue) {
+    const injectedMessages = [];
+    let totalInsertedMessages = 0;
+    messages.reverse();
+
+    for (const i of getInChatInjectionDepths(extension_prompts)) {
+        // Order of priority (most important go lower)
+        const roles = [extension_prompt_roles.SYSTEM, extension_prompt_roles.USER, extension_prompt_roles.ASSISTANT];
+        const names = {
+            [extension_prompt_roles.SYSTEM]: '',
+            [extension_prompt_roles.USER]: name1,
+            [extension_prompt_roles.ASSISTANT]: name2,
+        };
+        const roleMessages = [];
+        const separator = '\n';
+        const wrap = false;
+
+        for (const role of roles) {
+            const extensionPrompt = String(await getExtensionPrompt(extension_prompt_types.IN_CHAT, i, separator, role, wrap)).trimStart();
+            const isNarrator = role === extension_prompt_roles.SYSTEM;
+            const isUser = role === extension_prompt_roles.USER;
+            const name = names[role];
+
+            if (extensionPrompt) {
+                roleMessages.push({
+                    name: name,
+                    is_user: isUser,
+                    mes: extensionPrompt,
+                    extra: {
+                        type: isNarrator ? system_message_types.NARRATOR : null,
+                    },
+                });
+            }
+        }
+
+        if (roleMessages.length) {
+            const depth = isContinue && i === 0 ? 1 : i;
+            const injectIdx = Math.min(depth + totalInsertedMessages, messages.length);
+            messages.splice(injectIdx, 0, ...roleMessages);
+            totalInsertedMessages += roleMessages.length;
+            injectedMessages.push(...roleMessages);
+        }
+    }
+
+    const injectedIndices = injectedMessages.map(msg => messages.indexOf(msg));
+    messages.reverse();
+    return injectedIndices;
+}

@@ -1,6 +1,6 @@
 import {
     DEFAULT_PRESET_NAME,
-    buildDefaultPreset,
+    LOGISTICS_API_LABEL,
     normalizeAgentConfig,
     normalizeMaxTokens,
     normalizePresetName,
@@ -22,18 +22,20 @@ export const TOOL_MODE_OPTIONS = Object.freeze([
 export const PROVIDER_OPTIONS = Object.freeze([
     { value: 'openai-responses', label: 'OpenAI Responses' },
     { value: 'openai-compatible', label: 'OpenAI 兼容' },
-    { value: 'sillytavern-openai-compatible', label: '酒馆 OpenAI 兼容' },
-    { value: 'sillytavern-claude', label: '酒馆 Claude' },
-    { value: 'sillytavern-google', label: '酒馆 Google AI' },
+    { value: 'sillytavern-openai-compatible', label: '酒馆 OpenAI 兼容', directProvider: 'openai-compatible' },
+    { value: 'sillytavern-claude', label: '酒馆 Claude', directProvider: 'anthropic' },
+    { value: 'sillytavern-google', label: '酒馆 Google AI', directProvider: 'google' },
     { value: 'anthropic', label: 'Anthropic' },
     { value: 'google', label: 'Google AI' },
     { value: VERTEX_PROVIDER, label: VERTEX_LABEL },
 ]);
 
+export function getDirectProvider(provider) {
+    return PROVIDER_OPTIONS.find(item => item.value === provider)?.directProvider;
+}
+
 export function isSillyTavernProvider(provider = '') {
-    return provider === 'sillytavern-openai-compatible'
-        || provider === 'sillytavern-claude'
-        || provider === 'sillytavern-google';
+    return Boolean(getDirectProvider(provider));
 }
 
 export function normalizeTemperature(value, fallback = 1) {
@@ -72,64 +74,30 @@ export function getToolModeLabel(providerConfig = {}) {
 
 export function resolveActiveProviderConfig(configValue = {}, options = {}) {
     const config = normalizeAgentConfig(configValue || {});
-    if (options.role === 'delegate' && config.delegateConfig) {
-        const provider = config.delegateConfig.provider || 'openai-compatible';
-        const providerConfig = config.delegateConfig;
-        const context = {
-            provider,
-            baseUrl: String(providerConfig.baseUrl || ''),
-            model: String(providerConfig.model || ''),
-            maxTokens: normalizeMaxTokens(providerConfig.maxTokens),
-        };
-        return {
-            currentPresetName: String(config.delegatePresetName || config.currentPresetName || ''),
-            provider,
-            baseUrl: String(providerConfig.baseUrl || ''),
-            model: String(providerConfig.model || ''),
-            apiKey: String(providerConfig.apiKey || ''),
-            ...vertexRuntimeFields(provider, providerConfig),
-            ...(supportsModelListAuth(provider) ? { modelListAuth: normalizeModelListAuth(providerConfig.modelListAuth, provider) } : {}),
-            ...normalizeWebSettings(config),
-            temperature: resolveTemperature(providerConfig),
-            sendTemperature: shouldSendTemperature(providerConfig),
-            maxTokens: normalizeMaxTokens(providerConfig.maxTokens),
-            timeoutMs: Number(options.timeoutMs) || AGENT_REQUEST_TIMEOUT_MS,
-            toolMode: providerConfig.toolMode || 'native',
-            reasoning: resolveRuntimeReasoning(context, providerConfig.reasoning),
-            sampling: providerConfig.sampling,
-        };
-    }
+    const requested = normalizePresetName(options.presetName || config.currentPresetName || DEFAULT_PRESET_NAME);
+    const mainName = Object.hasOwn(config.presets, requested) ? requested : config.currentPresetName;
+    const [name, preset] = options.role === 'logistics' ? [LOGISTICS_API_LABEL, config.logisticsConfig]
+        : options.role === 'delegate' ? [config.delegatePresetName, config.delegateConfig] : [mainName, config.presets[mainName]];
+    if (options.role === 'logistics' && !preset?.model.trim()) throw new Error(`请先在 API 配置中填写并保存${LOGISTICS_API_LABEL}的模型。`);
+    return resolveAgentPreset(preset, config, name, options.timeoutMs);
+}
 
-    const requestedPresetName = normalizePresetName(
-        options.presetName
-            || (options.role === 'delegate' ? config.delegatePresetName : config.currentPresetName)
-            || DEFAULT_PRESET_NAME,
-    );
-    const activePresetName = config.presets?.[requestedPresetName]
-        ? requestedPresetName
-        : (config.presets?.[config.currentPresetName] ? config.currentPresetName : DEFAULT_PRESET_NAME);
-    const currentPreset = config.presets?.[activePresetName] || buildDefaultPreset();
-    const provider = currentPreset.provider || config.provider || 'openai-compatible';
-    const providerConfig = currentPreset;
-    const context = {
-        provider,
-        baseUrl: String(providerConfig.baseUrl || ''),
-        model: String(providerConfig.model || ''),
-        maxTokens: normalizeMaxTokens(providerConfig.maxTokens),
-    };
+export function resolveAgentPreset(providerConfig, settings, name, timeoutMs = AGENT_REQUEST_TIMEOUT_MS) {
+    const { provider } = providerConfig;
+    const context = { provider, baseUrl: providerConfig.baseUrl, model: providerConfig.model, maxTokens: providerConfig.maxTokens };
     return {
-        currentPresetName: String(activePresetName || ''),
+        currentPresetName: name,
         provider,
         baseUrl: String(providerConfig.baseUrl || ''),
         model: String(providerConfig.model || ''),
         apiKey: String(providerConfig.apiKey || ''),
         ...vertexRuntimeFields(provider, providerConfig),
         ...(supportsModelListAuth(provider) ? { modelListAuth: normalizeModelListAuth(providerConfig.modelListAuth, provider) } : {}),
-        ...normalizeWebSettings(config),
+        ...normalizeWebSettings(settings),
         temperature: resolveTemperature(providerConfig),
         sendTemperature: shouldSendTemperature(providerConfig),
         maxTokens: normalizeMaxTokens(providerConfig.maxTokens),
-        timeoutMs: Number(options.timeoutMs) || AGENT_REQUEST_TIMEOUT_MS,
+        timeoutMs: Number(timeoutMs) || AGENT_REQUEST_TIMEOUT_MS,
         toolMode: providerConfig.toolMode || 'native',
         reasoning: resolveRuntimeReasoning(context, providerConfig.reasoning),
         sampling: providerConfig.sampling,

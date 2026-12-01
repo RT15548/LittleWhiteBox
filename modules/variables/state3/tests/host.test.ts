@@ -27,6 +27,7 @@ import { activeTools, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import { createRuleRefresh } from '../definition/refresh.js';
 import type { FloorResult } from '../ui/result-dialog.js';
 import { resultStage } from '../ui/result.js';
+import { captureReplyVersion, leaveReplyVersion, trackSwipeDeletion } from '../../shared/reply-version.js';
 
 const source = (file: string) => ts.transpileModule(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
@@ -38,7 +39,7 @@ function harness() {
     const ctx = { chat: [message], chatMetadata: { variables: { neighbor: 'keep' } }, chatId: 'test', characterId: 0,
         characters: [{ name: 'test', chat: 'test', avatar: 'test.png', data: { extensions: { [CARD_EXTENSION]: JSON.stringify(equipmentExample()) } } }], saveChat: async () => { saves++; } } as unknown as Context;
     const env = { getContext: () => ctx, getRequestHeaders: () => ({}), saveChat: () => ctx.saveChat(), CHAT_KEY, clone, equal, reject,
-        createSaveQueue, migrateHistoryV2, readVariables, writeVariables, variableRoots, CARD_EXTENSION, decodeBundle, digest, isOpeningReceipt,
+        createSaveQueue, migrateHistoryV2, readVariables, writeVariables, variableRoots, CARD_EXTENSION, decodeBundle, digest, isOpeningReceipt, captureReplyVersion, leaveReplyVersion,
         fetch: async (_url?: string, _options?: RequestInit) => ({ ok: true, json: async () => [{ chat_metadata: clone(ctx.chatMetadata) }] }),
     };
     const exports = runInNewContext(source('runtime/host.ts') + '\n({createHostAdapter,inGroup,latestUserIndex})', env) as {
@@ -77,14 +78,14 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
         digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, mergeAbortSignals, latestUserIndex: h.exports.latestUserIndex,
         AbortController, structuredClone, window: agentWindow, correctionTask() { throw new Error('unexpected correction'); }, handoffReceipt: () => undefined,
     });
-    const event_types = Object.fromEntries(['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_EDITED', 'SETTINGS_UPDATED',
+    const event_types = Object.fromEntries(['CHAT_CHANGED', 'MESSAGE_DELETED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_EDITED', 'SETTINGS_UPDATED',
         'CHARACTER_MESSAGE_RENDERED', 'GENERATION_STARTED', 'GENERATION_AFTER_COMMANDS', 'GENERATION_STOPPED', 'MESSAGE_SENT', 'MESSAGE_RECEIVED', 'GENERATION_ENDED', 'CHAT_CREATED'].map(key => [key, key]));
     const emitted: { state: unknown }[] = [], resumed: number[] = [], macroVersions: string[] = [];
     let remoteCard = structuredClone(h.ctx.characters[0]);
     let interceptor: ((chat: unknown, size: number, abort: (immediately: boolean) => void, type: string, dispatch: { input: { deferred: boolean; rebuild: boolean } }) => Promise<void>) | undefined;
     const beforeHost = {
         ...settings, createModuleEvents, event_types, ...h.exports, getContext: () => h.ctx,
-        CHAT_KEY, digest, diagnostic, reject, beforeReceipt, beforeFloorOutcome, AbortController,
+        CHAT_KEY, digest, diagnostic, reject, beforeReceipt, beforeFloorOutcome, AbortController, captureReplyVersion,
         isGenerating: () => false, setExtensionPrompt() {}, extension_prompt_types: { IN_CHAT: 1 }, extension_prompt_roles: { SYSTEM: 0 },
         Generate: async () => { resumed.push(h.ctx.chat.length - 1); },
         registerGenerateInterceptor(_id: string, handler: NonNullable<typeof interceptor>) {interceptor = handler;}, unregisterGenerateInterceptor() {interceptor = undefined;}, GENERATE_INTERCEPTOR_ORDER: { VARIABLES: 0 },
@@ -93,7 +94,7 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
     const realBeforeGeneration = realBefore ? runInNewContext(source('runtime/before-generation.ts') + '\ncreateBeforeGeneration', beforeHost) : undefined;
     const env = {
         authorizeExtensions: authorize, assertExtensionTrust: async () => {}, revokeExtensionTrust() {}, extensionTrust: () => 'unused',
-        ...settings, createModuleEvents, event_types,
+        ...settings, createModuleEvents, event_types, trackSwipeDeletion, captureReplyVersion,
         observeBackgroundTask(p: Promise<unknown>) { pending.add(p); p.then(() => pending.delete(p), () => pending.delete(p)); },
         isGenerating: () => false, waitForAfterAiReady: ready, createSettlementService,
         ...h.exports, getContext: () => h.ctx, compileDefinition, diagnostic, reject, recordResult, isOpeningReceipt, CHAT_KEY, CARD_EXTENSION, digest,
@@ -155,7 +156,7 @@ test('O4: external refresh updates rules/macros, preserves progress, rejects old
 // one update request, including after request failure (lost state / API cost).
 test('A1: late reply notifications recover automatic updates without duplicate requests', async t => {
     for (const first of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED']) {
-        const h = runtimeHarness(); t.after(() => h.cleanup()); await h.drain();
+        const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true); t.after(() => h.cleanup()); await h.drain();
         accepted(await h.api.enable()); h.preferences.LittleWhiteBox.state3Updater.auto = true;
         await h.handlers.get('GENERATION_STARTED')!('normal', {}, false);
         await h.handlers.get('GENERATION_ENDED')!(); await h.drain();
@@ -166,13 +167,74 @@ test('A1: late reply notifications recover automatic updates without duplicate r
         // Late events must not buy another request after either success or failure.
         await new Promise(resolve => setImmediate(resolve));
         assert.equal(h.requests(), 1);
+        h.ctx.chat[index].mes += '\n[image:xb-img-1]';
+        h.ctx.chat[index].swipes = [h.ctx.chat[index].mes!];
+        h.ctx.chat[index].swipe_info = [{ extra: {} }];
+        await h.handlers.get('MESSAGE_EDITED')!(index);
         if (first === 'MESSAGE_RECEIVED') {h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });}
         else {h.fail(new Error('offline'));}
         await h.drain(); assert.equal(h.requests(), 1);
+        assert.equal(h.ctx.chat[index].mes, 'New reply.\n[image:xb-img-1]');
         assert.equal((accepted(await h.api.inspect()).state as { hero: { health: number } }).hero.health, first === 'MESSAGE_RECEIVED' ? 79 : 80);
         for (const event of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'GENERATION_ENDED']) {await h.handlers.get(event)!(index);}
         await h.drain(); assert.equal(h.requests(), 1);
     }
+});
+
+// Paid requests must settle once on their original branch, even if host events overlap.
+test('a background generation, continuation, and unrelated swipe keep one in-flight after result', async t => {
+    const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    const reply = { mes: 'target', swipe_id: 0, swipes: ['target'], swipe_info: [{ extra: {} }], extra: {} };
+    h.ctx.chat.push(reply);
+    accepted(await h.api.inspect());
+    reply.swipes.unshift('other'); reply.swipe_info.unshift({ extra: {} }); reply.swipe_id = 1;
+    h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    const running = h.api.update(); await h.started;
+    await h.handlers.get('GENERATION_STARTED')!('quiet', {}, false);
+    await h.handlers.get('GENERATION_STOPPED')!();
+    h.message.swipes!.push('older alternate'); h.message.swipe_info!.push({ extra: {} }); h.message.swipe_id = 1;
+    await h.handlers.get('MESSAGE_SWIPED')!(0);
+    reply.swipes.shift(); reply.swipe_info.shift(); reply.swipe_id = 0;
+    await h.handlers.get('MESSAGE_SWIPE_DELETED')!({ messageId: 1, swipeId: 0, newSwipeId: 0 });
+    await h.handlers.get('GENERATION_STARTED')!('continue', {}, false);
+    reply.mes += ' continued'; reply.swipes[0] = reply.mes; reply.swipe_info[0] = { extra: {} };
+    for (const event of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'GENERATION_ENDED']) {await h.handlers.get(event)!(1);}
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });
+    const result = accepted(await running); await h.drain();
+    assert.equal(result.saved, true); assert.equal((result.state as {hero: {health: number}}).hero.health, 79);
+    assert.equal(h.requests(), 1); assert.equal(h.ctx.chat[1].mes, 'target continued');
+});
+
+// Editing the player's own message must not waste its paid before-stage result
+// or claim the model saw the new text. The original handoff resumes once.
+test('before settlement commits the original submission across a player edit', async t => {
+    const bundle = equipmentExample(); bundle.definition.updates = ['before'];
+    const h = runtimeHarness(bundle, '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    h.ctx.chat.push({ is_user: true, mes: 'original', extra: {} });
+    const running = h.api.recomputeBefore(1); await h.started;
+    h.ctx.chat[1].mes = 'edited'; await h.handlers.get('MESSAGE_EDITED')!(1);
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });
+    const result = accepted((await running)!); await h.drain();
+    assert.equal(result.receipt?.beforeUpdate?.inputDigest, digest('original'));
+    assert.equal((result.state as {hero: {health: number}}).hero.health, 79);
+    assert.equal(h.requests(), 1); assert.deepEqual(h.resumed, [1]);
+});
+
+// A deleted USER branch must not leave a failure receipt or start prose on its successor.
+test('deleting the active player version drops its late response before the replacement is rendered', async t => {
+    const bundle = equipmentExample(); bundle.definition.updates = ['before'];
+    const h = runtimeHarness(bundle, '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    const player: ChatMessage = { is_user: true, mes: 'original', swipe_id: 0, swipes: ['original', 'replacement'], swipe_info: [{ extra: {} }, { extra: {} }] };
+    h.ctx.chat.push(player);
+    const running = h.api.recomputeBefore(1); await h.started;
+    player.swipes!.shift(); player.swipe_info!.shift();
+    await h.handlers.get('MESSAGE_SWIPE_DELETED')!({ messageId: 1, swipeId: 0, newSwipeId: 0 });
+    h.fail(new Error('late failure')); await running; await h.drain();
+    assert.equal(player.swipe_info![0].extra?.[CHAT_KEY], undefined);
+    assert.deepEqual(h.resumed, []); assert.equal(h.requests(), 1);
 });
 
 // A1 also covers replacing/reusing a floor: a legitimate new generation gets one
@@ -238,7 +300,7 @@ test('regeneration waits for a cancelled updater still saving the previous reply
             if (boundary === 'cancel') {h.api.cancel();}
             if (boundary === 'dispose') {h.cleanup();}
             release(); await previous; await h.drain();
-            if (!['saved', 'save-failed'].includes(boundary)) {
+            if (!['saved', 'save-failed', 'edit'].includes(boundary)) {
                 assert.equal(h.requests(), 1);
                 assert.equal(accepted(await h.api.inspect()).receipt, undefined);
                 assert.deepEqual(h.late(), { controls: 0, macros: 0 });
@@ -274,7 +336,7 @@ test('A2: waiting completion coalesces signals and cannot survive chat or genera
         if (boundary === 'dispose') {h.cleanup();}
         release(true);
         h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] });
-        await h.drain(); assert.equal(h.requests(), boundary === 'ready' ? 1 : 0);
+        await h.drain(); assert.equal(h.requests(), ['ready', 'edit', 'generation'].includes(boundary) ? 1 : 0);
     }
 });
 
@@ -473,7 +535,7 @@ test('K14/K13: native silent swipe recovery restores values and controls without
         authorizeExtensions: async () => {}, assertExtensionTrust: async () => {}, revokeExtensionTrust() {}, extensionTrust: () => 'unused',
         createModuleEvents: () => ({ on: (key: string, fn: (...args: unknown[]) => unknown) => handlers.set(key, fn), cleanup: () => handlers.clear() }), event_types,
         observeBackgroundTask(p: Promise<unknown>) { pending.add(p); p.then(() => pending.delete(p), () => pending.delete(p)); },
-        isGenerating: () => false, waitForAfterAiReady: async () => true, createSettlementService,
+        isGenerating: () => false, waitForAfterAiReady: async () => true, createSettlementService, captureReplyVersion, trackSwipeDeletion,
         ...h.exports, getContext: () => h.ctx, compileDefinition, diagnostic, reject, recordResult, CHAT_KEY, CARD_EXTENSION, digest,
         createBeforeGeneration: () => ({ status: () => ({ phase: 'ready', busy: false }), cancel() {}, changed() {}, dispose() {} }),
         exportRules() {}, prepareRuleImport() {}, importRules() {}, onRulesSaved: () => () => {}, state3Selected: () => true, selectState3() {},
@@ -526,6 +588,16 @@ test('K14/K13: native silent swipe recovery restores values and controls without
         assert.equal(updaterCalls, mode === 'auto' ? 1 : 0);
     }
 });
+// The host reuses index 0 before notifying plugins. A paid result must not land on its successor.
+test('removing the selected swipe while keeping its numeric index rejects the old result', async () => {
+    const h = harness(), service = createSettlementService(h.exports.createHostAdapter());
+    h.message.swipes!.push('alternate'); h.message.swipe_info!.push({ extra: {} });
+    accepted(await service.enable());
+    const staged = await service.stage();
+    h.message.swipes!.shift(); h.message.swipe_info!.shift();
+    await assert.rejects(staged.run([], { preview: false }), { code: 'stale-target' });
+});
+
 test('K11/K14: cancelling an old-floor swipe preserves already recorded later-floor effects', async () => {
     const h = harness(), adapter = h.exports.createHostAdapter(), service = createSettlementService(adapter);
     accepted(await service.enable());
