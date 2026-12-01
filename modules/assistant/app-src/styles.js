@@ -174,7 +174,6 @@ export function injectAssistantStyles(rootId) {
             background: var(--xb-assistant-surface-soft); color: var(--xb-assistant-text); font: inherit; cursor: pointer;
         }
         .xb-assistant-compaction-options button { justify-self: start; }
-        [data-logistics-model] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .xb-assistant-compaction-field select {
             min-width: 0; min-height: 40px; padding: 6px 10px; border-radius: 8px;
             border: 1px solid var(--xb-assistant-border); background: var(--xb-assistant-surface-soft);

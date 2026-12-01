@@ -208,6 +208,7 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
 
     [
         '#xb-assistant-preset-select',
+        '#xb-assistant-logistics-preset-select',
         '#xb-assistant-new-preset',
         '#xb-assistant-rename-preset',
         '#xb-assistant-pull-models',
@@ -303,7 +304,7 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
     const logisticsPageMarkup = showLogisticsSettings ? `
             <div class="xb-assistant-config-page" data-config-page-panel="logistics" ${normalizedPage === 'logistics' ? '' : 'hidden'}>
                 <div class="xb-assistant-preset-row">
-                    <span class="xb-assistant-config-note" data-logistics-model></span>
+                    <select id="xb-assistant-logistics-preset-select" class="xb-assistant-preset-field" aria-label="已存预设"></select>
                     <button id="xb-assistant-logistics-save" type="button" data-text-save class="xb-assistant-text-button ${saveButton.className}" ${saveDisabled}>${saveButton.title}</button>
                 </div>
                 ${apiFields('logistics')}

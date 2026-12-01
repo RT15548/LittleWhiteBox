@@ -1294,7 +1294,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/agent-core/tests/settings-panel-fields.test.js",
       "relativePath": "modules/agent-core/tests/settings-panel-fields.test.js",
       "extension": ".js",
-      "sizeBytes": 9954
+      "sizeBytes": 10981
     },
     {
       "source": "littlewhitebox",
@@ -1462,14 +1462,14 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/agent-core/ui/settings-markup.js",
       "relativePath": "modules/agent-core/ui/settings-markup.js",
       "extension": ".js",
-      "sizeBytes": 18981
+      "sizeBytes": 19082
     },
     {
       "source": "littlewhitebox",
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/agent-core/ui/settings-panel.js",
       "relativePath": "modules/agent-core/ui/settings-panel.js",
       "extension": ".js",
-      "sizeBytes": 50426
+      "sizeBytes": 50864
     },
     {
       "source": "littlewhitebox",
@@ -1826,7 +1826,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/assistant/app-src/styles.js",
       "relativePath": "modules/assistant/app-src/styles.js",
       "extension": ".js",
-      "sizeBytes": 86912
+      "sizeBytes": 86813
     },
     {
       "source": "littlewhitebox",

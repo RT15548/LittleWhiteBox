@@ -454,6 +454,7 @@ export function createAgentSettingsPanel(deps = {}) {
         const presetSelect = root.querySelector('#xb-assistant-preset-select');
         const presetNameInput = root.querySelector('#xb-assistant-preset-name');
         const delegatePresetSelect = root.querySelector('#xb-assistant-delegate-preset-select');
+        const logisticsPresetSelect = root.querySelector('#xb-assistant-logistics-preset-select');
         if ((!presetSelect && !(isListLayout && root.querySelector('#xb-assistant-preset-list'))) || !presetNameInput) return;
         const presetOptions = (state.config.presetNames || []).map((name) => ({ value: name, label: name }));
 
@@ -468,6 +469,10 @@ export function createAgentSettingsPanel(deps = {}) {
         if (delegatePresetSelect) {
             refillSelect(delegatePresetSelect, presetOptions);
             delegatePresetSelect.value = resolveExistingPresetName(draft.delegatePresetName, draft.currentPresetName);
+        }
+        if (logisticsPresetSelect) {
+            refillSelect(logisticsPresetSelect, presetOptions, '载入已存预设');
+            logisticsPresetSelect.value = '';
         }
         presetNameInput.value = draft.presetDraftName || draft.currentPresetName || DEFAULT_PRESET_NAME;
         for (const scope of ['main', 'delegate', 'logistics']) {
@@ -496,8 +501,6 @@ export function createAgentSettingsPanel(deps = {}) {
             syncInlinePullStatus(root, `#${prefix}-model-pull-status`, getPullState(provider, scope));
             syncSamplingForm(root, preset, scope);
         }
-        const logisticsModel = root.querySelector('[data-logistics-model]');
-        if (logisticsModel) logisticsModel.textContent = state.config.logisticsConfig?.model || '尚未配置';
         syncWebSettingsForm(root, draft);
         syncRuntimeText(root);
     }
@@ -1006,6 +1009,14 @@ export function createAgentSettingsPanel(deps = {}) {
                 delegatePresetName: nextPresetName,
                 delegateConfig: normalizeAgentPreset(nextPreset),
             };
+            requestConfigFormSync();
+            render?.();
+        });
+
+        root.querySelector('#xb-assistant-logistics-preset-select')?.addEventListener('change', (event) => {
+            const name = event.currentTarget.value;
+            if (!name) return;
+            logisticsDraft = normalizeAgentPreset(getSavedConfig().presets[name]);
             requestConfigFormSync();
             render?.();
         });

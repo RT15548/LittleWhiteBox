@@ -167,3 +167,25 @@ test('saving the complete logistics form changes only that API, including after 
     assert.equal(preset.reasoning.mode, 'on'); assert.equal(preset.reasoning.effort, 'low');
     assert.equal(h.field('logistics', 'model').value, 'gpt-5');
 });
+
+test('logistics loads an existing preset into its form and saves an independent copy', async t => {
+    const h = fixture(t, {}, true, { showImageInput: true });
+    const source = h.original.presets.B;
+    h.edit('logistics', 'preset-select', 'B');
+    assert.equal(h.field('logistics', 'provider').value, source.provider);
+    assert.equal(h.field('logistics', 'base-url').value, source.baseUrl);
+    assert.equal(h.field('logistics', 'api-key').value, source.apiKey);
+    assert.equal(h.field('logistics', 'model').value, source.model);
+    assert.deepEqual(h.stored(), h.original);
+
+    h.edit('logistics', 'model', 'compression-model');
+    h.field('logistics', 'model').reportValidity = () => true;
+    h.save('logistics'); await Promise.resolve();
+    assert.deepEqual(h.stored(), {
+        ...h.original,
+        updatedAt: h.stored().updatedAt,
+        logisticsConfig: { ...source, model: 'compression-model' },
+    });
+    h.reload();
+    assert.equal(h.field('logistics', 'model').value, 'compression-model');
+});
