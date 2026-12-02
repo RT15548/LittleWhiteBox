@@ -5,25 +5,8 @@ export const SUBMIT_SCENE_PLAN_TOOL_NAME = 'submit_scene_plan';
 export const SCENE_TITLE_MAX_LENGTH = 14;
 
 // 彩蛋任务的标记值：开启彩蛋时由校验层固定落在 images 末项，显示层据此渲染徽章。
+// 画风不再由代码强制注入：彩蛋走用户自选的彩蛋专用预设（画风/参数由该预设决定）。
 export const EASTER_EGG_TASK_KIND = 'easter_egg';
-
-// 彩蛋统一走 Q 版：由代码注入，避免模型漏写；负向里同义 tag 会被剔除，防止用户预设把 chibi 排除掉。
-export const EASTER_EGG_STYLE_TAGS = 'chibi, chibi_only, simple background';
-const EASTER_EGG_NEGATIVE_TAG_PATTERN = /^(chibi|chibi[ _]only|super[ _]deformed|q[ _-]?version|simple[ _]background)$/i;
-
-/** 从负向提示词中剔除与 Q 版彩蛋冲突的 tag（按逗号分段，保留其余内容）。 */
-export function stripEasterEggNegative(negative) {
-    const text = String(negative || '');
-    if (!text) return text;
-    return text
-        .split(',')
-        .map(segment => segment.trim())
-        .filter(Boolean)
-        .filter(segment => !EASTER_EGG_NEGATIVE_TAG_PATTERN.test(
-            segment.replace(/^-?\d+(?:\.\d+)?::/, '').replace(/::$/, '').trim(),
-        ))
-        .join(', ');
-}
 
 const REQUIRED_IMAGE_FIELDS = Object.freeze(['insert_after', 'scene', 'characters']);
 

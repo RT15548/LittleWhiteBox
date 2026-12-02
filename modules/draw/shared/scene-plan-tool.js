@@ -140,7 +140,7 @@ export function createSubmitScenePlanTool(options = {}) {
         minItems: maxImages || 1,
         ...(maxPlanItems ? { maxItems: maxPlanItems } : {}),
         description: '图片任务，按阅读顺序排列。数量约束见绘图要求。'
-            + (easterEgg ? ' 数组最后一项是附赠的彩蛋图（不计入正文张数），是正文角色的 Q 版番外小剧场：characters 不得为空，至少包含一个正文登场角色；可以是全身、互动或小剧情的轻松画面（背景已固定为 simple background，别写复杂场景），不要写 chibi 类 tag，也不要复现正文的严肃剧情。' : ''),
+            + (easterEgg ? ' 数组最后一项是附赠的彩蛋图（不计入正文张数）：characters 不得为空，至少包含一个正文登场角色；画面要求见 system 提示的「彩蛋图」一节。' : ''),
         items: {
             type: 'object',
             additionalProperties: false,

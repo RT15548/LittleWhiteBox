@@ -1043,6 +1043,8 @@ function normalizeSettings(saved = {}) {
         autoLearnCharacters: source.autoLearnCharacters === true,
         autoLearnMode: source.autoLearnMode,
         autoLearnGroupId: String(source.autoLearnGroupId || ''),
+        continuityEnabled: source.continuityEnabled !== false,
+        ...normalizeContinuityLimits(source),
         overrideSize: String(source.overrideSize || 'default'),
         overrideMaxImages: normalizeMaxImagesOverride(source.overrideMaxImages),
         showFloorButton: source.showFloorButton !== false,
