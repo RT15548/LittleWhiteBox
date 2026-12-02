@@ -326,7 +326,11 @@ async function buildScenePlannerRequest(options = {}) {
                 guide: buildScenePlannerGuideSection(tagGuide, profile),
                 rules: [
                     buildScenePlannerRulesSection(promptConfig.sceneRules),
-                    easterEggOn ? buildEasterEggSection() : '',
+                    easterEggOn
+                        ? buildEasterEggSection(Array.isArray(easterEggHistory)
+                            ? easterEggHistory.filter(t => typeof t === 'string' && t.trim()).slice(0, 10)
+                            : [])
+                        : '',
                 ].filter(Boolean).join('\n\n'),
                 worldInfo: buildScenePlannerWorldInfoBlock(slots.worldInfo),
                 // 无锚点时槽位传空串，{{continuity}} 行整体移除，请求结构与上游完全一致。

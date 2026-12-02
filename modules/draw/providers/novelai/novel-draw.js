@@ -69,6 +69,7 @@ import {
     preloadPreviewDisplayUrl,
     warmSlotPreviewNeighbors,
     getThumbnailCandidates,
+    getRecentEasterEggTitles,
 } from "../../shared/gallery-cache.js";
 import { getContinuityImageRecords } from '../../shared/draw-common.js';
 import { ScenePlannerError, generateAndParseScenePlan, prepareScenePlannerInput } from "../../shared/scene-planner.js";
@@ -2966,6 +2967,17 @@ export async function applyNovelDrawRunAutoLearn(record = {}) {
 }
 
 
+// 彩蛋防撞车：读取本聊天最近的彩蛋标题喂给规划器（未开彩蛋或读取失败都返回空数组，不挡主流程）。
+async function collectEasterEggHistory({ chatId, beforeMessageId = null } = {}) {
+    if (!chatId || getSharedDrawSettings()?.easterEggEnabled !== true) return [];
+    try {
+        return await getRecentEasterEggTitles({ chatId, beforeMessageId, limit: 10 });
+    } catch (e) {
+        console.warn('[NovelDraw] 读取彩蛋历史失败:', e);
+        return [];
+    }
+}
+
 async function buildNovelScenePlannerOptions({
     sceneSource,
     presentCharacters,
@@ -2976,6 +2988,7 @@ async function buildNovelScenePlannerOptions({
     onStateChange,
     continuityText = '',
     continuityRecords = null,
+    easterEggHistory = null,
 }) {
     let worldbookEntries = null;
     const customPrompts = getActivePromptPreset(settings) || DEFAULT_PROMPT_CONFIG;
@@ -3013,6 +3026,7 @@ async function buildNovelScenePlannerOptions({
         // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
         maxImages: resolveEffectiveMaxImages(settings, preset),
         easterEgg: settings.easterEggEnabled === true,
+        easterEggHistory: Array.isArray(easterEggHistory) ? easterEggHistory : [],
         maxCharactersPerImage: preset.maxCharactersPerImage || 0,
         absoluteMaxCharactersPerImage: capability.maxCharactersPerImage,
         modelGuide: getEffectiveNovelModelGuide(model, customPrompts),
@@ -3028,7 +3042,8 @@ async function buildNovelScenePlannerOptions({
 }
 
 async function buildTextSourceTasks(options) {
-    return generateAndParseScenePlan(await buildNovelScenePlannerOptions(options));
+    const easterEggHistory = await collectEasterEggHistory({ chatId: buildTextSourceGalleryMeta(options).chatId });
+    return generateAndParseScenePlan(await buildNovelScenePlannerOptions({ ...options, easterEggHistory }));
 }
 
 function detectNovelPresentCharacters(text, settings) {
@@ -3129,6 +3144,7 @@ async function generateImagesFromText(options = {}) {
                 presetId: itemPreset.id,
                 presetName: itemPreset.name,
                 vibeNames: isEgg ? eggExtras.eggVibeNames : vibeNamesForStore,
+                isEasterEgg: isEgg,
                 request: {
                     scene,
                     characterPrompts,
@@ -3162,6 +3178,7 @@ async function generateImagesFromText(options = {}) {
                     presetId: item.presetId,
                     presetName: item.presetName,
                     vibeNames: item.vibeNames,
+                    easterEgg: item.isEasterEgg === true,
                 });
                 await setSlotSelection(item.slotId, imgId);
                 observeBackgroundTask(autoSaveDeliveredImage({ imgId, slotId: item.slotId, filePrefix: imageFilePrefix("novelai") }), { source: import.meta.url, operation: "autoSaveDeliveredImage" });
@@ -3197,6 +3214,7 @@ async function generateImagesFromText(options = {}) {
                     negativePrompt: item.negativePrompt,
                     presetId: item.presetId,
                     presetName: item.presetName,
+                    easterEgg: item.isEasterEgg === true,
                 });
                 images[index] = {
                     slotId: item.slotId,
@@ -3344,6 +3362,8 @@ async function generateAndInsertImages({
                 bodyText: sceneSource.content,
                 maxEntries: settings.continuityMaxEntries,
             });
+        // 彩蛋防撞车：本楼层之前的彩蛋标题，规划时要求避开重复题材。
+        const easterEggHistory = await collectEasterEggHistory({ chatId: getContext().chatId, beforeMessageId: messageId });
 
         if (!manualSlots && isNovelImageBackendJobEnabled(settings)) {
             job.phase = 'submitting';
@@ -3377,6 +3397,7 @@ async function generateAndInsertImages({
                             onStateChange,
                             continuityText,
                             continuityRecords,
+                            easterEggHistory,
                         }),
                         maxPlanImages,
                     });
@@ -3426,6 +3447,7 @@ async function generateAndInsertImages({
                     onStateChange,
                     continuityText,
                     continuityRecords,
+                    easterEggHistory,
                 }));
                 if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
                 await maybeAutoLearnFromTasks(planned, settings);

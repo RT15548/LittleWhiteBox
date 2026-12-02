@@ -54,7 +54,13 @@ export function buildScenePlannerGuideSection(guide = '', profile) {
 }
 
 /** Built-in creative brief for the bonus image; count rules live in the limits line. */
-export function buildEasterEggSection() {
+export function buildEasterEggSection(easterEggHistory = []) {
+    const history = Array.isArray(easterEggHistory)
+        ? easterEggHistory.filter(t => typeof t === 'string' && t.trim()).slice(0, 10)
+        : [];
+    const avoidLine = history.length
+        ? `\n- 防撞车：以下是本聊天最近几次已生成过的彩蛋题材（标题），本次必须换一个明显不同的切入点，不要换皮重复：\n${history.map(t => `  - ${t.trim()}`).join('\n')}`
+        : '';
     return `## 彩蛋图
 images 的最后一项是随本次出图附赠的彩蛋，是正文登场角色的番外（外传小剧场），不是一张与正文无关的插画：
 - 角色必须入镜：characters 不得为空数组，至少包含本楼正文中出现的一个角色；纯背景、纯物件、看不到角色的画面不算彩蛋。
@@ -62,7 +68,7 @@ images 的最后一项是随本次出图附赠的彩蛋，是正文登场角色�
 - 它是轻松的小剧场，不是正片：基调轻快诙谐即可，但不要复现正文的严肃剧情、冲突、伤势或情绪状态。
 - 番外可以跳出正片：换一个正文没发生的场景、时间或关系状态（日常、假日、架空设定等），但角色的身份、外貌、发色眼睛、标志物必须与正文和上镜锚点一致。
 - costume 写日常装或趣味服装，action 选互动性强的（追逐、戳弄、拽尾巴、叠坐、摆拍之类）；不要沿用正文当前着装与剧情动作。
-- 多角色时各自独立成组，不融合特征；避免空泛的赞美词。`;
+- 多角色时各自独立成组，不融合特征；避免空泛的赞美词。${avoidLine}`;
 }
 
 export function buildScenePlannerRulesSection(rules = '') {
