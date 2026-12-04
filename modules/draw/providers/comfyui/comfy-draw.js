@@ -1555,6 +1555,18 @@ function bindOverlayEvents() {
         checkbox.checked = getSharedDrawSettings().saveAsJpeg === true;
         checkbox.disabled = false;
     });
+    querySettings('#comfy-gallery-save-as-jpeg-metadata')?.addEventListener('change', async (event) => {
+        const checkbox = event.currentTarget;
+        const nextKeep = checkbox.checked === true;
+        checkbox.disabled = true;
+        const ok = await withSaveTimeout(updateSharedDrawSettingsPersistent((settings) => {
+            settings.saveAsJpegMetadata = nextKeep;
+        }, '已保存', { notify: false, silent: false }));
+        updateStatusText('comfy-gallery-status', ok ? 'success' : 'error',
+            ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed);
+        checkbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
+        checkbox.disabled = false;
+    });
     bindImageSaveControls({
         autoSave: querySettings('#comfy-gallery-auto-save'),
         folder: querySettings('#comfy-gallery-save-by-folder'),
@@ -2297,6 +2309,8 @@ function fillForm(settings) {
     setValue('comfy-gallery-cache-days', getSharedDrawSettings().cacheDays);
     const comfyJpegCheckbox = querySettings('#comfy-gallery-save-as-jpeg');
     if (comfyJpegCheckbox) comfyJpegCheckbox.checked = getSharedDrawSettings().saveAsJpeg === true;
+    const comfyJpegMetadataCheckbox = querySettings('#comfy-gallery-save-as-jpeg-metadata');
+    if (comfyJpegMetadataCheckbox) comfyJpegMetadataCheckbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
     setChecked('comfy-gallery-auto-save', getSharedDrawSettings().autoSaveImages);
     setChecked('comfy-gallery-save-by-folder', getSharedDrawSettings().saveImagesByFolder);
 

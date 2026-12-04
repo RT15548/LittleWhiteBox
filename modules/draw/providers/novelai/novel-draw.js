@@ -3552,6 +3552,7 @@ async function sendInitData() {
             imageTitleMode: getSharedDrawSettings().imageTitleMode,
             autoGenerateImages: getSharedDrawSettings().autoGenerateImages !== false,
             saveAsJpeg: getSharedDrawSettings().saveAsJpeg === true,
+            saveAsJpegMetadata: getSharedDrawSettings().saveAsJpegMetadata === true,
             autoSaveImages: getSharedDrawSettings().autoSaveImages === true,
             saveImagesByFolder: getSharedDrawSettings().saveImagesByFolder === true,
             selectedParamsPresetId: settings.selectedParamsPresetId,
@@ -3954,6 +3955,19 @@ async function handleFrameMessage(event) {
                 type: 'STATUS', state: ok ? 'success' : 'error', target: 'jpeg',
                 text: ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed,
                 saveAsJpeg: getSharedDrawSettings().saveAsJpeg === true,
+            }, 'LittleWhiteBox-NovelDraw');
+            break;
+        }
+
+        case 'SAVE_JPEG_METADATA': {
+            const nextKeepMetadata = data.saveAsJpegMetadata === true;
+            const ok = await updateSharedDrawSettingsPersistent((settings) => {
+                settings.saveAsJpegMetadata = nextKeepMetadata;
+            }, '已保存', { notify: false, silent: false });
+            if (iframe.isConnected) postToIframe(iframe, {
+                type: 'STATUS', state: ok ? 'success' : 'error', target: 'jpeg-metadata',
+                text: ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed,
+                saveAsJpegMetadata: getSharedDrawSettings().saveAsJpegMetadata === true,
             }, 'LittleWhiteBox-NovelDraw');
             break;
         }

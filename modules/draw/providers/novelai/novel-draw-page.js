@@ -142,6 +142,7 @@ let state = {
     cacheStats: { count: 0, sizeMB: '0' },
     imageTitleMode: 'none',
     saveAsJpeg: false,
+    saveAsJpegMetadata: false,
     autoSaveImages: false,
     saveImagesByFolder: false,
     selectedParamsPresetId: null,
@@ -3691,6 +3692,7 @@ function applyStateToUI() {
         $('nd_cache_size').textContent = (state.cacheStats?.sizeMB || 0) + ' MB';
         const titleModeSel = $('nd_image_title_mode');
         $('nd_save_as_jpeg').checked = state.saveAsJpeg === true;
+        $('nd_save_as_jpeg_metadata').checked = state.saveAsJpegMetadata === true;
         $('nd_auto_save_images').checked = state.autoSaveImages === true;
         $('nd_save_by_folder').checked = state.saveImagesByFolder === true;
         if (titleModeSel) titleModeSel.value = ['none', 'overlay', 'collapse'].includes(state.imageTitleMode)
@@ -5493,6 +5495,13 @@ window.addEventListener('message', event => {
                 galleryFeedback.show(data.state, data.text);
                 break;
             }
+            if (data.target === 'jpeg-metadata') {
+                state.saveAsJpegMetadata = data.saveAsJpegMetadata === true;
+                $('nd_save_as_jpeg_metadata').checked = state.saveAsJpegMetadata;
+                $('nd_save_as_jpeg_metadata').disabled = false;
+                galleryFeedback.show(data.state, data.text);
+                break;
+            }
             if (data.target === 'image-save') {
                 state.autoSaveImages = data.autoSaveImages === true;
                 state.saveImagesByFolder = data.saveImagesByFolder === true;
@@ -6002,6 +6011,10 @@ function initializePage() {
     $('nd_save_as_jpeg')?.addEventListener('change', () => {
         $('nd_save_as_jpeg').disabled = true;
         postToParent({ type: 'SAVE_JPEG', saveAsJpeg: $('nd_save_as_jpeg').checked });
+    });
+    $('nd_save_as_jpeg_metadata')?.addEventListener('change', () => {
+        $('nd_save_as_jpeg_metadata').disabled = true;
+        postToParent({ type: 'SAVE_JPEG_METADATA', saveAsJpegMetadata: $('nd_save_as_jpeg_metadata').checked });
     });
 
     // 自动保存 / 按日期保存：两个开关一起提交，等宿主回执后再恢复控件；打开文件夹由宿主执行。

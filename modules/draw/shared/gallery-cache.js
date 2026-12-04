@@ -627,13 +627,15 @@ export async function storePreview(opts) {
 
     // Compare the service's original image, before the user's optional gallery compression.
     const requested = providerMetadata?.requestedOutputFormat;
-    const compress = base64 && getSharedDrawSettings()?.saveAsJpeg;
+    const sharedSettings = base64 ? getSharedDrawSettings() : null;
+    const compress = base64 && sharedSettings?.saveAsJpeg;
     const original = base64 && (requested || compress) ? parseBase64Image(base64) : null;
     const formatNotice = formatOpenAiImageMismatch(requested, original?.mime);
     let workingBase64 = base64;
     if (compress && original?.data) {
         try {
-            workingBase64 = await convertImageToJpeg(`data:${original.mime};base64,${original.data}`);
+            workingBase64 = await convertImageToJpeg(`data:${original.mime};base64,${original.data}`,
+                { keepMetadata: sharedSettings.saveAsJpegMetadata === true });
         } catch (e) {
             console.warn(GALLERY_JPEG_COPY.conversionFailed, e);
             drawNotify.warning(GALLERY_JPEG_COPY.conversionFailed);
@@ -1371,7 +1373,9 @@ async function convertLegacyPreviews({ onProgress } = {}) {
                 continue;
             }
             const original = record.base64;
-            const converted = await convertImageToJpeg(original);
+            const converted = await convertImageToJpeg(original, {
+                keepMetadata: getSharedDrawSettings()?.saveAsJpegMetadata === true,
+            });
             if (!isJpegBase64(converted) || converted.length >= original.length) {
                 stats.skipped++;
                 continue;

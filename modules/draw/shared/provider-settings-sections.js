@@ -705,6 +705,19 @@ export function createProviderSettingsSections({
             checkbox.checked = getSharedDrawSettings().saveAsJpeg === true;
             checkbox.disabled = false;
         });
+        // 元数据只在“压缩成 JPEG”时才有意义：开关独立保存，JPEG 关着时也允许先勾上。
+        querySettings('#sd-gallery-save-as-jpeg-metadata')?.addEventListener('change', async (event) => {
+            const checkbox = event.currentTarget;
+            const nextKeep = checkbox.checked === true;
+            checkbox.disabled = true;
+            const ok = await withSaveTimeout(updateSharedDrawSettingsPersistent((settings) => {
+                settings.saveAsJpegMetadata = nextKeep;
+            }, '已保存', { notify: false, silent: false }));
+            updateStatusText('sd-gallery-status', ok ? 'success' : 'error',
+                ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed);
+            checkbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
+            checkbox.disabled = false;
+        });
         bindImageSaveControls({
             autoSave: querySettings('#sd-gallery-auto-save'),
             folder: querySettings('#sd-gallery-save-by-folder'),

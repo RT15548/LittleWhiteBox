@@ -182,6 +182,13 @@ ${danbooru ? `                        <div class="card">
                         </label>
                         <span id="sd-gallery-jpeg-hint" data-gallery-jpeg-hint></span>
                     </div>
+                    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-top:6px;font-size:12px;color:var(--text-secondary);">
+                        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                            <input id="sd-gallery-save-as-jpeg-metadata" type="checkbox" aria-describedby="sd-gallery-jpeg-metadata-hint">
+                            <span data-gallery-jpeg-metadata-label></span>
+                        </label>
+                        <span id="sd-gallery-jpeg-metadata-hint" data-gallery-jpeg-metadata-hint></span>
+                    </div>
                     <div style="display:grid;gap:8px;margin-top:8px;font-size:12px;color:var(--text-secondary);">
                         <div>
                             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -216,6 +223,8 @@ ${danbooru ? `                        <div class="card">
     for (const [selector, text] of [
         ['gallery-jpeg-label', GALLERY_JPEG_COPY.label],
         ['gallery-jpeg-hint', `${GALLERY_JPEG_COPY.hint} ${GALLERY_JPEG_COPY.warning}`],
+        ['gallery-jpeg-metadata-label', GALLERY_JPEG_COPY.keepMetadataLabel],
+        ['gallery-jpeg-metadata-hint', GALLERY_JPEG_COPY.keepMetadataHint],
         ['image-save-auto-label', IMAGE_SAVE_COPY.autoLabel], ['image-save-auto-hint', IMAGE_SAVE_COPY.autoHint],
         ['image-save-folder-label', IMAGE_SAVE_COPY.folderLabel], ['image-save-folder-hint', IMAGE_SAVE_COPY.folderHint],
     ]) {
