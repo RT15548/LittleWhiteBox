@@ -121,15 +121,16 @@ test('UserComment 放 Comment 那串 JSON，其余字段落到 IFD0 文本标签
     // 读图端按 NovelAI 官网规则解 UserComment：取出 JSON 直接还原提示词与种子。
     assert.equal(metadata.userComment, COMMENT);
     assert.equal(JSON.parse(metadata.userComment).seed, 123456789);
-    assert.equal(metadata.comment, COMMENT);
     assert.equal(metadata.title, 'NovelAI generated image');
     assert.equal(metadata.description, '1girl, 苍玄界, 长发');
     assert.equal(metadata.source, 'Stable Diffusion XL 4BDE2A6E');
     assert.equal(metadata.software, 'NovelAI');
     assert.match(metadata.dateTime, /^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$/);
+    // XMP 只放提示词与工具名，JSON 不在里面重复。
     assert.match(metadata.xmp, /<dc:description><rdf:Alt><rdf:li xml:lang="x-default">1girl, 苍玄界, 长发<\/rdf:li>/);
-    assert.match(metadata.xmp, /<lwb:Text>Title: NovelAI generated image/);
-    assert.match(metadata.xmp, /lwb:keyword="Comment"/);
+    assert.match(metadata.xmp, /<xmp:CreatorTool>NovelAI<\/xmp:CreatorTool>/);
+    assert.equal(metadata.xmp.includes('lwb:'), false, '不再重复写 lwb:Text / lwb:Field');
+    assert.equal(metadata.xmp.includes('seed'), false);
 });
 
 test('UserComment 的字符集标记按内容选：纯 ASCII 用 ASCII，含中文用 UNICODE', () => {
@@ -149,10 +150,10 @@ test('嵌入只插入新段，原有字节逐字节保留', () => {
     const entries = readPngTextEntries(pngDataUrl([{ keyword: 'Comment', text: COMMENT }]));
     const written = embedJpegMetadata(JPEG_DATA_URL, entries);
     const { bytes, found } = segments(written);
-    assert.deepEqual(found.map(segment => segment.marker), [0xe1, 0xe1, 0xfe, 0xe0], 'EXIF、XMP、COM 依次插在 SOI 之后，原 APP0 完整跟在后面');
+    assert.deepEqual(found.map(segment => segment.marker), [0xe1, 0xe1, 0xe0], 'EXIF、XMP 插在 SOI 之后，原 APP0 完整跟在后面');
     assert.equal(asLatin1(found[0].payload.subarray(0, 6)), 'Exif\0\0');
     assert.equal(asLatin1(found[1].payload.subarray(0, 29)), 'http://ns.adobe.com/xap/1.0/\0');
-    const inserted = 2 + found.slice(0, 3).reduce((sum, segment) => sum + segment.payload.length + 4, 0);
+    const inserted = 2 + found.slice(0, 2).reduce((sum, segment) => sum + segment.payload.length + 4, 0);
     assert.deepEqual([...bytes.subarray(inserted)], [...JPEG_BYTES.subarray(2)], '原 JPEG 从第 3 个字节起原样跟在后面');
     assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8]);
     assert.equal(written.startsWith('data:image/jpeg;base64,'), true);
@@ -168,15 +169,20 @@ test('没有文本块时不动原图，空输入与非 JPEG 也不猜', () => {
     assert.equal(readJpegMetadata(''), null);
 });
 
-test('单段塞不下时只丢那一段，其余落点与画面照常', () => {
-    // 65530 字节：COM 装得下，UserComment 加了 8 字节字符集标记就超了，XMP 写两遍更超。
-    const huge = 'A'.repeat(65530);
-    const written = embedJpegMetadata(JPEG_DATA_URL, [{ keyword: 'Comment', text: huge }]);
-    const metadata = readJpegMetadata(written);
-    assert.equal(metadata.userComment, '', '超长的 EXIF 段被放弃');
-    assert.equal(metadata.xmp, '', '正文写两遍也超长的 XMP 段被放弃');
-    assert.equal(metadata.comment, huge, 'COM 段仍在');
-    assert.equal(written.startsWith('data:image/jpeg;base64,'), true);
+test('认不出的文本块不写空元数据', () => {
+    // Stable Diffusion 一类服务把参数写进 parameters，不是 NovelAI 的 Comment 结构，
+    // 认不出来就一个字段都不写，原图不变。
+    const entries = readPngTextEntries(pngDataUrl([
+        { keyword: 'parameters', text: 'a girl, masterpiece\nNegative prompt: lowres\nSteps: 20, Sampler: Euler a, Seed: 1' },
+    ]));
+    assert.equal(entries.length, 1);
+    assert.equal(embedJpegMetadata(JPEG_DATA_URL, entries), JPEG_DATA_URL);
+});
+
+test('塞不下就原样返回，不写半截元数据', () => {
+    // JSON 里的提示词本身就超过单段上限，EXIF 与 XMP 都装不下：整段放弃，原图不变。
+    const huge = JSON.stringify({ prompt: 'A'.repeat(70000), seed: 1 });
+    assert.equal(embedJpegMetadata(JPEG_DATA_URL, [{ keyword: 'Comment', text: huge }]), JPEG_DATA_URL);
 });
 
 test('转 JPEG 时按开关带上元数据，关掉就只是纯画面', async t => {

@@ -54,6 +54,13 @@ export function createProviderSettingsSections({
         return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
     }
 
+    // 「转成 JPEG 时保留生成元数据」只在压缩开关打开时出现：不压缩时 PNG 原图自带元数据，没有可选项。
+    function syncJpegMetadataRow() {
+        const row = querySettings('#sd-gallery-save-as-jpeg-metadata-row');
+        if (!row) return;
+        row.style.display = querySettings('#sd-gallery-save-as-jpeg')?.checked === true ? 'flex' : 'none';
+    }
+
     async function renderGalleryManagement() {
         const container = getSettingsElement('sd-gallery-container');
         const empty = getSettingsElement('sd-gallery-empty');
@@ -64,6 +71,7 @@ export function createProviderSettingsSections({
         if (cacheDaysEl) {
             cacheDaysEl.value = String(getSharedDrawSettings().cacheDays);
         }
+        syncJpegMetadataRow();
 
         container.textContent = '加载中...';
         empty.style.display = 'none';
@@ -704,8 +712,9 @@ export function createProviderSettingsSections({
                 ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed);
             checkbox.checked = getSharedDrawSettings().saveAsJpeg === true;
             checkbox.disabled = false;
+            syncJpegMetadataRow();
         });
-        // 元数据只在“压缩成 JPEG”时才有意义：开关独立保存，JPEG 关着时也允许先勾上。
+        // 元数据只在“压缩成 JPEG”时才有意义：不压缩时 PNG 原图本来就带着它，这一行不显示。
         querySettings('#sd-gallery-save-as-jpeg-metadata')?.addEventListener('change', async (event) => {
             const checkbox = event.currentTarget;
             const nextKeep = checkbox.checked === true;
@@ -718,6 +727,7 @@ export function createProviderSettingsSections({
             checkbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
             checkbox.disabled = false;
         });
+        syncJpegMetadataRow();
         bindImageSaveControls({
             autoSave: querySettings('#sd-gallery-auto-save'),
             folder: querySettings('#sd-gallery-save-by-folder'),
@@ -753,7 +763,7 @@ export function createProviderSettingsSections({
     }
 
     return {
-        bindGallery, renderGalleryManagement,
+        bindGallery, renderGalleryManagement, syncJpegMetadataRow,
         ensureCharacterLibraryUi, destroyCharacterLibraryUi, ensureGroupPresetBinding, renderCharacterTagList,
         get characterLibraryUi() { return characterLibraryUi; },
         getSharedCharacterTagsFromForm, getSharedCharacterGroupsFromForm,

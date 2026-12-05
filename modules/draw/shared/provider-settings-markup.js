@@ -182,7 +182,7 @@ ${danbooru ? `                        <div class="card">
                         </label>
                         <span id="sd-gallery-jpeg-hint" data-gallery-jpeg-hint></span>
                     </div>
-                    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-top:6px;font-size:12px;color:var(--text-secondary);">
+                    <div id="sd-gallery-save-as-jpeg-metadata-row" style="display:none;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-top:6px;padding-left:22px;font-size:12px;color:var(--text-secondary);">
                         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
                             <input id="sd-gallery-save-as-jpeg-metadata" type="checkbox" aria-describedby="sd-gallery-jpeg-metadata-hint">
                             <span data-gallery-jpeg-metadata-label></span>

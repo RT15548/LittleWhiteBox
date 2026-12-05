@@ -3676,6 +3676,12 @@ let PO = null; // preset-order.js（预设排序的纯函数），与角色库�
 let presetListKit = null; // preset-list-kit.js 建出的接线（预设列表视图 + 排序 / 菜单 / 键盘移动 / 边缘滚动），参数 / 提示词 / API 配置预设共用，与角色库模块一同动态引入
 let PLE = null; // prompt-layout-editor.js（请求结构编辑器，另外转出布局契约的纯函数），与角色库模块一同动态引入
 
+// 「转成 JPEG 时保留生成元数据」只在压缩开关打开时出现：不压缩时 PNG 原图自带元数据。
+function syncJpegMetadataRow() {
+    const row = $('nd_save_as_jpeg_metadata_row');
+    if (row) row.style.display = $('nd_save_as_jpeg')?.checked === true ? '' : 'none';
+}
+
 function applyStateToUI() {
     console.log('[ND-UI] applyStateToUI: autoLearn=%s, advMode=%s, presets=%d',
         state.autoLearnCharacters, state.advancedMode, state.promptPresets?.length);
@@ -3693,6 +3699,7 @@ function applyStateToUI() {
         const titleModeSel = $('nd_image_title_mode');
         $('nd_save_as_jpeg').checked = state.saveAsJpeg === true;
         $('nd_save_as_jpeg_metadata').checked = state.saveAsJpegMetadata === true;
+        syncJpegMetadataRow();
         $('nd_auto_save_images').checked = state.autoSaveImages === true;
         $('nd_save_by_folder').checked = state.saveImagesByFolder === true;
         if (titleModeSel) titleModeSel.value = ['none', 'overlay', 'collapse'].includes(state.imageTitleMode)
@@ -5492,6 +5499,7 @@ window.addEventListener('message', event => {
                 state.saveAsJpeg = data.saveAsJpeg === true;
                 $('nd_save_as_jpeg').checked = state.saveAsJpeg;
                 $('nd_save_as_jpeg').disabled = false;
+                syncJpegMetadataRow();
                 galleryFeedback.show(data.state, data.text);
                 break;
             }
@@ -6010,6 +6018,7 @@ function initializePage() {
     // JPEG applies to new images only; wait for the host receipt before re-enabling the control.
     $('nd_save_as_jpeg')?.addEventListener('change', () => {
         $('nd_save_as_jpeg').disabled = true;
+        syncJpegMetadataRow();
         postToParent({ type: 'SAVE_JPEG', saveAsJpeg: $('nd_save_as_jpeg').checked });
     });
     $('nd_save_as_jpeg_metadata')?.addEventListener('change', () => {

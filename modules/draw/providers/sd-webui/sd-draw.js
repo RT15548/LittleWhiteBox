@@ -1438,6 +1438,7 @@ function fillForm(settings) {
     if (jpegCheckbox) jpegCheckbox.checked = getSharedDrawSettings().saveAsJpeg === true;
     const jpegMetadataCheckbox = querySettings('#sd-gallery-save-as-jpeg-metadata');
     if (jpegMetadataCheckbox) jpegMetadataCheckbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
+    providerSections.syncJpegMetadataRow();
     setChecked('sd-gallery-auto-save', getSharedDrawSettings().autoSaveImages);
     setChecked('sd-gallery-save-by-folder', getSharedDrawSettings().saveImagesByFolder);
     setSelectValue('sd-draw-model', preset.model || '');

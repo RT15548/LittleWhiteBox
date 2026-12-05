@@ -3,8 +3,8 @@
 // 转成 JPEG 时这些块会整个丢掉，所以这里按 NovelAI 自己的 JPEG/WebP 导出规则写回去：
 //   EXIF UserComment —— 原样放 Comment 那串 JSON（读图工具靠它还原提示词与种子）
 //   EXIF 其余字段   —— DocumentName / ImageDescription / Model / Software，对应 Title / Description / Source / Software
-//   XMP             —— dc:description 放提示词，lwb:Text 放完整文本（UTF-8，中文不乱码）
-//   COM             —— 同一串 JSON，直接扫字节也能拿到
+//   XMP             —— 只放提示词与工具名，给按标准 XMP 取信息的工具看
+// JSON 只写一份，重复抄写会让每张图多出二十多 KB。
 // 只处理文本块（tEXt 与未压缩的 iTXt），压缩块和像素数据一概不碰；不依赖 DOM，便于单测。
 
 const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -239,19 +239,16 @@ function buildExifSegment({ textFields = [], dateTime, userComment }) {
     return buildSegment(0xe1, concatBytes(Uint8Array.from(EXIF_HEADER), tiff));
 }
 
-function buildXmpSegment({ description, software, text, entries }) {
-    const fields = entries
-        .map(entry => `<lwb:Field lwb:keyword="${escapeXml(entry.keyword)}">${escapeXml(entry.text)}</lwb:Field>`)
-        .join('');
+// XMP 只放提示词与工具名：完整参数已经在 UserComment 的 JSON 里，
+// 这里再抄一份会让每张图多出二十多 KB，换来的是重复内容。
+function buildXmpSegment({ description, software }) {
     const packet = '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
         + '<x:xmpmeta xmlns:x="adobe:ns:meta/">\n'
         + '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
         + '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
-        + ' xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:lwb="urn:littlewhitebox:image-metadata:1.0">\n'
+        + ' xmlns:xmp="http://ns.adobe.com/xap/1.0/">\n'
         + (description ? `<dc:description><rdf:Alt><rdf:li xml:lang="x-default">${escapeXml(description)}</rdf:li></rdf:Alt></dc:description>\n` : '')
         + (software ? `<xmp:CreatorTool>${escapeXml(software)}</xmp:CreatorTool>\n` : '')
-        + `<lwb:Text>${escapeXml(text)}</lwb:Text>\n`
-        + (fields ? `${fields}\n` : '')
         + '</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>';
     return buildSegment(0xe1, concatBytes(XMP_HEADER, encoder.encode(packet)));
 }
@@ -289,12 +286,16 @@ export function embedJpegMetadata(value, entries = []) {
     catch (error) { if (error instanceof RangeError) return value; throw error; }
     if (!isJpeg(bytes)) return value;
 
-    const text = pngTextToPlainText(list);
     const comment = readEntryValue(list, 'Comment');
     const title = readEntryValue(list, 'Title');
     const software = readEntryValue(list, 'Software');
     const source = readEntryValue(list, 'Source');
+    const artist = readEntryValue(list, 'Artist');
+    const copyright = readEntryValue(list, 'Copyright');
     const description = readEntryValue(list, 'Description') || promptFromComment(comment) || title;
+    // 只有这几项是 NovelAI 的写法。别的服务（例如写成 parameters 的那种）认不出来时
+    // 一个字段都不写，保持原图不变，不塞一个只有时间的空 EXIF。
+    if (!comment && !description && !software && !source) return value;
     const segments = [
         // UserComment 必须是 Comment 那串 JSON 本身：读图工具按 JSON 还原提示词与种子，
         // 换成给人看的说明文字就解析不出来了。其余信息落在 IFD0 的文本字段里。
@@ -304,14 +305,13 @@ export function embedJpegMetadata(value, entries = []) {
                 { tag: TAG_IMAGE_DESCRIPTION, value: description },
                 { tag: TAG_MODEL, value: source },
                 { tag: TAG_SOFTWARE, value: software },
-                { tag: TAG_ARTIST, value: readEntryValue(list, 'Artist') },
-                { tag: TAG_COPYRIGHT, value: readEntryValue(list, 'Copyright') },
+                { tag: TAG_ARTIST, value: artist },
+                { tag: TAG_COPYRIGHT, value: copyright },
             ],
             dateTime: formatExifDate(new Date()),
             userComment: comment,
         }),
-        buildXmpSegment({ description, software, text, entries: list }),
-        buildSegment(0xfe, encoder.encode(comment || text)),
+        buildXmpSegment({ description, software }),
     ].filter(Boolean);
     if (!segments.length) return value;
 
