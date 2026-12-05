@@ -1,9 +1,10 @@
 // 图片元数据：把 PNG 里的文本块搬到 JPEG 里。
 // NovelAI 出图是 PNG，提示词、种子、尺寸这些参数写在 tEXt 块里（Software / Comment / Description …）。
-// 转成 JPEG 时这些块会整个丢掉，所以这里把它们写进 JPEG 的三个标准落点：
-//   EXIF UserComment —— ExifTool、系统属性里看得到
-//   XMP  —— dc:description 放提示词，lwb:Text 放完整文本（UTF-8，中文不乱码）
-//   COM  —— 纯文本注释段，直接扫字节也能拿到
+// 转成 JPEG 时这些块会整个丢掉，所以这里按 NovelAI 自己的 JPEG/WebP 导出规则写回去：
+//   EXIF UserComment —— 原样放 Comment 那串 JSON（读图工具靠它还原提示词与种子）
+//   EXIF 其余字段   —— DocumentName / ImageDescription / Model / Software，对应 Title / Description / Source / Software
+//   XMP             —— dc:description 放提示词，lwb:Text 放完整文本（UTF-8，中文不乱码）
+//   COM             —— 同一串 JSON，直接扫字节也能拿到
 // 只处理文本块（tEXt 与未压缩的 iTXt），压缩块和像素数据一概不碰；不依赖 DOM，便于单测。
 
 const PNG_SIGNATURE = Object.freeze([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -11,11 +12,19 @@ const TEXT_CHUNK_TYPES = new Set(['tEXt', 'iTXt']);
 // APP1 / COM 的长度字段是 2 字节，且包含长度字段自身，所以负载上限是 65533。
 const MAX_SEGMENT_LENGTH = 65533;
 const EXIF_HEADER = Object.freeze([0x45, 0x78, 0x69, 0x66, 0x00, 0x00]);
+const TAG_DOCUMENT_NAME = 0x010d;
+const TAG_IMAGE_DESCRIPTION = 0x010e;
+const TAG_MODEL = 0x0110;
 const TAG_SOFTWARE = 0x0131;
 const TAG_DATE_TIME = 0x0132;
+const TAG_ARTIST = 0x013b;
+const TAG_COPYRIGHT = 0x8298;
 const TAG_USER_COMMENT = 0x9286;
 const TYPE_ASCII = 2;
 const TYPE_UNDEFINED = 7;
+// EXIF UserComment 的 8 字节字符集标记；读图端按它决定 UTF-16 还是 UTF-8。
+const COMMENT_MARKER_ASCII = Object.freeze([0x41, 0x53, 0x43, 0x49, 0x49, 0x00, 0x00, 0x00]);
+const COMMENT_MARKER_UNICODE = Object.freeze([0x55, 0x4e, 0x49, 0x43, 0x4f, 0x44, 0x45, 0x00]);
 
 const utf8 = new TextDecoder();
 const utf8Strict = new TextDecoder('utf-8', { fatal: true });
@@ -179,15 +188,23 @@ function utf16beBytes(text) {
     return bytes;
 }
 
-// EXIF 的 UserComment 自带字符集标记，"UNICODE\0" 表示后面是大端 UCS-2：
-// 这是唯一能原样放下中文的写法，ExifTool 按这个标记解码不会乱码。
+// EXIF 的 UserComment 自带 8 字节字符集标记：纯 ASCII 用 "ASCII\0\0\0"（后面按 UTF-8 读），
+// 有非 ASCII 字符时用 "UNICODE\0"（后面是大端 UTF-16）——按这个标记解码的读图工具都不会乱码。
 function userCommentBytes(text) {
-    return concatBytes(encoder.encode('UNICODE\0'), utf16beBytes(text));
+    if (/^[\x20-\x7e\r\n\t]*$/.test(text)) {
+        return concatBytes(Uint8Array.from(COMMENT_MARKER_ASCII), encoder.encode(text));
+    }
+    return concatBytes(Uint8Array.from(COMMENT_MARKER_UNICODE), utf16beBytes(text));
 }
 
-function buildExifSegment({ software, dateTime, userComment }) {
-    const fields = [];
-    if (software) fields.push({ tag: TAG_SOFTWARE, type: TYPE_ASCII, data: asciiBytes(software) });
+/**
+ * 组装 EXIF 的 IFD0。textFields 是 {tag, value} 的 ASCII 文本字段，
+ * userComment 单独走 UNDEFINED + 字符集标记。
+ */
+function buildExifSegment({ textFields = [], dateTime, userComment }) {
+    const fields = textFields
+        .filter(field => field.value)
+        .map(field => ({ tag: field.tag, type: TYPE_ASCII, data: asciiBytes(field.value) }));
     if (dateTime) fields.push({ tag: TAG_DATE_TIME, type: TYPE_ASCII, data: asciiBytes(dateTime) });
     if (userComment) fields.push({ tag: TAG_USER_COMMENT, type: TYPE_UNDEFINED, data: userCommentBytes(userComment) });
     if (!fields.length) return null;
@@ -274,14 +291,27 @@ export function embedJpegMetadata(value, entries = []) {
 
     const text = pngTextToPlainText(list);
     const comment = readEntryValue(list, 'Comment');
+    const title = readEntryValue(list, 'Title');
     const software = readEntryValue(list, 'Software');
-    const description = promptFromComment(comment)
-        || readEntryValue(list, 'Description')
-        || readEntryValue(list, 'Title');
+    const source = readEntryValue(list, 'Source');
+    const description = readEntryValue(list, 'Description') || promptFromComment(comment) || title;
     const segments = [
-        buildExifSegment({ software, dateTime: formatExifDate(new Date()), userComment: text }),
+        // UserComment 必须是 Comment 那串 JSON 本身：读图工具按 JSON 还原提示词与种子，
+        // 换成给人看的说明文字就解析不出来了。其余信息落在 IFD0 的文本字段里。
+        buildExifSegment({
+            textFields: [
+                { tag: TAG_DOCUMENT_NAME, value: title },
+                { tag: TAG_IMAGE_DESCRIPTION, value: description },
+                { tag: TAG_MODEL, value: source },
+                { tag: TAG_SOFTWARE, value: software },
+                { tag: TAG_ARTIST, value: readEntryValue(list, 'Artist') },
+                { tag: TAG_COPYRIGHT, value: readEntryValue(list, 'Copyright') },
+            ],
+            dateTime: formatExifDate(new Date()),
+            userComment: comment,
+        }),
         buildXmpSegment({ description, software, text, entries: list }),
-        buildSegment(0xfe, encoder.encode(text)),
+        buildSegment(0xfe, encoder.encode(comment || text)),
     ].filter(Boolean);
     if (!segments.length) return value;
 
@@ -289,8 +319,16 @@ export function embedJpegMetadata(value, entries = []) {
     return `${header}${base64FromBytes(merged)}`;
 }
 
+function trimNul(text) {
+    return text.replace(/\0+$/, '');
+}
+
+function textField(payload) {
+    return trimNul(utf8.decode(payload));
+}
+
 function readExifFields(payload) {
-    const fields = { software: '', dateTime: '', userComment: '' };
+    const fields = { documentName: '', imageDescription: '', model: '', software: '', artist: '', copyright: '', dateTime: '', userComment: '' };
     const tiff = payload.subarray(EXIF_HEADER.length);
     if (tiff.length < 8) return fields;
     const view = new DataView(tiff.buffer, tiff.byteOffset, tiff.byteLength);
@@ -308,12 +346,17 @@ function readExifFields(payload) {
         const start = inline ? at + 8 : view.getUint32(at + 8, !bigEndian);
         if (!inline && (start + size > tiff.length || start < 0)) continue;
         const data = tiff.subarray(start, inline ? at + 8 + size : start + size);
-        if (tag === TAG_SOFTWARE) fields.software = latin1.decode(data).replace(/\0+$/, '');
-        else if (tag === TAG_DATE_TIME) fields.dateTime = latin1.decode(data).replace(/\0+$/, '');
+        if (tag === TAG_DOCUMENT_NAME) fields.documentName = textField(data);
+        else if (tag === TAG_IMAGE_DESCRIPTION) fields.imageDescription = textField(data);
+        else if (tag === TAG_MODEL) fields.model = textField(data);
+        else if (tag === TAG_SOFTWARE) fields.software = textField(data);
+        else if (tag === TAG_ARTIST) fields.artist = textField(data);
+        else if (tag === TAG_COPYRIGHT) fields.copyright = textField(data);
+        else if (tag === TAG_DATE_TIME) fields.dateTime = textField(data);
         else if (tag === TAG_USER_COMMENT) {
-            fields.userComment = startsWith(data, encoder.encode('UNICODE\0'))
-                ? utf16be.decode(data.subarray(8)).replace(/\0+$/, '')
-                : latin1.decode(data.subarray(8)).replace(/\0+$/, '');
+            fields.userComment = trimNul(startsWith(data, Uint8Array.from(COMMENT_MARKER_UNICODE))
+                ? utf16be.decode(data.subarray(8))
+                : utf8.decode(data.length > 8 ? data.subarray(8) : data));
         }
     }
     return fields;
@@ -322,7 +365,8 @@ function readExifFields(payload) {
 /**
  * 读回自己写进去的元数据；不是 JPEG 或没有元数据时各字段为空串。
  * @param {string} value
- * @returns {{ userComment: string, xmp: string, comment: string, software: string, dateTime: string } | null}
+ * @returns {{ userComment: string, xmp: string, comment: string, title: string, description: string,
+ *   source: string, software: string, dateTime: string } | null}
  */
 export function readJpegMetadata(value) {
     const { body } = splitImageValue(value);
@@ -331,7 +375,9 @@ export function readJpegMetadata(value) {
     try { bytes = bytesFromBase64(body); }
     catch (error) { if (error instanceof RangeError) return null; throw error; }
     if (!isJpeg(bytes)) return null;
-    const result = { userComment: '', xmp: '', comment: '', software: '', dateTime: '' };
+    const result = {
+        userComment: '', xmp: '', comment: '', title: '', description: '', source: '', software: '', dateTime: '',
+    };
     let offset = 2;
     while (offset + 4 <= bytes.length && bytes[offset] === 0xff) {
         const marker = bytes[offset + 1];
@@ -345,6 +391,9 @@ export function readJpegMetadata(value) {
             result.software ||= fields.software;
             result.dateTime ||= fields.dateTime;
             result.userComment ||= fields.userComment;
+            result.title ||= fields.documentName;
+            result.description ||= fields.imageDescription;
+            result.source ||= fields.model;
         } else if (marker === 0xe1 && startsWith(payload, XMP_HEADER)) {
             result.xmp ||= utf8.decode(payload.subarray(XMP_HEADER.length));
         } else if (marker === 0xfe) {

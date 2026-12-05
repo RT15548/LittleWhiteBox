@@ -110,18 +110,39 @@ test('PNG 文本块：tEXt 与未压缩 iTXt 都读得到，别的东西一概�
     assert.deepEqual(readPngTextEntries(truncated), [], '截断的块不抛错');
 });
 
-test('写进 JPEG 的元数据三个落点都能原样读回，中文不乱码', () => {
-    const entries = readPngTextEntries(pngDataUrl([{ keyword: 'Software', text: 'NovelAI' }, { keyword: 'Comment', text: COMMENT }]));
-    const written = embedJpegMetadata(JPEG_DATA_URL, entries);
-    const text = pngTextToPlainText(entries);
-    const metadata = readJpegMetadata(written);
-    assert.equal(metadata.userComment, text);
-    assert.equal(metadata.comment, text);
+test('UserComment 放 Comment 那串 JSON，其余字段落到 IFD0 文本标签', () => {
+    const entries = readPngTextEntries(pngDataUrl([
+        { keyword: 'Title', text: 'NovelAI generated image' },
+        { keyword: 'Software', text: 'NovelAI' },
+        { keyword: 'Source', text: 'Stable Diffusion XL 4BDE2A6E' },
+        { keyword: 'Comment', text: COMMENT },
+    ]));
+    const metadata = readJpegMetadata(embedJpegMetadata(JPEG_DATA_URL, entries));
+    // 读图端按 NovelAI 官网规则解 UserComment：取出 JSON 直接还原提示词与种子。
+    assert.equal(metadata.userComment, COMMENT);
+    assert.equal(JSON.parse(metadata.userComment).seed, 123456789);
+    assert.equal(metadata.comment, COMMENT);
+    assert.equal(metadata.title, 'NovelAI generated image');
+    assert.equal(metadata.description, '1girl, 苍玄界, 长发');
+    assert.equal(metadata.source, 'Stable Diffusion XL 4BDE2A6E');
     assert.equal(metadata.software, 'NovelAI');
     assert.match(metadata.dateTime, /^\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2}$/);
     assert.match(metadata.xmp, /<dc:description><rdf:Alt><rdf:li xml:lang="x-default">1girl, 苍玄界, 长发<\/rdf:li>/);
-    assert.match(metadata.xmp, /<lwb:Text>Software: NovelAI/);
+    assert.match(metadata.xmp, /<lwb:Text>Title: NovelAI generated image/);
     assert.match(metadata.xmp, /lwb:keyword="Comment"/);
+});
+
+test('UserComment 的字符集标记按内容选：纯 ASCII 用 ASCII，含中文用 UNICODE', () => {
+    const asciiOnly = JSON.stringify({ prompt: '1girl, long hair', seed: 7 });
+    const withCjk = JSON.stringify({ prompt: '1girl, 苍玄界', seed: 8 });
+    const exifPayload = comment => segments(embedJpegMetadata(JPEG_DATA_URL, [{ keyword: 'Comment', text: comment }])).found[0].payload;
+    const hasMarker = (payload, marker) => asLatin1(payload).includes(marker);
+    assert.equal(hasMarker(exifPayload(asciiOnly), 'ASCII\0\0\0'), true);
+    assert.equal(hasMarker(exifPayload(asciiOnly), 'UNICODE\0'), false);
+    assert.equal(hasMarker(exifPayload(withCjk), 'UNICODE\0'), true);
+    for (const comment of [asciiOnly, withCjk]) {
+        assert.equal(readJpegMetadata(embedJpegMetadata(JPEG_DATA_URL, [{ keyword: 'Comment', text: comment }])).userComment, comment);
+    }
 });
 
 test('嵌入只插入新段，原有字节逐字节保留', () => {
@@ -148,12 +169,13 @@ test('没有文本块时不动原图，空输入与非 JPEG 也不猜', () => {
 });
 
 test('单段塞不下时只丢那一段，其余落点与画面照常', () => {
-    const huge = 'A'.repeat(40000);
+    // 65530 字节：COM 装得下，UserComment 加了 8 字节字符集标记就超了，XMP 写两遍更超。
+    const huge = 'A'.repeat(65530);
     const written = embedJpegMetadata(JPEG_DATA_URL, [{ keyword: 'Comment', text: huge }]);
     const metadata = readJpegMetadata(written);
-    assert.equal(metadata.userComment, '', 'UTF-16 后超长的 EXIF 段被放弃');
+    assert.equal(metadata.userComment, '', '超长的 EXIF 段被放弃');
     assert.equal(metadata.xmp, '', '正文写两遍也超长的 XMP 段被放弃');
-    assert.equal(metadata.comment, `Comment: ${huge}`, 'COM 段仍在');
+    assert.equal(metadata.comment, huge, 'COM 段仍在');
     assert.equal(written.startsWith('data:image/jpeg;base64,'), true);
 });
 
