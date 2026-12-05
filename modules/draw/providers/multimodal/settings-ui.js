@@ -245,6 +245,8 @@ function bindFrame(document, provider) {
     }
     sections.bindGallery();
     $('sd-gallery-save-as-jpeg').checked = shared.saveAsJpeg === true;
+    $('sd-gallery-save-as-jpeg-metadata').checked = shared.saveAsJpegMetadata === true;
+    sections.syncJpegMetadataRow();
     $('sd-gallery-auto-save').checked = shared.autoSaveImages === true;
     $('sd-gallery-save-by-folder').checked = shared.saveImagesByFolder === true;
     $('sd-shared-use-worldinfo').checked = shared.useWorldInfo === true;

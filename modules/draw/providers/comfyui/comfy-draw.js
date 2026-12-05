@@ -1513,6 +1513,12 @@ function querySettingsAll(selector) {
     return Array.from(getSettingsDocument()?.querySelectorAll(selector) || []);
 }
 
+// 只在压缩开关打开时才显示元数据选项：不压缩时 PNG 原图自带元数据，没有可选项。
+function syncJpegMetadataRow() {
+    const row = querySettings('#comfy-gallery-save-as-jpeg-metadata-row');
+    if (row) row.style.display = querySettings('#comfy-gallery-save-as-jpeg')?.checked === true ? 'flex' : 'none';
+}
+
 function bindOverlayEvents() {
     if (!overlayElement || eventsBound || !getSettingsDocument()) return;
     eventsBound = true;
@@ -1553,6 +1559,19 @@ function bindOverlayEvents() {
         updateStatusText('comfy-gallery-status', ok ? 'success' : 'error',
             ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed);
         checkbox.checked = getSharedDrawSettings().saveAsJpeg === true;
+        checkbox.disabled = false;
+        syncJpegMetadataRow();
+    });
+    querySettings('#comfy-gallery-save-as-jpeg-metadata')?.addEventListener('change', async (event) => {
+        const checkbox = event.currentTarget;
+        const nextKeep = checkbox.checked === true;
+        checkbox.disabled = true;
+        const ok = await withSaveTimeout(updateSharedDrawSettingsPersistent((settings) => {
+            settings.saveAsJpegMetadata = nextKeep;
+        }, '已保存', { notify: false, silent: false }));
+        updateStatusText('comfy-gallery-status', ok ? 'success' : 'error',
+            ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed);
+        checkbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
         checkbox.disabled = false;
     });
     bindImageSaveControls({
@@ -2297,6 +2316,9 @@ function fillForm(settings) {
     setValue('comfy-gallery-cache-days', getSharedDrawSettings().cacheDays);
     const comfyJpegCheckbox = querySettings('#comfy-gallery-save-as-jpeg');
     if (comfyJpegCheckbox) comfyJpegCheckbox.checked = getSharedDrawSettings().saveAsJpeg === true;
+    const comfyJpegMetadataCheckbox = querySettings('#comfy-gallery-save-as-jpeg-metadata');
+    if (comfyJpegMetadataCheckbox) comfyJpegMetadataCheckbox.checked = getSharedDrawSettings().saveAsJpegMetadata === true;
+    syncJpegMetadataRow();
     setChecked('comfy-gallery-auto-save', getSharedDrawSettings().autoSaveImages);
     setChecked('comfy-gallery-save-by-folder', getSharedDrawSettings().saveImagesByFolder);
 

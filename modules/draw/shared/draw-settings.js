@@ -36,6 +36,9 @@ const DEFAULT_SHARED_DRAW_SETTINGS = {
     autoGenerateImages: true,
     messageFilterRules: [],
     saveAsJpeg: false,
+    // 转 JPEG 时是否把源 PNG 的生成参数（NovelAI 元数据）写进 JPEG；只在 saveAsJpeg 打开时生效。
+    // 默认开：丢了提示词和种子找不回来，而保留只占每张十几 KB。
+    saveAsJpegMetadata: true,
     autoSaveImages: false,
     // 开启“自动保存新生成的图片”的时刻；只有此后生成的图片才会自动保存，旧缓存不处理。
     autoSaveImagesSince: 0,
@@ -131,6 +134,8 @@ export function normalizeSharedDrawSettings(saved = {}) {
         messageFilterRules,
         imageTitleMode: normalizeImageTitleMode(source.imageTitleMode),
         saveAsJpeg: source.saveAsJpeg === true,
+        // 老配置里没有这个键时按“保留”处理：升级后转 JPEG 不会悄悄丢元数据。
+        saveAsJpegMetadata: source.saveAsJpegMetadata !== false,
         autoSaveImages: source.autoSaveImages === true,
         autoSaveImagesSince: Number.isFinite(Number(source.autoSaveImagesSince)) ? Math.max(0, Math.floor(Number(source.autoSaveImagesSince))) : 0,
         saveImagesByFolder: source.saveImagesByFolder === true,
