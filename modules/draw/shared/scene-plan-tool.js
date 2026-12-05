@@ -120,6 +120,7 @@ export function createSubmitScenePlanTool(options = {}) {
     const maxPlanImages = normalizeLimit(options.maxPlanImages);
     const maxCharactersPerImage = normalizeLimit(options.maxCharactersPerImage);
     const insertPointCount = normalizeLimit(options.insertPointCount);
+    const easterEgg = options.easterEgg === true;
     const profile = normalizeScenePlannerProfile(options.profile);
     const descriptions = options.descriptions && typeof options.descriptions === 'object' ? options.descriptions : {};
     const maxPlanItems = maxImages || maxPlanImages;
@@ -138,7 +139,8 @@ export function createSubmitScenePlanTool(options = {}) {
         type: 'array',
         minItems: maxImages || 1,
         ...(maxPlanItems ? { maxItems: maxPlanItems } : {}),
-        description: '图片任务，按阅读顺序排列。数量约束见绘图要求。',
+        description: '图片任务，按阅读顺序排列。数量约束见绘图要求。'
+            + (easterEgg ? ' 数组最后一项是附赠的彩蛋图（不计入正文张数）：characters 不得为空，至少包含一个正文登场角色；画面要求见 system 提示的「彩蛋图」一节。' : ''),
         items: {
             type: 'object',
             additionalProperties: false,

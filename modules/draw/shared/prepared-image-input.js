@@ -11,11 +11,14 @@ const compilers = { novelai: compileNovel, 'sd-webui': compileSd, comfyui: compi
 export function prepareImageInput(provider, tasks, recipe) {
     const compiledBatch = compilers[provider](tasks, recipe);
     const novel = provider === 'novelai';
-    const requests = compiledBatch.artifacts.map(({ promptData }) => ({
+    const requests = compiledBatch.artifacts.map(({ task, promptData }) => ({
         ...(novel ? { scene: promptData.scene } : { prompt: promptData.positive }),
         characterPrompts: promptData.characterPrompts,
         negativePrompt: novel ? promptData.negativePrompt : promptData.negative,
-        params: recipe.params,
+        // 彩蛋专用预设的参数覆盖；其余任务沿用批次级参数
+        params: task?.kind === 'easter_egg' && recipe.easterEggOverride?.params
+            ? recipe.easterEggOverride.params
+            : recipe.params,
     }));
     const metadata = compiledBatch.artifacts.map(({ task, promptData, continuityChars, vibeNames, providerMetadata }) => ({
         ...(provider === 'openai' ? { providerMetadata } : {}),
@@ -30,6 +33,7 @@ export function prepareImageInput(provider, tasks, recipe) {
         negativePrompt: novel ? promptData.negativePrompt : promptData.negative,
         // ComfyUI 的整图追加位（post_prompt 已被编译器拼进 positive，这里单独带上供编辑重建）
         postPrompt: task.post_prompt || '',
+        easterEgg: task.kind === 'easter_egg',
     }));
     return { compiledBatch, requests, metadata };
 }

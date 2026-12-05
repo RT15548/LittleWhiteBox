@@ -26,7 +26,13 @@ const DEFAULT_SHARED_DRAW_SETTINGS = {
     useWorldInfo: false,
     timeout: 120000,
     imageTitleMode: DEFAULT_IMAGE_TITLE_MODE,
+    // 要求出图数（全局，不跟随预设）；0 = 不指定
+    maxImages: 2,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
     plannerMaxRetries: 3,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     characterTags: [],
     characterGroups: [],
     characterGroupPresets: [],
@@ -34,8 +40,16 @@ const DEFAULT_SHARED_DRAW_SETTINGS = {
     danbooruLocalDB: false,
     // NovelAI 回复中的绘图标签是否自动排队生图；关闭后改为楼层内手动点「生成」
     autoGenerateImages: true,
+    // 要求出图数（全局，不跟随预设）；0 = 不指定
+    maxImages: 2,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     messageFilterRules: [],
     saveAsJpeg: false,
+    // 生成後自動轉存為 JPEG 以節省快取/伺服器空間（PNG→JPEG 約縮 80-90%）
+    jpegQuality: 0.8,
     autoSaveImages: false,
     // 开启“自动保存新生成的图片”的时刻；只有此后生成的图片才会自动保存，旧缓存不处理。
     autoSaveImagesSince: 0,
@@ -53,6 +67,8 @@ const NOVEL_DRAW_PROVIDER_SETTING_KEYS = new Set([
     'useImageBackendJobs',
     'insecureTLS',
     'apiPresets',
+    // novel-draw iframe 旧页用 selectedApiPresetId；新页（multimodal/public-api）用 activeApiPresetId
+    'selectedApiPresetId',
     'activeApiPresetId',
     'selectedParamsPresetId',
     'paramsPresets',
@@ -72,6 +88,8 @@ const NOVEL_DRAW_PROVIDER_SETTING_KEYS = new Set([
     'promptPresets',
     'selectedPromptPresetId',
     '_promptTemplateVersion',
+    '_proPresetVersion',
+    '_builtinPresetVersion',
 ]);
 
 let settingsCache = null;
@@ -121,7 +139,15 @@ export function normalizeSharedDrawSettings(saved = {}) {
         timeout: Number.isFinite(timeout) && timeout > 0
             ? Math.min(600000, Math.max(10000, Math.floor(timeout)))
             : DEFAULT_SHARED_DRAW_SETTINGS.timeout,
+        // maxImages 允许 0（= 不指定数量，LLM 写多少是多少），不能走 `|| 默认值` 否则 0 会被吞回默认
+        maxImages: Number.isFinite(Number(source.maxImages))
+            ? Math.max(0, Math.min(20, Math.floor(Number(source.maxImages))))
+            : DEFAULT_SHARED_DRAW_SETTINGS.maxImages,
+        easterEggEnabled: source.easterEggEnabled === true,
         plannerMaxRetries: normalizePlannerRetry({ maxRetries: source.plannerMaxRetries }).maxRetries,
+        easterEggParamsPresetId: source.easterEggParamsPresetId == null
+            ? null
+            : String(source.easterEggParamsPresetId),
         characterTags: characterLibrary.characters,
         characterGroups: characterLibrary.groups,
         characterGroupPresets: groupPresetState.presets,
@@ -130,7 +156,16 @@ export function normalizeSharedDrawSettings(saved = {}) {
         autoGenerateImages: source.autoGenerateImages !== false,
         messageFilterRules,
         imageTitleMode: normalizeImageTitleMode(source.imageTitleMode),
+        // maxImages 允许 0（= 不指定数量，LLM 写多少是多少），不能走 `|| 默认值` 否则 0 会被吞回默认
+        maxImages: Number.isFinite(Number(source.maxImages))
+            ? Math.max(0, Math.min(20, Math.floor(Number(source.maxImages))))
+            : DEFAULT_SHARED_DRAW_SETTINGS.maxImages,
+        easterEggEnabled: source.easterEggEnabled === true,
+        easterEggParamsPresetId: source.easterEggParamsPresetId == null
+            ? null
+            : String(source.easterEggParamsPresetId),
         saveAsJpeg: source.saveAsJpeg === true,
+        jpegQuality: Math.max(0.1, Math.min(1, Number(source.jpegQuality) || DEFAULT_SHARED_DRAW_SETTINGS.jpegQuality)),
         autoSaveImages: source.autoSaveImages === true,
         autoSaveImagesSince: Number.isFinite(Number(source.autoSaveImagesSince)) ? Math.max(0, Math.floor(Number(source.autoSaveImagesSince))) : 0,
         saveImagesByFolder: source.saveImagesByFolder === true,

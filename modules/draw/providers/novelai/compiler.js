@@ -6,6 +6,7 @@ import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-r
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
 import referenceContract from './character-reference-contract.cjs';
+import { EASTER_EGG_TASK_KIND } from '../../shared/scene-plan-contract.js';
 
 const MAX_SEED = 0xFFFFFFFF;
 
@@ -305,14 +306,21 @@ export function compile(scenePlan, generationRecipe) {
     if (!['new_only', 'auto_update'].includes(recipe.autoLearnMode)) {
         throw new TypeError('NovelAI generationRecipe.autoLearnMode 无效');
     }
+    if (typeof recipe.continuityEnabled !== 'boolean') {
+        throw new TypeError('NovelAI generationRecipe.continuityEnabled 必须是布尔值');
+    }
     const knownById = new Map((recipe.knownCharacters || []).map(character => [character.id, character]));
     const prepared = tasks.map((task, index) => {
-        const promptData = compileNovelPromptForTask(task, recipe);
+        // 彩蛋专用预设：按任务 kind 匹配覆盖（彩蛋恒为单张，不依赖位置），
+        // 其余任务沿用批次级 recipe，行为与旧版完全一致。
+        const override = task?.kind === EASTER_EGG_TASK_KIND ? recipe.easterEggOverride || null : null;
+        const taskRecipe = override ? { ...recipe, ...override } : recipe;
+        const promptData = compileNovelPromptForTask(task, taskRecipe);
         const continuityChars = withLibraryIdentity(task);
-        const { vibeReferences, characterReferenceFile } = selectImageReferences(continuityChars, knownById, recipe);
+        const { vibeReferences, characterReferenceFile } = selectImageReferences(continuityChars, knownById, taskRecipe);
         const image = compileNovelImageRequest({
-            ...promptData, orientation: task.orientation, params: recipe.params, vibeReferences,
-        }, recipe, normalizeSeed(recipe.seeds[index], index));
+            ...promptData, orientation: task.orientation, params: taskRecipe.params, vibeReferences,
+        }, taskRecipe, normalizeSeed(recipe.seeds[index], index));
         const artifact = {
             task,
             promptData,
@@ -325,6 +333,11 @@ export function compile(scenePlan, generationRecipe) {
                     ? task.chars
                     : [],
                 autoLearnMode: recipe.autoLearnMode,
+                continuityCharacters: recipe.continuityEnabled
+                    && task?.kind !== EASTER_EGG_TASK_KIND
+                    && Array.isArray(task?.chars)
+                    ? task.chars
+                    : [],
             },
         };
         return { artifact, item: { request: {

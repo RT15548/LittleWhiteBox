@@ -4099,6 +4099,7 @@ async function buildComfyScenePlannerOptions({
             worldbookEntries,
             // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
             maxImages: resolveEffectiveMaxImages(comfySettings, preset),
+            easterEgg: sharedDrawSettings.easterEggEnabled === true,
             maxCharactersPerImage: preset.maxCharactersPerImage || 0,
             plannerProfile: COMFY_PLANNER_PROFILE,
             plannerRetry: { maxRetries: sharedDrawSettings.plannerMaxRetries },

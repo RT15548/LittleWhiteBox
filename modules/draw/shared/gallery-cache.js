@@ -618,6 +618,8 @@ export async function storePreview(opts) {
         providerMetadata,
         presetId = '',
         vibeNames = '',
+        swipeIndex = null,
+        easterEgg = false,
     } = opts;
     const ctx = getContext();
     const resolvedChatId = String(chatId || ctx.chatId || (ctx.characterId || 'unknown'));
@@ -656,6 +658,8 @@ export async function storePreview(opts) {
                     continuityChars: Array.isArray(continuityChars) ? continuityChars : null,
                     ...(providerMetadata ? { providerMetadata } : {}),
                     vibeNames: String(vibeNames || ''),
+                    swipeIndex: Number.isFinite(Number(swipeIndex)) ? Number(swipeIndex) : null,
+                    easterEgg: easterEgg === true,
                     // Only creation grants automatic placement; a late result cannot restore it.
                     placement: attachment ?? null,
                     timestamp: Date.now(),
@@ -1920,4 +1924,42 @@ export function destroyGalleryCache() {
         db = null;
     }
     dbOpening = null;
+}
+
+// 彩蛋防撞车：取本聊天最近几次成功彩蛋的标题，供规划器避开重复题材。
+export async function getRecentEasterEggTitles({ chatId, beforeMessageId = null, limit = 10 } = {}) {
+    const database = await openDB();
+    const wantedChatId = String(chatId ?? '');
+    const before = Number(beforeMessageId);
+    const hasBefore = Number.isFinite(before);
+    return new Promise((resolve, reject) => {
+        try {
+            const seen = new Set();
+            const records = [];
+            const tx = database.transaction(DB_STORE, 'readonly');
+            const request = tx.objectStore(DB_STORE).openCursor();
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const record = cursor.value;
+                cursor.continue();
+                if (!record || record.status !== 'success') return;
+                if (record.easterEgg !== true) return;
+                if (String(record.chatId || '') !== wantedChatId) return;
+                const messageId = Number(record.messageId);
+                if (hasBefore && Number.isFinite(messageId) && messageId >= before) return;
+                const title = String(record.title || '').trim();
+                if (!title || seen.has(title)) return;
+                seen.add(title);
+                records.push({ title, timestamp: Number(record.timestamp) || 0 });
+            };
+            request.onerror = () => reject(request.error);
+            tx.oncomplete = () => resolve(records
+                .sort((a, b) => b.timestamp - a.timestamp)
+                .slice(0, Math.max(1, limit))
+                .map(item => item.title));
+        } catch (e) {
+            reject(e);
+        }
+    });
 }

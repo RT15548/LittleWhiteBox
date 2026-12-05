@@ -17,6 +17,7 @@
 import { isGenericCharacterName } from './generic-char-name.js';
 import { removeDuplicateTags } from './character-prompts.js';
 import { findEnabledCharacterForm } from './character-selection.js';
+import { EASTER_EGG_TASK_KIND } from './scene-plan-contract.js';
 
 // 只有 NovelAI 规划会注入这块，所以说明随数据走，不写进三家共用的材料说明和字段说明。
 const CONTINUITY_BLOCK_HEADER = [
@@ -210,6 +211,8 @@ export function mergePlanIntoContinuity(entries, tasks, {
     const timestamp = Number.isFinite(Number(now)) ? Number(now) : Date.now();
 
     for (const task of Array.isArray(tasks) ? tasks : []) {
+        // 彩蛋是番外，服装/场景不构成正文连续性事实，不能写进锚点。
+        if (task?.kind === EASTER_EGG_TASK_KIND) continue;
         for (const char of Array.isArray(task?.chars) ? task.chars : []) {
             const name = resolver.canonicalName(char?.name);
             if (!name || isGenericCharacterName(name)) continue;

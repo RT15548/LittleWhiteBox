@@ -1,6 +1,19 @@
 /* Single palette for drawing settings, controls and chat images. */
 :root {
     --draw-color-scheme: dark;
+    /* 深色 token 单独命名：悬浮胶囊固定用深色，不随主题切换。 */
+    --draw-dark-bg-primary: #171922;
+    --draw-dark-bg-secondary: #1c1f2a;
+    --draw-dark-bg-tertiary: #242834;
+    --draw-dark-text-primary: #d4d0c8;
+    --draw-dark-text-secondary: #aaa79f;
+    --draw-dark-text-muted: #858894;
+    --draw-dark-border: rgba(184,178,166,.15);
+    --draw-dark-border-focus: #8fb4bd;
+    --draw-dark-accent-soft: rgba(184,178,166,.09);
+    --draw-dark-success: #96b8b2;
+    --draw-dark-danger: #d88490;
+    --draw-dark-warning: #c4ad84;
     --draw-light-bg-primary: #fcfaf6;
     --draw-light-bg-secondary: #fffdf9;
     --draw-light-bg-tertiary: #f0eee8;
@@ -15,20 +28,20 @@
     --draw-light-success: #32766d;
     --draw-light-danger: #b64d5d;
     --draw-light-warning: #86672d;
-    --draw-bg-primary: #171922;
-    --draw-bg-secondary: #1c1f2a;
-    --draw-bg-tertiary: #242834;
-    --draw-bg-input: #1c1f2a;
-    --draw-text-primary: #d4d0c8;
-    --draw-text-secondary: #aaa79f;
-    --draw-text-muted: #858894;
-    --draw-border: rgba(184,178,166,.15);
-    --draw-border-focus: #8fb4bd;
+    --draw-bg-primary: var(--draw-dark-bg-primary);
+    --draw-bg-secondary: var(--draw-dark-bg-secondary);
+    --draw-bg-tertiary: var(--draw-dark-bg-tertiary);
+    --draw-bg-input: var(--draw-dark-bg-secondary);
+    --draw-text-primary: var(--draw-dark-text-primary);
+    --draw-text-secondary: var(--draw-dark-text-secondary);
+    --draw-text-muted: var(--draw-dark-text-muted);
+    --draw-border: var(--draw-dark-border);
+    --draw-border-focus: var(--draw-dark-border-focus);
     --draw-accent: #b8b2a6;
-    --draw-accent-soft: rgba(184,178,166,.09);
-    --draw-success: #96b8b2;
-    --draw-danger: #d88490;
-    --draw-warning: #c4ad84;
+    --draw-accent-soft: var(--draw-dark-accent-soft);
+    --draw-success: var(--draw-dark-success);
+    --draw-danger: var(--draw-dark-danger);
+    --draw-warning: var(--draw-dark-warning);
 }
 @media (prefers-color-scheme: light) {
     :root:not([data-draw-theme="dark"]) {
@@ -67,25 +80,27 @@
     --draw-warning: var(--draw-light-warning);
 }
 
-/* Native controls only follow our palette inside draw-owned surfaces. */
+/* Native controls only follow our palette inside draw-owned surfaces.
+   悬浮胶囊固定深色（用户要求），不随 draw 主题切换。 */
 :where(.lwb-draw-ui, .nd-float, .xb-nd-img, .xb-nd-more-menu) { color-scheme: var(--draw-color-scheme); }
+.nd-float { color-scheme: dark; }
 .nd-float {
     --nd-h: 34px;
-    --nd-bg: var(--draw-bg-secondary);
-    --nd-bg-solid: var(--draw-bg-secondary);
-    --nd-bg-hover: var(--draw-bg-tertiary);
-    --nd-bg-active: var(--draw-accent-soft);
-    --nd-border: var(--draw-border);
-    --nd-border-hover: var(--draw-border-focus);
-    --nd-border-subtle: var(--draw-border);
-    --nd-text-primary: var(--draw-text-primary);
-    --nd-text-secondary: var(--draw-text-secondary);
-    --nd-text-muted: var(--draw-text-muted);
-    --nd-text-dim: var(--draw-text-muted);
-    --nd-success: var(--draw-success);
-    --nd-warning: var(--draw-warning);
-    --nd-error: var(--draw-danger);
-    --nd-info: var(--draw-border-focus);
+    --nd-bg: var(--draw-dark-bg-secondary);
+    --nd-bg-solid: var(--draw-dark-bg-secondary);
+    --nd-bg-hover: var(--draw-dark-bg-tertiary);
+    --nd-bg-active: var(--draw-dark-accent-soft);
+    --nd-border: var(--draw-dark-border);
+    --nd-border-hover: var(--draw-dark-border-focus);
+    --nd-border-subtle: var(--draw-dark-border);
+    --nd-text-primary: var(--draw-dark-text-primary);
+    --nd-text-secondary: var(--draw-dark-text-secondary);
+    --nd-text-muted: var(--draw-dark-text-muted);
+    --nd-text-dim: var(--draw-dark-text-muted);
+    --nd-success: var(--draw-dark-success);
+    --nd-warning: var(--draw-dark-warning);
+    --nd-error: var(--draw-dark-danger);
+    --nd-info: var(--draw-dark-border-focus);
     --nd-shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.18);
     --nd-radius-sm: 6px;
     --nd-radius-md: 10px;

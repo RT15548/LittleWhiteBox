@@ -15,6 +15,7 @@ import { createSceneSource, stripScenePointMarkers } from './scene-source.js';
 import { createSubmitScenePlanTool } from './scene-plan-tool.js';
 import { parseFieldDescriptions } from './scene-plan-descriptions.js';
 import {
+    buildEasterEggSection,
     buildScenePlannerContentBlock,
     buildScenePlannerFrameText,
     buildScenePlannerGuideSection,
@@ -189,15 +190,22 @@ function combineWorldInfoEntries({ uploadedEntries = '', nativeEntries = '' } = 
     return sections.join('\n\n').trim();
 }
 
-function buildSessionLimitsLine(maxImages, maxCharactersPerImage, insertPointCount, maxPlanImages) {
+function buildSessionLimitsLine(maxImages, maxCharactersPerImage, insertPointCount, maxPlanImages, easterEgg = false) {
     const imageLimit = Number(maxImages) > 0 ? Math.floor(Number(maxImages)) : 0;
     const characterLimit = Number(maxCharactersPerImage) > 0
         ? Math.floor(Number(maxCharactersPerImage))
         : 0;
     const clauses = [];
     if (insertPointCount > 0) clauses.push(`本次正文共有 ${insertPointCount} 个可用插图点，编号范围为 1～${insertPointCount}`);
-    if (imageLimit) clauses.push(`images 必须恰好包含 ${imageLimit} 项`);
-    else if (maxPlanImages > 0) clauses.push(`images 最多包含 ${maxPlanImages} 项`);
+    if (imageLimit) {
+        clauses.push(easterEgg
+            ? `images 必须恰好包含 ${imageLimit} 项（正文插图 ${imageLimit - 1} 张 + 彩蛋 1 张，彩蛋固定为数组最后一项）`
+            : `images 必须恰好包含 ${imageLimit} 项`);
+    } else if (maxPlanImages > 0) {
+        clauses.push(easterEgg
+            ? `images 最多包含 ${maxPlanImages} 项（若提交彩蛋，彩蛋固定为数组最后一项）`
+            : `images 最多包含 ${maxPlanImages} 项`);
+    }
     if (characterLimit) clauses.push(`每项 characters 最多 ${characterLimit} 人`);
     return clauses.length ? `本次提交数量约束：${clauses.join('；')}。` : '';
 }
@@ -238,7 +246,9 @@ async function buildScenePlannerRequest(options = {}) {
         modelGuide = null,
         plannerProfile = null,
         continuityText = '',
+        easterEgg = false,
     } = options;
+    const easterEggOn = easterEgg === true;
     const profile = normalizeScenePlannerProfile(plannerProfile);
     const centerMode = profile.promptStyle === 'natural' ? 'none' : profile.centerMode === 'normalized' ? 'normalized' : 'grid';
     const sceneSource = providedSceneSource || createSceneSource(messageText);
@@ -249,14 +259,17 @@ async function buildScenePlannerRequest(options = {}) {
     if (!insertPointCount) {
         throw new ScenePlannerError('正文中没有可用的插图位置。', 'NO_INSERT_POINTS');
     }
-    const effectiveMaxImages = resolveRequestedMaxImages(maxImages);
+    const requestedMaxImages = resolveRequestedMaxImages(maxImages);
+    // 彩蛋在用户要求的张数之外额外加一张；总张数（含彩蛋）一并受后台单批容量约束。
+    const effectiveMaxImages = requestedMaxImages + (easterEggOn && requestedMaxImages > 0 ? 1 : 0);
     const requestedPlanCapacity = resolveRequestedMaxImages(maxPlanImages);
     if (requestedPlanCapacity && effectiveMaxImages > requestedPlanCapacity) {
         throw new ScenePlannerError(
-            `后台画图单批最多支持 ${requestedPlanCapacity} 张；请把本次图片数调低后重试。`,
+            `后台画图单批最多支持 ${requestedPlanCapacity} 张${easterEggOn ? '（已含彩蛋 1 张）' : ''}；请把本次图片数调低后重试。`,
             'IMAGE_LIMIT_EXCEEDED',
         );
     }
+    // 未指定张数时彩蛋占用自由规划预算的一部分（总项数仍受容量约束，末项为彩蛋）
     const effectiveMaxPlanImages = effectiveMaxImages || requestedPlanCapacity;
     const effectiveMaxCharactersPerImage = resolveEffectiveMaxCharacters(
         maxCharactersPerImage,
@@ -311,7 +324,14 @@ async function buildScenePlannerRequest(options = {}) {
                 opening: promptConfig.topSystem,
                 frame: buildScenePlannerFrameText(profile),
                 guide: buildScenePlannerGuideSection(tagGuide, profile),
-                rules: buildScenePlannerRulesSection(promptConfig.sceneRules),
+                rules: [
+                    buildScenePlannerRulesSection(promptConfig.sceneRules),
+                    easterEggOn
+                        ? buildEasterEggSection(Array.isArray(easterEggHistory)
+                            ? easterEggHistory.filter(t => typeof t === 'string' && t.trim()).slice(0, 10)
+                            : [])
+                        : '',
+                ].filter(Boolean).join('\n\n'),
                 worldInfo: buildScenePlannerWorldInfoBlock(slots.worldInfo),
                 // 无锚点时槽位传空串，{{continuity}} 行整体移除，请求结构与上游完全一致。
                 content: buildScenePlannerContentBlock(slots.characterInfo, slots.lastMessage, continuityBlock ? slots.continuity : ''),
@@ -320,6 +340,7 @@ async function buildScenePlannerRequest(options = {}) {
                     effectiveMaxCharactersPerImage,
                     insertPointCount,
                     effectiveMaxPlanImages,
+                    easterEggOn,
                 ),
             },
         });
@@ -365,6 +386,7 @@ async function buildScenePlannerRequest(options = {}) {
                 maxPlanImages: effectiveMaxPlanImages,
                 maxCharactersPerImage: effectiveMaxCharactersPerImage,
                 insertPointCount: sceneSource.points.length,
+                easterEgg: easterEggOn,
                 profile,
                 descriptions: fieldDescriptions,
             }),
@@ -375,6 +397,7 @@ async function buildScenePlannerRequest(options = {}) {
                 effectiveMaxCharactersPerImage,
                 centerMode,
                 ...(profile.promptStyle === 'natural' ? { promptStyle: 'natural' } : {}),
+                easterEgg: easterEggOn,
             },
             customTools,
             customToolSources,

@@ -41,6 +41,19 @@ loadBuildEntry('runtime/draw-settings').catch(reportBuildFailure);
 .nd-backend-status-row .btn-sm { margin-left: auto; }
 @keyframes checkBounce { 0% { transform: scale(0) rotate(-45deg); } 50% { transform: scale(1.3) rotate(0deg); } 100% { transform: scale(1) rotate(0deg); } }
 @keyframes shakeFail { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
+.nd-account-bar {
+    display: flex; align-items: flex-start; gap: 16px 28px; flex-wrap: wrap;
+    padding: 12px 16px; margin-bottom: 16px;
+    background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 10px;
+}
+.nd-account-item { display: flex; flex-direction: column; gap: 2px; min-width: 120px; }
+.nd-account-label { font-size: 11px; color: var(--text-secondary); }
+.nd-account-value { font-size: 20px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.nd-account-value.nd-account-warn { color: var(--warning); }
+.nd-account-sub { font-size: 11px; color: var(--text-muted); }
+.nd-account-sub.nd-account-error { color: var(--danger); }
+.nd-account-sub.nd-account-warn { color: var(--warning); }
+.nd-account-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: wrap; }
 .char-grid { display: flex; flex-direction: column; gap: 0; }
 .char-grid:empty { display: none; }
 .char-group-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -1068,6 +1081,24 @@ button.nd-vibe-badge:disabled { cursor: default; }
                     <h2 class="view-title">API 配置</h2>
 
                 </div>
+                <!-- 官方 API 账户余额：仅官方端点显示 -->
+                <div id="nd_account_bar" class="nd-account-bar hidden">
+                    <div class="nd-account-item">
+                        <span class="nd-account-label">点数余额（Anlas）</span>
+                        <span id="nd_account_anlas" class="nd-account-value">—</span>
+                        <span id="nd_account_anlas_sub" class="nd-account-sub"></span>
+                    </div>
+                    <div class="nd-account-item">
+                        <span class="nd-account-label">V5 剩余额度</span>
+                        <span id="nd_account_usage" class="nd-account-value">—</span>
+                        <span id="nd_account_usage_sub" class="nd-account-sub"></span>
+                    </div>
+                    <div class="nd-account-actions">
+                        <span id="nd_account_meta" class="nd-account-sub"></span>
+                        <span id="nd_account_status" class="nd-account-sub"></span>
+                        <button id="nd_account_refresh" class="btn btn-sm" type="button"><i class="fa-solid fa-rotate"></i> 刷新</button>
+                    </div>
+                </div>
                 <fieldset id="nd_api_form" class="card" style="min-width:0;margin:0;" disabled>
                     <div id="nd_api_presets" class="api-preset-list"></div>
                     <div class="form-group">
@@ -1301,6 +1332,21 @@ button.nd-vibe-badge:disabled { cursor: default; }
                         <div class="form-group">
                             <label class="form-label">每张图最大角色数</label>
                             <input id="nd_max_chars" type="number" class="input" min="0" max="10" value="0" title="0=不指定">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group" style="display:flex;align-items:center;gap:8px;">
+                            <input id="nd_easter_egg" type="checkbox" style="width:16px;height:16px;accent-color:var(--accent);">
+                            <label class="form-label" for="nd_easter_egg" style="margin:0;">彩蛋图（正文之外额外赠送一张，标题栏带「彩蛋」徽章）</label>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label">彩蛋画师串预设</label>
+                            <select id="nd_easter_egg_preset" class="input">
+                                <option value="">跟随正文当前预设</option>
+                            </select>
+                            <p class="form-hint">彩蛋图单独使用的画师串预设（画师串、模型、参数、Vibe 均跟随该预设）；留空则与正文一致。</p>
                         </div>
                     </div>
                 </div>

@@ -154,6 +154,10 @@ let state = {
     autoLearnGroupId: '',
     danbooruLocalDB: false,
     autoGenerateImages: true,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     showFloorButton: true,
     showFloatingButton: false,
     promptPresets: [],
@@ -301,6 +305,121 @@ function switchView(viewId) {
     if (viewId === 'prompts') {
         requestPromptChainPreview();
         postToParent({ type: 'GET_LAST_LLM_REQUEST' });
+    }
+    if (viewId === 'api') refreshAccountInfo();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 官方 API 账户余额
+// ═══════════════════════════════════════════════════════════════════════════
+
+const NAI_ACCOUNT_ENDPOINT = 'https://image.novelai.net/user/subscription';
+const NAI_TIER_NAMES = { 0: 'Paper', 1: 'Tablet', 2: 'Scroll', 3: 'Opus' };
+let accountInfoCache = { key: '', at: 0 };
+let accountInfoController = null;
+
+function isOfficialApiEndpoint() {
+    const raw = String($('nd_api_base_url')?.value || '').trim();
+    if (!raw) return true;
+    try {
+        const host = new URL(raw).hostname.toLowerCase();
+        return host === 'novelai.net' || host.endsWith('.novelai.net');
+    } catch {
+        return false;
+    }
+}
+
+function updateAccountBarVisibility() {
+    $('nd_account_bar')?.classList.toggle('hidden', !isOfficialApiEndpoint());
+}
+
+function setAccountHint(el, text, kind = '') {
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'nd-account-sub' + (kind ? ` nd-account-${kind}` : '');
+}
+
+function renderAccountInfo(data) {
+    const steps = data?.trainingStepsLeft || {};
+    const fixed = Number(steps.fixedTrainingStepsLeft) || 0;
+    const purchased = Number(steps.purchasedTrainingSteps) || 0;
+    const anlasEl = $('nd_account_anlas');
+    if (anlasEl) anlasEl.textContent = (fixed + purchased).toLocaleString('zh-CN');
+    setAccountHint($('nd_account_anlas_sub'),
+        `固定 ${fixed.toLocaleString('zh-CN')} · 购买 ${purchased.toLocaleString('zh-CN')}`);
+
+    const usage = data?.usage;
+    const usageEl = $('nd_account_usage');
+    const usageSub = $('nd_account_usage_sub');
+    if (usage && Number.isFinite(Number(usage.percent))) {
+        if (usageEl) {
+            usageEl.textContent = `${Math.max(0, Number(usage.percent))}%`;
+            usageEl.classList.toggle('nd-account-warn', usage.isNegative === true);
+        }
+        if (usage.isNegative) {
+            setAccountHint(usageSub, '免费额度已用尽，V5 将按 Anlas 计费', 'warn');
+        } else if (Number(usage.purchasedPercent) > 0) {
+            setAccountHint(usageSub, `含加购额度 ${Number(usage.purchasedPercent)}%`);
+        } else {
+            setAccountHint(usageSub, 'Opus 免费生成额度');
+        }
+    } else {
+        if (usageEl) {
+            usageEl.textContent = '—';
+            usageEl.classList.remove('nd-account-warn');
+        }
+        setAccountHint(usageSub, '当前账号无 V5 免费额度');
+    }
+
+    const tier = Number(data?.tier);
+    const expiresAt = Number(data?.expiresAt) * 1000;
+    const meta = [];
+    if (Number.isFinite(tier) && tier >= 0) meta.push(NAI_TIER_NAMES[tier] || `Tier ${tier}`);
+    if (data?.active === false) meta.push('已过期');
+    else if (Number.isFinite(expiresAt) && expiresAt > 0) meta.push(`有效至 ${new Date(expiresAt).toLocaleDateString('zh-CN')}`);
+    setAccountHint($('nd_account_meta'), meta.join(' · '));
+}
+
+async function refreshAccountInfo({ force = false } = {}) {
+    updateAccountBarVisibility();
+    const bar = $('nd_account_bar');
+    if (!bar || bar.classList.contains('hidden')) return;
+    const key = $('nd_api_key').value.trim();
+    if (!key) {
+        if ($('nd_account_anlas')) $('nd_account_anlas').textContent = '—';
+        if ($('nd_account_usage')) $('nd_account_usage').textContent = '—';
+        setAccountHint($('nd_account_anlas_sub'), '');
+        setAccountHint($('nd_account_usage_sub'), '');
+        setAccountHint($('nd_account_meta'), '');
+        setAccountHint($('nd_account_status'), '填写 API Key 后显示');
+        return;
+    }
+    const now = Date.now();
+    if (!force && accountInfoCache.key === key && now - accountInfoCache.at < 30000) return;
+    accountInfoController?.abort();
+    const controller = new AbortController();
+    accountInfoController = controller;
+    setAccountHint($('nd_account_status'), '读取中...');
+    try {
+        const res = await fetch(NAI_ACCOUNT_ENDPOINT, {
+            headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+            signal: controller.signal,
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch {}
+        if (!res.ok) throw new Error(data?.message || `HTTP ${res.status}`);
+        if (!data) throw new Error('返回数据为空');
+        accountInfoCache = { key, at: Date.now() };
+        renderAccountInfo(data);
+        setAccountHint($('nd_account_status'), '');
+    } catch (err) {
+        if (err?.name === 'AbortError') return;
+        if ($('nd_account_anlas')) $('nd_account_anlas').textContent = '—';
+        if ($('nd_account_usage')) $('nd_account_usage').textContent = '—';
+        setAccountHint($('nd_account_status'), `读取失败：${err?.message || '网络错误'}`, 'error');
+    } finally {
+        if (accountInfoController === controller) accountInfoController = null;
     }
 }
 
@@ -3720,7 +3839,17 @@ function applyStateToUI() {
         $('nd_continuity_enabled').checked = state.continuityEnabled !== false;
         continuityMemoryPanel?.setScanLimits({ maxFloors: state.continuityMaxFloors, maxEntries: state.continuityMaxEntries });
         $('nd_auto_generate_images').checked = state.autoGenerateImages !== false;
+        if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled === true;
+        if ($('nd_easter_egg_preset')) {
+            $('nd_easter_egg_preset').innerHTML = '<option value="">跟随正文当前预设</option>'
+                + (state.paramsPresets || []).map(p => `<option value="${p.id}">${escapeHtml(p.name || p.id)}</option>`).join('');
+            $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
+        }
         renderFilterRules(state.messageFilterRules);
+        if ($('view-api')?.classList.contains('active')) {
+            updateAccountBarVisibility();
+            refreshAccountInfo();
+        }
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
     }
@@ -5361,6 +5490,17 @@ window.addEventListener('message', event => {
             continuityMemoryPanel?.render(data);
             break;
 
+        case 'STATE_PATCH':
+            if (data.patch?.easterEggEnabled != null) {
+                state.easterEggEnabled = data.patch.easterEggEnabled === true;
+                if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled;
+            }
+            if (data.patch?.easterEggParamsPresetId !== undefined) {
+                state.easterEggParamsPresetId = data.patch.easterEggParamsPresetId || null;
+                if ($('nd_easter_egg_preset')) $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
+            }
+            break;
+
         case 'GROUP_PRESET_CONTEXT':
             // 聊天切换后宿主推来的轻量更新：只刷新“当前聊天”相关的数据，不动其它状态。
             if (Array.isArray(data.activeAvatars)) state.activeAvatars = data.activeAvatars;
@@ -5703,6 +5843,10 @@ function initializePage() {
         submitApiConfig();
     });
 
+    $('nd_api_base_url').addEventListener('input', updateAccountBarVisibility);
+    $('nd_api_base_url').addEventListener('change', () => refreshAccountInfo({ force: true }));
+    $('nd_account_refresh').addEventListener('click', () => refreshAccountInfo({ force: true }));
+
     $('nd_send_mode_group').querySelectorAll('.nd-mode-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
             if (apiPresetBar?.isBusy()) return;
@@ -5996,6 +6140,21 @@ function initializePage() {
         const mode = $('nd_image_title_mode').value;
         state.imageTitleMode = mode;
         postToParent({ type: 'SAVE_IMAGE_TITLE_MODE', imageTitleMode: mode });
+    });
+
+    // 彩蛋图开关：切换即保存
+    $('nd_easter_egg')?.addEventListener('change', () => {
+        const enabled = $('nd_easter_egg').checked;
+        state.easterEggEnabled = enabled;
+        postToParent({ type: 'SAVE_EASTER_EGG', easterEggEnabled: enabled });
+    });
+
+    // 彩蛋画师串预设：切换即保存
+    $('nd_easter_egg_preset')?.addEventListener('change', () => {
+        if (suppressChangeEvents) return;
+        const id = $('nd_easter_egg_preset').value || '';
+        state.easterEggParamsPresetId = id || null;
+        postToParent({ type: 'SAVE_EASTER_EGG_PRESET', easterEggParamsPresetId: id || null });
     });
 
     // JPEG applies to new images only; wait for the host receipt before re-enabling the control.
