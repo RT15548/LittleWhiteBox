@@ -3219,6 +3219,7 @@ function openGalleryModalFromCache(charName, slotId) {
 let galleryModalOpener = null;
 function closeGalleryModal() {
     galleryPrompt.close();
+    resetCopyPlaceholderLabel();
     $('nd_gallery_modal').classList.remove('visible');
     galleryModalOpener?.focus?.({ preventScroll: true });
     galleryModalOpener = null;
@@ -3317,6 +3318,9 @@ function renderModalContent() {
     if (!images.length) return;
     const current = images[currentIndex];
     galleryPrompt.selected(current.imgId);
+    // 换图 / 换图组后占位符变了：把“已复制”的反馈收回去，也不让旧提示留在按钮上。
+    resetCopyPlaceholderLabel();
+    $('nd_modal_copy_placeholder').hidden = !modalData.slotId;
     // 同一张图（例如保存后 savedUrl 变了）不重设 src，避免大图重新加载闪一下。
     const imgEl = $('nd_modal_img');
     const imgKey = String(current.imgId ?? '');
@@ -3351,6 +3355,63 @@ function renderModalContent() {
     const when = new Date(current.timestamp);
     $('nd_modal_date').textContent = when.toLocaleString();
     if (Number.isFinite(when.getTime())) $('nd_modal_date').dateTime = when.toISOString();
+}
+
+// ── 复制占位符 ────────────────────────────────────────────────────────────
+// 占位符就是聊天记录里那串 [image:slot-…]。复制走以后可以粘到自己想放这张图的位置，
+// 也让“这张图对应哪个槽位”不用再去楼层里翻。
+
+const COPY_PLACEHOLDER_COPY = Object.freeze({
+    idle: '复制占位符',
+    copied: '已复制',
+    failed: '复制失败，请从楼层里抄写',
+});
+
+let copyPlaceholderResetTimer = 0;
+
+function setCopyPlaceholderLabel(text) {
+    const label = $('nd_modal_copy_placeholder_label');
+    if (label) label.textContent = text;
+}
+
+function resetCopyPlaceholderLabel() {
+    clearTimeout(copyPlaceholderResetTimer);
+    copyPlaceholderResetTimer = 0;
+    setCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.idle);
+}
+
+function flashCopyPlaceholderLabel(text) {
+    resetCopyPlaceholderLabel();
+    setCopyPlaceholderLabel(text);
+    copyPlaceholderResetTimer = setTimeout(resetCopyPlaceholderLabel, 1600);
+}
+
+// iframe 里 navigator.clipboard 可能拿不到（非安全上下文 / 权限被拒），退回选中复制。
+async function writeClipboardText(text) {
+    if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0;';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand?.('copy');
+    area.remove();
+    if (!ok) throw new Error('clipboard_unavailable');
+}
+
+function copyCurrentPlaceholder() {
+    const text = modalData.slotId ? `[image:${modalData.slotId}]` : '';
+    if (!text) return;
+    writeClipboardText(text)
+        .then(() => flashCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.copied))
+        .catch(error => {
+            console.warn({ source: import.meta.url, operation: 'copyGalleryPlaceholder' }, error);
+            flashCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.failed);
+        });
 }
 
 // 删除一张图后的本地处理：移除对应的图组 / 版本，并让随后到的 CACHE_DATA（张数少一）不被当成“数据变了”而整体重载。
@@ -6097,6 +6158,7 @@ function initializePage() {
     $('nd_modal_next').addEventListener('click', () => stepGallerySlot(1));
 
     $('nd_modal_prompt').addEventListener('click', openPromptModal);
+    $('nd_modal_copy_placeholder').addEventListener('click', copyCurrentPlaceholder);
 
     document.addEventListener('keydown', e => {
         if (!$('nd_gallery_modal').classList.contains('visible')) return;
