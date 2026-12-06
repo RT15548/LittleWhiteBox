@@ -3,6 +3,7 @@ import { extensionFolderPath } from '../../core/constants.js';
 import { readBuildManifest } from '../../core/build-assets.js';
 import { isTrustedMessage, postToIframe } from '../../core/iframe-messaging.js';
 import { buildEbookFrameConfig, saveEbookAgentConfig } from './host/assistant-config.js';
+import { onSharedAgentSettingsSaved } from '../agent-core/settings-repository.js';
 import { buildImportMaterial } from './host/import-materials.js';
 import {
     exportPortablePreviewsForSlots,
@@ -570,8 +571,12 @@ function installMessageHandler() {
     messageHandlerInstalled = true;
 }
 
+let unsubscribeSettings;
 export async function initEbook() {
     installMessageHandler();
+    unsubscribeSettings ??= onSharedAgentSettingsSaved((config, source) => {
+        if (frameReady && source !== 'ebook') postToFrame('xb-ebook:shared-settings-saved', { config });
+    });
     window.xiaobaixEbook = {
         open: openEbook,
         openSettings: openEbookSettings,
@@ -581,6 +586,8 @@ export async function initEbook() {
 }
 
 export function cleanupEbook() {
+    unsubscribeSettings?.();
+    unsubscribeSettings = undefined;
     closeEbook();
 }
 

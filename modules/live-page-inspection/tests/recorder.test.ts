@@ -55,3 +55,14 @@ test('read-only page tool is enabled by its skill and reports cancellation hones
     assert.equal(toolOutcome({ error: 'tool_aborted' }, TOOL_NAMES.INSPECT_PAGE).status, 'stopped');
     assert.equal(toolOutcome({ error: 'tool_timeout' }, TOOL_NAMES.INSPECT_PAGE).status, 'failed');
 });
+
+test('the wire schema advertises screenshot targets only to a vision-enabled preset', () => {
+    for (const imageInput of [false, true]) {
+        const tool = getAssistantToolDefinitions({ imageInput, skillIds: [LIVE_PAGE_SKILL.id] }).find(tool => tool.function.name === TOOL_NAMES.INSPECT_PAGE);
+        const fields = tool.function.parameters.properties;
+        assert.equal(fields.action.enum.includes('screenshot'), imageInput);
+        assert.equal(Object.hasOwn(fields, 'path'), imageInput);
+        assert.equal(Object.hasOwn(fields, 'viewportOffset'), imageInput);
+        assert.ok(fields.action.enum.includes('dom'));
+    }
+});

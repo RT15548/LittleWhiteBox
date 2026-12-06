@@ -6,6 +6,110 @@ import { createRequestImageProjection, imageDataUrl } from '../app-src/runtime/r
 import { TOOL_NAMES, TOOL_DEFINITIONS, formatToolResultDisplay } from '../app-src/tooling.js';
 import { SUMMARY_TOOLS } from '../app-src/runtime/summary-request.js';
 import { summaryResult, summarySource } from './helpers/summary.js';
+import { currentCheckpoint, currentHistorySummary, rewindUserTurn } from '../app-src/state/compaction-history.js';
+import { projectTaskPlan } from '../app-src/state/task-plan.js';
+import { GoogleAdapter } from '../../agent-core/adapters/google.js';
+import { AnthropicAdapter } from '../../agent-core/adapters/anthropic.js';
+import { buildNativeMessages } from '../../agent-core/adapters/openai-compatible.js';
+
+// Acceptance: compaction, reloading the saved projection, and reroll agree on
+// the exact plan without extra requests or a broken call/result pair (cost / lost work).
+for (const retain of [false, true]) test(`a plan ${retain ? 'retained in history' : 'archived'} survives consecutive compactions and rewinds to the prior turn`, async t => {
+    t.mock.method(console, 'info', () => {});
+    const original = [{ content: '核对旧草稿', status: 'in_progress' }];
+    const latest = [{ content: '核对旧草稿', status: 'completed' }, { content: '修改开场白', status: 'in_progress' }];
+    const pair = (id, name, args, result) => [
+        { role: 'assistant', content: '', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] },
+        { role: 'tool', toolCallId: id, toolName: name, content: JSON.stringify(result) },
+    ];
+    const write = (id, steps) => pair(id, TOOL_NAMES.PLAN_WRITE, { steps }, { ok: true });
+    const large = id => pair(id, TOOL_NAMES.READ, { filePath: 'local/data.txt' }, { content: 'input '.repeat(6000) });
+    const evidence = pair('kept', TOOL_NAMES.READ, { filePath: 'local/result.txt' }, { content: 'verified fact' });
+    const [latestCall, latestReceipt] = write('new', latest);
+    const [pairedRead, pairedReceipt] = pair('paired', TOOL_NAMES.READ, {}, { content: 'paired evidence' });
+    latestCall.toolCalls.push(...pairedRead.toolCalls);
+    const mixed = [latestCall, latestReceipt, pairedReceipt];
+    const pinned = { role: 'user', content: '现在继续做开场。' };
+    const state = { compactions: [], messages: [
+        { role: 'user', content: '请核对草稿。' }, ...write('old', original), pinned,
+        ...(retain ? [...large('big'), ...mixed] : [...mixed, ...large('big')]), ...evidence,
+    ] };
+    const requests = [], sources = [];
+    let saved;
+    const runtime = createAssistantRuntime({
+        state, TOOL_NAMES, TOOL_DEFINITIONS, pendingToolCalls: new Map(), pendingApprovals: new Map(),
+        render() {}, persistSession() { saved = structuredClone({ messages: state.messages, compactions: state.compactions }); }, showToast() {},
+        buildUserContentParts: m => m.content, buildTextWithAttachmentSummary: text => text,
+        normalizeAttachments: () => [], normalizeThoughtBlocks: () => [], normalizeSlashSkillTrigger: () => '',
+        describeError: error => error.message, createRequestId: () => 'plan-fixture', formatToolResultDisplay,
+        getToolDefinitions: () => TOOL_DEFINITIONS.filter(tool => [TOOL_NAMES.PLAN_WRITE, TOOL_NAMES.READ].includes(tool.function.name)),
+        getActiveProviderConfig: () => ({ provider: 'openai-compatible', maxTokens: 1000 }),
+        SYSTEM_PROMPT: 'Fixture', HISTORY_SUMMARY_PREFIX: 'Memory',
+        MAX_CONTEXT_TOKENS: 15000, SUMMARY_TRIGGER_TOKENS: 5000, REQUEST_TIMEOUT_MS: 1200,
+        isAbortError: error => error.name === 'AbortError',
+        createAdapter: () => ({ async chat(request) {
+            if (request.tools.some(tool => tool.function.name === SUMMARY_TOOLS.submit)) {
+                sources.push(summarySource(request));
+                return summaryResult('The relevant findings are saved.');
+            }
+            requests.push(structuredClone(request.messages));
+            return { text: '接着完成开场。' };
+        } }),
+    });
+    const run = async () => {
+        state.activeRun = { id: 'plan-fixture', controller: new AbortController(), toolRequestIds: new Set() };
+        await runtime.runAssistantLoop(state.activeRun);
+    };
+    await run();
+    const first = requests[0];
+    const planText = request => request.filter(m => m.role === 'user').map(m => m.content).join('\n');
+    assert.equal(planText(first).includes('修改开场白'), !retain);
+    assert.equal(first.some(m => m.tool_calls?.some(call => call.id === 'new')), retain);
+    assert.equal(first.some(m => m.role === 'tool' && m.tool_call_id === 'new'), retain);
+    assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).steps, latest);
+    assert.equal(JSON.stringify(first).match(/修改开场白/g)?.length, 1);
+    state.messages.push(...large('another'), ...pair('after', TOOL_NAMES.READ, {}, { content: 'fresh evidence' }));
+    await run();
+    assert.equal(requests.length, 2);
+    assert.equal(state.compactions.length, 2);
+    assert.equal(JSON.stringify(requests[1]).match(/修改开场白/g)?.length, 1);
+    assert.ok(planText(requests[1]).includes('修改开场白'));
+    const toolIndex = requests[1].findIndex(m => m.role === 'tool');
+    assert.equal(requests[1][toolIndex - 1].tool_calls[0].id, requests[1][toolIndex].tool_call_id);
+    const config = { provider: 'openai-compatible', apiKey: 'fixture', model: 'fixture', maxTokens: 1000 };
+    const request = { messages: requests[1], systemPrompt: 'Fixture',
+        tools: TOOL_DEFINITIONS.filter(tool => tool.function.name === TOOL_NAMES.READ), maxTokens: config.maxTokens };
+    const google = new GoogleAdapter({ ...config, model: 'gemini-3-flash-preview' }).buildChatPayload(request);
+    const claude = new AnthropicAdapter({ ...config, model: 'claude-sonnet-4-5' }).buildRequestBody(request);
+    const openai = buildNativeMessages(request);
+    for (const payload of [google, claude.messages, openai]) {
+        assert.equal(JSON.stringify(payload).match(/修改开场白/g)?.length, 1);
+    }
+    assert.equal(google.createPayload.history.at(-1).parts.at(-1).functionCall.name, TOOL_NAMES.READ);
+    assert.equal(google.sendPayload.message[0].functionResponse.name, TOOL_NAMES.READ);
+    assert.equal(claude.messages.at(-2).content.at(-1).id, claude.messages.at(-1).content[0].tool_use_id);
+    assert.equal(openai.at(-2).tool_calls[0].id, openai.at(-1).tool_call_id);
+    assert.ok(sources.every(source => !source.includes('PlanWrite') && !source.includes('修改开场白')));
+    assert.ok(sources.some(source => source.includes('paired evidence')));
+    Object.assign(state, saved);
+    assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).steps, latest);
+    Object.assign(state, rewindUserTurn(state, state.messages.findIndex(m => m.role === 'user'), true));
+    assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).steps, original);
+    assert.match(planText(runtime.toProviderMessages()), /核对旧草稿/);
+    assert.doesNotMatch(planText(runtime.toProviderMessages()), /修改开场白/);
+});
+
+test('a reroll after archiving only current-turn work keeps the earlier summary and plan', () => {
+    const plan = { steps: [{ content: '核对进度', status: 'in_progress' }] };
+    const old = { summary: 'Prior verified facts.', plan };
+    const state = {
+        messages: [{ role: 'user', content: '继续', compactionEpoch: 1 }],
+        compactions: [old, { summary: 'Current work now rewritten.', turnStart: { archivedSkillIds: [] } }],
+    };
+    const rewound = rewindUserTurn(state, 0, true);
+    assert.equal(currentHistorySummary(rewound), old.summary);
+    assert.deepEqual(projectTaskPlan(rewound.messages, currentCheckpoint(rewound).plan).steps, plan.steps);
+});
 
 // Contract: changing the main reply budget must not buy extra summaries on an independent API (cost).
 test('independent compaction uses the selected reply budget for all summary chunks', async () => {

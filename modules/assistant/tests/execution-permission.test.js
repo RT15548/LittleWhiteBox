@@ -23,7 +23,7 @@ function harness(t, { mode, role = 'main', approve = true, nextMode }) {
     t.mock.method(globalThis, 'fetch', async () => Response.json(manifest));
     const run = { id: 'permissions', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
     const state = { permissionMode: mode, activeRun: run, messages: [{ role: 'user', content: 'Inspect the isolated fixture.' }], archivedTurnCount: 0,
-        archivedSkillIds: role === 'delegate' ? ['builtin-planning'] : [] };
+    };
     const approvals = [], dispatched = [], requests = [], pendingApprovals = new Map(), pendingToolCalls = new Map();
     const ctx = { chatMetadata: { count: 0 } };
     const queues = { main: role === 'main' ? operations() : [tool(TOOL_NAMES.DELEGATE_RUN, { task: 'Inspect fixture' }), done],

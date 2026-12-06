@@ -22,6 +22,8 @@ import { ITEM_KINDS } from '../../../card-workspace/item-document.js';
 import { COPY as CARD_COPY } from '../../../card-workspace/copy.js';
 import { updateWorkspaceChildren } from './workspace-dom.js';
 import { clearWorkspaceImagePreview, showWorkspaceImagePreview } from './workspace-image-preview.js';
+import { isPreviewFile, mountHtmlPreview } from './html-preview.js';
+import { PAGE_VIEW_COPY } from '../../../live-page-inspection/page-view-copy.js';
 import { closeDetachedWorkspaceMenu, isWorkspaceMenuOpen, toggleWorkspaceMenu } from './workspace-menu.js';
 
 function createActionButton({ action, icon, label, onClick, disabled = false, pressed, className = '' }) {
@@ -605,6 +607,8 @@ function renderWorkspaceViewer(container, options) {
     const file = selectedMatch.file;
     const path = file.path;
     const isImage = file.kind === 'image';
+    const isHtml = activePanelMode === 'workspace' && isPreviewFile(path);
+    const previewHtml = isHtml && workspaceState.viewerMode === 'current';
     const changed = isLocalSourceFileModified(file);
     const showDiff = workspaceState.viewerMode === 'diff' && changed;
 
@@ -651,6 +655,10 @@ function renderWorkspaceViewer(container, options) {
     viewerHeader.appendChild(viewerInfo);
 
     const actions = [
+        ...(isHtml ? [
+            { action: 'html-source', label: PAGE_VIEW_COPY.source, pressed: !previewHtml && !showDiff, onClick: () => onSetViewerMode('source') },
+            { action: 'html-preview', label: PAGE_VIEW_COPY.preview, pressed: previewHtml, onClick: () => onSetViewerMode('current') },
+        ] : []),
         ...(isItem ? [
             { action: 'item-body', label: description.kind === 'tasks' ? CARD_COPY.script : description.kind === 'regex' ? CARD_COPY.replacement : CARD_COPY.body,
                 pressed: !showDiff && !!projection && workspaceState.viewerMode !== 'settings', onClick: () => onSetViewerMode('current') },
@@ -683,6 +691,17 @@ function renderWorkspaceViewer(container, options) {
     }
 
     renderSaveNotice(viewer, { editorDraft, savedFileExists, onResolveConflict });
+    if (previewHtml) {
+        // Reattach this file's editor on return to source, preserving selection and undo.
+        if (container.__xbWorkspaceEditorCache?.path !== path) destroyWorkspaceEditorCache(container);
+        const mount = document.createElement('div');
+        mount.setAttribute('data-workspace-html-preview', '');
+        viewer.appendChild(mount);
+        nextViewer.appendChild(viewer);
+        updateWorkspaceChildren(container, nextViewer);
+        mountHtmlPreview(container.querySelector('[data-workspace-html-preview]'), file);
+        return;
+    }
     if (projectionError) {
         const notice = document.createElement('p');
         notice.className = 'xb-assistant-workspace-save-notice';

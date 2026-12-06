@@ -13,7 +13,7 @@ export async function loadWorkspaceHostTools() {
         './shared/local-workspace-kernel.js', '../agent-core/tools/apply-patch.js',
         '../agent-core/tools/apply-patch-execution.js', './shared/workspace-protocol.js',
         './shared/read-window.js', './shared/lookup-scope.js',
-        '../card-workspace/paths.js', '../agent-core/runtime/ordered-concurrent-read.js',
+        '../card-workspace/paths.js', '../card-workspace/files.js', '../agent-core/runtime/ordered-concurrent-read.js',
         '../../shared/common/async-errors.js',
         '../../shared/common/json-candidate.js',
         './shared/permission-settings.js',

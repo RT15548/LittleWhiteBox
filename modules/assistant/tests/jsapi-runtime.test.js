@@ -6,9 +6,14 @@ import { setImmediate } from 'node:timers';
 import * as runtimeModule from '../runtime-src/jsapi-runtime.js';
 import { JSAPI_ABORTED, JSAPI_CANCEL_NOTICE } from '../shared/jsapi-contract.js';
 import { toolOutcome } from '../app-src/ui/tool-activity.js';
+import { TOOL_RESULT_PAGE_CHARS } from '../../agent-core/runtime/tool-result-pages.js';
+import { createWebResults } from '../../agent-core/runtime/web-results.js';
+import { projectToolFailure } from '../app-src/runtime/tool-failure.js';
 import { createHostToolRequestController } from '../app-src/runtime/host-tool-requests.js';
 import { executeJavaScriptApi } from '../runtime-src/jsapi-execution.js';
 import { parseJavaScriptApi } from '../runtime-src/jsapi-analysis.js';
+import { withAuthoringJsApiManifest } from '../shared/authoring-jsapi.js';
+import { checkJavaScriptSyntax } from '../../../shared/common/script-syntax.js';
 
 // 验收契约（只覆盖高代价边界）：
 // 正常读写与原生 JS 语义一致，真正修改不冒充只读；代价：协议错误、越权修改。
@@ -48,6 +53,28 @@ test('syntax failures retain the location in the authored body', () => {
         assert.equal(error.loc.line, 2); assert.equal(error.loc.column, 10);
         assert.equal(error.pos, 23); return true;
     });
+});
+
+test('checking card source uses its selected JS grammar without running it', () => {
+    assert.deepEqual(checkJavaScriptSyntax('throw Error("must not run");'), { ok: true });
+    assert.deepEqual(checkJavaScriptSyntax('export const x = 1;', 'module'), { ok: true });
+    assert.equal(checkJavaScriptSyntax('export const x = 1;', 'script').ok, false);
+    assert.deepEqual(checkJavaScriptSyntax('return await read();', 'body'), { ok: true });
+    const invalid = checkJavaScriptSyntax('return;\nconst x=;', 'body');
+    assert.equal(invalid.ok, false);
+    assert.deepEqual([invalid.line, invalid.column], [2, 9]);
+});
+
+test('body diagnostics match strict execution and point inside the submitted source, including EOF', async () => {
+    for (const [source, line, column] of [['const x = (', 1, 12], ['return (\r\n1 +', 2, 4],
+        ['const n = 010; return n;', 1, 11], ['with ({}) {}', 1, 1]]) {
+        const diagnostic = checkJavaScriptSyntax(source, 'body');
+        assert.deepEqual([diagnostic.ok, diagnostic.line, diagnostic.column], [false, line, column], source);
+        await assert.rejects(executeJavaScriptApi(source, { ctx: {}, st: {} }), SyntaxError);
+    }
+    assert.equal(checkJavaScriptSyntax('const n = 010;', 'script').ok, true);
+    assert.equal(checkJavaScriptSyntax('return await Promise.resolve(10);', 'body').ok, true);
+    assert.equal(await executeJavaScriptApi('return await Promise.resolve(10);', { ctx: {}, st: {} }).then(r => r.result), 10);
 });
 
 test('script exceptions preserve null and undefined instead of replacing them with wrapper failures', async () => {
@@ -134,6 +161,25 @@ test('deletion, mutation helpers, aliases, callbacks and destructuring cannot be
     assert.equal(analyze('return ctx.chat.map(ctx.getTokenCount);').requestKind, 'read');
     assert.equal(analyze('return ctx.chat.map(ctx.customCallback);').requestKind, 'unknown');
     assert.equal(analyze('return ctx.chat.map(message => message.mes);').requestKind, 'read');
+});
+
+test('checking workspace text and filenames is read-only; saving or invoking an effectful callback is not', () => {
+    const api = withAuthoringJsApiManifest(manifest);
+    const kind = code => runtimeModule.analyzeJavaScriptApiRequest({ code, manifest: api }).requestKind;
+    assert.equal(kind('const source = await st.workspace.read("local/a.svg"); return source.includes("IH-COPY");'), 'read');
+    assert.equal(kind('const names = await st.workspace.list(); return names.includes("local/a.svg");'), 'read');
+    assert.equal(kind('return await st.workspace.write([{path:"local/a.svg",content:"x"}]);'), 'effect');
+    assert.equal(kind('return (await st.workspace.list()).map(ctx.saveMetadata);'), 'effect');
+    assert.equal(kind('return (await st.workspace.list()).map(ctx.unknownCallback);'), 'unknown');
+    for (const method of ['filter', 'some', 'find']) {
+        assert.equal(kind('const paths=await st.workspace.list(); return paths.' + method + '(p=>p.endsWith(".svg"));'), 'read');
+        assert.equal(kind('return (await st.workspace.list()).' + method + '(p=>p.endsWith(".svg"));'), 'read');
+    }
+    assert.equal(kind('return (await st.workspace.list()).filter(p=>st.workspace.write([{path:p,content:"x"}]));'), 'effect');
+    assert.equal(kind('return (await st.workspace.list()).filter(p=>ctx.custom(p));'), 'unknown');
+    assert.equal(kind('const paths=await st.workspace.list(); const alias=paths; alias[0]=ctx.chatMetadata; return paths.some(p=>p.endsWith("x"));'), 'unknown');
+    assert.equal(kind('const pending=st.workspace.list(); const paths=await pending; const alias=await pending; alias[0]=ctx.chatMetadata; return paths.some(p=>p.endsWith("x"));'), 'unknown');
+    assert.equal(kind('return ctx.chat.filter(p=>p.endsWith(".svg"));'), 'unknown');
 });
 
 test('known read promises stay read through callbacks without admitting writes or unknown thenables', () => {
@@ -277,10 +323,35 @@ async function loadHost(ctx) {
     const selected=ast.body.filter(node=>node.type==='FunctionDeclaration' && needed.has(node.id.name));
     assert.equal(selected.length,needed.size);
     // eslint-disable-next-line no-new-func -- Execute the actual host functions with isolated dependencies.
-    return new Function('loadJsApiManifest','loadJsApiRuntimeModule','getContext','buildDocumentedJsApiNamespace','MAX_JSAPI_RETURN_CHARS',
+    return new Function('loadJsApiManifest','loadJsApiRuntimeModule','getContext','buildDocumentedJsApiNamespace','MAX_JSAPI_RETURN_CHARS','TOOL_RESULT_PAGE_CHARS',
         selected.map(node=>source.slice(node.start,node.end)).join('\n')+'\nreturn runJavaScriptApi;')(
-        async()=>manifest,async()=>runtimeModule,()=>ctx,()=>({}),50*1024);
+        async()=>manifest,async()=>runtimeModule,()=>ctx,()=>({}),50*1024,TOOL_RESULT_PAGE_CHARS);
 }
+
+// A failed long script may already have saved. Its first receipt must distinguish that from a preflight refusal (duplicate writes).
+test('long scripts keep execution evidence and recovery advice ahead of paged diagnostics', async () => {
+    const results = createWebResults(() => 'js');
+    let writes = 0;
+    const host = await loadHost({ saveMetadata() { writes++; } });
+    const padding = '/*' + 'x'.repeat(TOOL_RESULT_PAGE_CHARS * 2) + '*/';
+    const execute = async code => projectToolFailure(results, await host(args(padding + code)));
+    const refused = await execute('ctx.saveMetadata();');
+    assert.equal(refused.executed, false);
+    assert.equal(writes, 0);
+    const missing = await execute('ctx.saveMetadata(); if(false) return 1;');
+    assert.equal(writes, 1);
+    assert.equal(missing.execution.errorCode, 'jsapi_result_missing');
+    assert.ok(missing.note);
+    assert.ok(JSON.stringify(missing).length < TOOL_RESULT_PAGE_CHARS);
+    const thrown = await execute('ctx.saveMetadata(); throw new Error("E".repeat(50000)); return 1;');
+    assert.equal(writes, 2);
+    assert.equal(thrown.note, missing.note);
+    assert.equal(thrown.execution.errorCode, 'jsapi_execution_failed');
+    assert.ok(thrown.data.nextOffset);
+    assert.ok(!JSON.stringify(thrown).includes(padding));
+    assert.equal(results.read({ reference: thrown.data.reference, offset: thrown.data.nextOffset }).ok, true);
+    assert.equal(writes, 2);
+});
 
 test('real host reads only requested chat data and carries cancellation into the executor', async () => {
     let reads=0,writes=0;

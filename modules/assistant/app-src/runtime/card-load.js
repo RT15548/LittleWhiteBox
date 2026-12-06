@@ -2,6 +2,7 @@ import { CARD_SKILL, CARD_FILES } from '../../../card-workspace/assistant-contra
 import { loadedSkillIds } from '../../shared/skill-tools.js';
 import { COMPOSER_COPY } from '../ui/composer-copy.js';
 import { callReadableWorkspaceTool } from '../../shared/workspace-tool-paths.js';
+import { projectToolFailure } from './tool-failure.js';
 
 // Record a confirmed manual reload using the same paired receipts as tool calls.
 export async function loadCardIntoConversation(run, { state, appendMessage, callHostTool, openCard, buildToolFailureResult, createRequestId, persistSession, render, setToolActivity }) {
@@ -21,6 +22,7 @@ export async function loadCardIntoConversation(run, { state, appendMessage, call
         } catch (error) {
             result = buildToolFailureResult(name, args, error);
         }
+        result = projectToolFailure(null, result);
         appendMessage({ role: 'tool', toolCallId: call.id, toolName: name, content: JSON.stringify(result) });
         const saved = await persistSession();
         if (saved?.ok === false) throw new Error(saved.error);

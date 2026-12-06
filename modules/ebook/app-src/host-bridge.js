@@ -89,6 +89,10 @@ export function createEbookHostBridge(options = {}) {
             if (event.origin !== window.location.origin || event.source !== parent) return;
             const data = event.data || {};
             if (data.source !== hostSource) return;
+            if (data.type === 'xb-ebook:shared-settings-saved') {
+                handlers.onSharedSettings?.(data.payload.config);
+                return;
+            }
             if (data.type === 'xb-ebook:config') {
                 const hostRequestHeaders = data.payload?.hostRequestHeaders && typeof data.payload.hostRequestHeaders === 'object'
                     ? data.payload.hostRequestHeaders

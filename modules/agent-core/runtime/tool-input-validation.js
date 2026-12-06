@@ -71,7 +71,7 @@ export function collectToolInputIssues(value, schema, path = '') {
             else if (schema.additionalProperties === false) issue('unknown_field', fieldPath(key), { fields: Object.keys(properties) });
         }
     } else if (typeof value === 'string') {
-        const length = [...value].length;
+        const length = schema.minLength !== undefined || schema.maxLength !== undefined ? [...value].length : 0;
         if (length < (schema.minLength ?? 0) || length > (schema.maxLength ?? Infinity)
             || schema.pattern && !new RegExp(schema.pattern, 'u').test(value)) issue('invalid_value');
     } else if (typeof value === 'number') {

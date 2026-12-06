@@ -27,16 +27,34 @@ function decodeName(segment) {
     }
 }
 
+const encodeSegment = text => encodeURIComponent(text).replace(/\.\./g, '%2E%2E');
+// "%!" cannot begin an encoded card name. It quotes a literal imported
+// segment that would otherwise resolve to a different stored file.
+const LITERAL = '%!';
+
+export function hasLiteralCardSegments(publicPath) {
+    return publicPath.startsWith(CARD_ROOT) && publicPath.includes('/' + LITERAL);
+}
+
+export function decodeCardKey(segment) {
+    const name = decodeName(segment);
+    return encodeURIComponent(name) === segment ? name : null;
+}
+
 // Public paths keep Unicode and spaces readable, but preserve separators and
 // literal percent signs as escapes so that distinct names remain distinct.
 export function readableCardWorkspacePath(path) {
-    return mapCardSegments(path, segment => decodeName(segment)
-        .replace(/[%/\\\x00-\x1f\x7f]/g, character => encodeURIComponent(character)).replace(/\.\./g, '%2E%2E')).join('/');
+    return mapCardSegments(path, segment => {
+        const name = decodeName(segment);
+        if (encodeSegment(name) !== segment) return LITERAL + segment;
+        return name.replace(/[%/\\\x00-\x1f\x7f]/g, character => encodeURIComponent(character)).replace(/\.\./g, '%2E%2E');
+    }).join('/');
 }
 
 // Existing fully encoded paths obey this same grammar; no aliases or migration.
 export function storedCardWorkspacePath(path) {
-    return mapCardSegments(path, segment => encodeURIComponent(decodeURIComponent(segment)).replace(/\.\./g, '%2E%2E')).join('/');
+    return mapCardSegments(path, segment => segment.startsWith(LITERAL) ? segment.slice(LITERAL.length)
+        : encodeSegment(decodeURIComponent(segment))).join('/');
 }
 
 export function readableCardWorkspaceRelativePath(path, relativePath) {

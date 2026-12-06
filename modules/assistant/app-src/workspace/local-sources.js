@@ -290,6 +290,7 @@ export function createLocalSourcesManager(deps) {
         onWorkspaceClosed,
         onWorkspaceSelectionChanged,
         callHostTool,
+        confirm,
         renderWorkspaceUi = () => {},
     } = deps;
     let workspaceUiPersistTimer = 0;
@@ -983,8 +984,7 @@ export function createLocalSourcesManager(deps) {
 
     async function clearLocalSources() {
         if (!normalizeLocalSources(state.localSources).length) return true;
-        const confirmed = window.confirm('确定清空当前工作区中的全部文件和目录吗？');
-        if (!confirmed) return false;
+        if (!await confirm({ title: WORKSPACE_COPY.confirmClearAll, confirm: WORKSPACE_COPY.clearAllAction })) return false;
         try {
             const result = await callWorkspaceHostTool(TOOL_NAMES.DELETE, {
                 path: LOCAL_SOURCE_PREFIX,
@@ -1258,12 +1258,9 @@ export function createLocalSourcesManager(deps) {
             return false;
         }
 
-        const confirmed = window.confirm(
-            fileMatch
-                ? `确定删除 ${displayCardWorkspacePath(currentPath)} 吗？`
-                : `确定删除目录 ${displayCardWorkspacePath(currentPath)} 及其下 ${directoryMatch.files.length} 个文件吗？`,
-        );
-        if (!confirmed) return false;
+        const label = displayCardWorkspacePath(currentPath);
+        if (!await confirm({ title: fileMatch ? WORKSPACE_COPY.confirmDeleteFile(label)
+            : WORKSPACE_COPY.confirmDeleteDirectory(label, directoryMatch.files.length), confirm: WORKSPACE_COPY.delete })) return false;
         const result = await callWorkspaceHostTool(TOOL_NAMES.DELETE, {
             path: currentPath,
         }, {
@@ -1277,7 +1274,7 @@ export function createLocalSourcesManager(deps) {
         return true;
     }
 
-    function focusWorkspaceTarget(targetPath = '', { reveal = shouldAutoRevealWorkspace() } = {}) {
+    function focusWorkspaceTarget(targetPath = '', { reveal = shouldAutoRevealWorkspace(), viewerMode } = {}) {
         if (targetPath) {
             const selectionOptions = { persist: false, reveal: false };
             const opened = (isLocalRootPath(targetPath) && selectWorkspaceDirectory(LOCAL_SOURCE_PREFIX, selectionOptions))
@@ -1291,6 +1288,7 @@ export function createLocalSourcesManager(deps) {
             ensureWorkspaceSelection();
         }
 
+        if (targetPath && viewerMode) state.viewerMode = viewerMode;
         if (reveal) state.isWorkspaceOpen = true;
         state.workspacePanelMode = 'workspace';
         persistWorkspaceUiStateImmediately();

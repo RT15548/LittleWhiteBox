@@ -3,8 +3,8 @@ export const LOG_BUDGET_CHARS = 262144;
 export const LOG_LIMIT = 500;
 export const COLLECTOR_KEY = '__lwbInspectPageStart';
 
-export const ACTIONS = ['list', 'inspect', 'find', 'dom', 'styles', 'errors'] as const;
-export type Action = typeof ACTIONS[number];
+export const TEXT_ACTIONS = ['list', 'inspect', 'find', 'dom', 'styles', 'errors'] as const;
+export type Action = typeof TEXT_ACTIONS[number] | 'screenshot';
 export interface InspectArgs {
     action?: Action;
     frameId?: string;
@@ -16,6 +16,8 @@ export interface InspectArgs {
     pseudo?: string;
     offset?: number;
     documentId?: string;
+    path?: string;
+    viewportOffset?: number;
 }
 
 export const COPY = {
@@ -31,6 +33,7 @@ export const COPY = {
         not_found: '没有找到匹配的元素。',
         ambiguous: '匹配到了多个元素。请用 find 查看结果，再传 elementId。',
         invalid_args: '检查参数无效。',
+        invalid_text_target: '文字检查只读取聊天楼层 iframe。工作区源码用 Read；工具提供 screenshot 时，可用它查看工作区 HTML 画面。',
     },
 } as const;
 

@@ -2259,4 +2259,17 @@ registerHelper: () => { }
 **状态判断**: 这是兼容旧代码保留的空入口，调用不会带来有效能力。
 
 **使用建议**: 默认忽略，不要在新代码、助手方案或故障排查时把它当成可用模板扩展机制。
+
 ---
+
+### 小白助手：工作区 HTML 预览
+
+`await st.workspacePreview.click(path, selector)` 按 `local/` 路径打开工作区单文件 HTML 的预览，点击唯一匹配的控件。沿用 JS 执行权限；返回 `{ok:true}` 表示已派发点击。用 InspectPage 的 screenshot 动作查看点开后的画面。
+
+### 小白助手：用脚本处理工作区文件
+
+- `await st.workspace.list(directory = 'local/')` 递归返回该目录下的文件路径数组（含图片）；没有匹配文件时返回空数组。
+- `await st.workspace.read(path)` 返回一个文本文件的完整原文，保留换行，没有行号和截断。可直接按标记切分、用 JSON.parse 解析或与另一份原文比较。
+- `await st.workspace.write([{path, content}, ...])` 创建或覆盖工作区文本文件；即使只写一个文件也传数组，内容传字符串。整批一起保存，成功返回已写入的路径数组，失败抛错。同一轮中，脚本读过或写过的文件，后续脚本和工具都可以直接接着改。遇到版本冲突时，用 `st.workspace.read(path)` 读取最新内容后再决定怎么改。写回角色卡仍用 CardFiles save。
+- `st.javascript.check(source, mode = 'script')` 只解析传入的 JS 文本；普通脚本用 script，ES 模块用 module，助手或变量 3.0 的严格异步函数体用 body（可以直接写 return 和 await）。返回 `{ok:true}` 或 `{ok:false,message,line?,column?}`，行列从 1 开始。对混合文档传入其中的 JS 段。
+- `st.cardFiles.testRegex(documentText, sample)` 接受工作区正则条目的完整原文和样例楼层字符串，用酒馆正则编辑器的测试逻辑返回替换后的字符串。宏使用当前酒馆上下文；楼层深度、展示位置等启用条件要在实际楼层验证。

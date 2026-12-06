@@ -2,6 +2,11 @@ import { normalizeLocalSources } from './local-workspace-kernel.js';
 
 export const WORKSPACE_RECORD_ID = 'main';
 
+export function workspaceImageReferences(sources) {
+    return new Map(sources.flatMap(source => source.files.filter(file => file.kind === 'image')
+        .map(file => [file.blobId, file])));
+}
+
 // The Assistant owns one workspace, independent of conversation IDs.
 export function normalizeWorkspaceState(value = {}) {
     return {

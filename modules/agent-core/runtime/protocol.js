@@ -100,8 +100,8 @@ export function resolveResultToolCalls(result = {}, providerConfig = {}, options
     // Neither a cut-off reply nor concatenated argument objects can authorize a
     // repaired call (or reach callers that default failed JSON parsing to {}).
     for (const call of Array.isArray(result.toolCalls) ? result.toolCalls : []) {
-        if (result.completion === 'incomplete'
-            || typeof call.arguments === 'string' && hasTrailingArgumentData(call.arguments.trim())) {
+        const trailing = typeof call.arguments === 'string' && hasTrailingArgumentData(call.arguments.trim());
+        if (result.completion === 'incomplete' || trailing) {
             try {
                 const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments;
                 if (!args || typeof args !== 'object' || Array.isArray(args)) { throw new TypeError('Expected an argument object'); }
@@ -109,6 +109,8 @@ export function resolveResultToolCalls(result = {}, providerConfig = {}, options
                 const error = new Error('Model tool arguments are incomplete or invalid.', { cause });
                 error.code = TOOL_ARGUMENTS_INVALID;
                 error.toolCallId = call.id;
+                error.toolName = call.name;
+                error.argumentIssue = trailing ? 'trailing_data' : cause instanceof SyntaxError ? 'invalid_json' : 'not_object';
                 throw error;
             }
         }

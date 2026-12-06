@@ -21,13 +21,13 @@ const operations = {
 function setup(t, deps = {}, { mobile = false } = {}) {
     const previous = globalThis.window;
     globalThis.window = { setTimeout, location: { search: mobile ? '?windowMode=mobile' : '' },
-        confirm: () => true, prompt: () => 'demo/renamed.md', matchMedia: () => ({ matches: false }) };
+        prompt: () => 'demo/renamed.md', matchMedia: () => ({ matches: false }) };
     t.after(() => { globalThis.window = previous; });
     t.mock.method(console, 'info', () => {});
     const state = { localSources: structuredClone(initial), workspaceDrafts: {}, runtime: {}, treeExpandedKeys: [] };
     const toasts = [], progress = [];
     const manager = createLocalSourcesManager({
-        state, createRequestId: () => 'workspace-ux', persistWorkspaceUiState: async () => {},
+        state, createRequestId: () => 'workspace-ux', persistWorkspaceUiState: async () => {}, confirm: async () => true,
         showToast: value => toasts.push(value), setImportProgress: value => progress.push(value),
         ...deps,
     });

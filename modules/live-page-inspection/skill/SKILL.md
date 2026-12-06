@@ -1,34 +1,22 @@
 ---
 name: builtin-live-page
-description: Diagnose and repair a frontend card running in the chat: layout problems, unresponsive buttons, blank pages, startup errors, or saved changes missing from the page.
+description: Check the appearance or behavior of a workspace HTML preview or a frontend-card iframe in the current chat.
 ---
 
-# Frontend card problems
+# Check the page the user means
 
-A frontend card exists in three forms: the iframe running in the chat, the workspace draft, and the saved card. A repair moves from the running page to the source files and back to a rebuilt page.
+## A standalone workspace HTML file
 
-## Finding what the user sees
+Use the local/ path returned by the file tools. Read with local scope for source, and edit that file for a requested repair. When InspectPage offers screenshot, pass the path to see the rendered preview. To test a control, identify its selector in the source and use RunJavaScriptApi with st.workspacePreview.click(path, selector). With image input enabled, take a fresh image of the same path to see the result.
 
-- InspectPage reads the running iframes, independently of the JavaScript-execution permission setting.
-- For layout problems, unresponsive buttons, blank pages, or saved changes missing from chat, inspect the live page first.
-- Locate controls by the words the user sees on the page.
-- A title or description shown inside a page can come from its HTML rather than the card fields. InspectPage identifies the displayed content; CardFiles open identifies the current card.
-- A workspace folder left from earlier work can belong to another card.
-- When the intended appearance or the problem location stays unclear after inspection, ask for a screenshot with the spot circled and what should look different.
+The preview runs the single file in the workspace. Report what happened there. This workflow needs no character-card writeback or chat-floor rebuild. If the tool offers no screenshot, report source findings separately from anything visually verified.
 
-## From symptom to source
+## An iframe already running on a chat floor
 
-- errors explains failures; inspect, dom and styles explain layout and element state.
-- Record the affected floor and frame, then find the matching source in the card files.
-- Edit with the file tools and save the affected paths through CardFiles.
-- [references/verify-changes.md](references/verify-changes.md) describes rebuilding the affected floor and inspecting the replacement.
+Use InspectPage list to identify the floor and frame. Keep that frame for the inspection: find by visible words, inspect the control and its hit tests, or read dom, styles and errors for that document. For an open panel, a screenshot of that frameId, when available, preserves its current state. A host panel outside the floor iframe is outside this tool's target.
 
-## Proving the repair
+For a repair to saved card behavior, identify the current card and its matching source with CardFiles. Follow [verify-changes](references/verify-changes.md) to save the affected paths, rebuild the intended floor and check the replacement. Report the observed result on that floor.
 
-- A repair is proven by the replacement page: its layout, control state, startup errors, or the changed content now match what the user expected.
-- When the saved source is already correct and the live page is stale, rebuild and inspect before changing more code.
+## Before exercising a control
 
-## Actions with consequences
-
-- Reading and rebuilding a page leave its controls untouched. Rebuilding reruns the startup scripts, so check what those scripts change first.
-- Clicking a purchase, reward, send, delete, or variable-changing control needs the user's specific authorization or an isolated test state.
+Exercise local UI actions such as opening a tab or expanding a panel, then check their visible result. Check the handler or startup script first when a click or rebuild could spend money, send a message, grant rewards, delete data or change gameplay state. Exercise those effects only with specific user authorization or in an isolated test that cannot affect the user's data or incur charges.

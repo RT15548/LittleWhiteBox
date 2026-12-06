@@ -10,6 +10,7 @@ import {
     normalizeAgentPreset,
     normalizePresetName,
 } from '../config.js';
+import { normalizeSavedModels } from '../model-catalog.js';
 import {
     resolveAgentPreset,
     TOOL_MODE_OPTIONS,
@@ -31,9 +32,9 @@ import { bindWebSettingsGuide, readWebSettingsForm, syncWebSettingsForm } from '
 import { connectionFieldPrefix, isToolModeProvider, syncBaseUrlHint, syncModelListAuthControls } from './connection-fields.js';
 import { SAMPLING_PARAMETERS, normalizeSampling } from '../sampling.js';
 import { readSamplingForm, syncSamplingForm, bindSamplingSettings, validateSamplingForm } from './sampling-settings.js';
-import { normalizeVertexConfig, VERTEX_PROVIDER } from '../vertex-config.js';
+import { normalizeVertexConfig, vertexRuntimeFields, VERTEX_PROVIDER } from '../vertex-config.js';
 import { readVertexSettings, syncVertexSettings, bindVertexSettings } from './vertex-settings.js';
-import { syncHostedProviderHint } from './settings-markup.js';
+import { MANUAL_MODEL_LABEL, syncHostedProviderHint } from './settings-markup.js';
 
 function refillSelect(select, options, placeholderLabel = '') {
     select.replaceChildren();
@@ -50,6 +51,11 @@ function refillSelect(select, options, placeholderLabel = '') {
         item.disabled = option.disabled === true;
         select.appendChild(item);
     });
+}
+
+function fillModelSelect(select, models, currentModel) {
+    refillSelect(select, models.map(value => ({ value, label: value })), MANUAL_MODEL_LABEL);
+    select.value = models.includes(currentModel) ? currentModel : '';
 }
 
 function syncSelectValue(select, options, value) {
@@ -168,18 +174,11 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function getProviderStateKey(provider, scope = 'main') {
         const normalizedProvider = String(provider || '').trim() || 'openai-compatible';
-        return scope === 'main' ? normalizedProvider : `${scope}:${normalizedProvider}`;
+        return scope === 'main' ? JSON.stringify([ensureConfigDraft().currentPresetName, normalizedProvider]) : `${scope}:${normalizedProvider}`;
     }
 
     function getPullState(provider, scope = 'main') {
         return state.pullStateByProvider?.[getProviderStateKey(provider, scope)] || { status: 'idle', message: '' };
-    }
-
-    function setPullState(provider, nextState, scope = 'main') {
-        state.pullStateByProvider = {
-            ...(state.pullStateByProvider || {}),
-            [getProviderStateKey(provider, scope)]: nextState,
-        };
     }
 
     function setProviderModels(provider, models, scope = 'main') {
@@ -207,6 +206,7 @@ export function createAgentSettingsPanel(deps = {}) {
         return {
             baseUrl: String(providerConfig.baseUrl || ''),
             model: String(providerConfig.model || ''),
+            savedModels: providerConfig.savedModels,
             apiKey: String(providerConfig.apiKey || ''),
             vertex: normalizeVertexConfig(providerConfig.vertex),
             modelListAuth: providerConfig.modelListAuth,
@@ -225,7 +225,7 @@ export function createAgentSettingsPanel(deps = {}) {
         const sourcePreset = preset && typeof preset === 'object' ? preset : buildDefaultPreset();
         const provider = sourcePreset.provider || 'openai-compatible';
         const providerDraftFields = buildProviderDraftFields(sourcePreset);
-        const delegatePresetName = resolveExistingPresetName(sourceConfig?.delegatePresetName, normalizedPresetName);
+        const delegatePresetName = resolveExistingPresetName(sourceConfig?.delegatePresetName, normalizedPresetName, sourceConfig?.presets);
         const delegateSource = sourceConfig?.delegateConfig && typeof sourceConfig.delegateConfig === 'object'
             ? sourceConfig.delegateConfig
             : ((sourceConfig?.presets || {})[delegatePresetName] || sourcePreset);
@@ -262,6 +262,7 @@ export function createAgentSettingsPanel(deps = {}) {
         const provider = providerOverride || field('provider').value;
         return normalizeAgentPreset({
             provider, baseUrl: field('base-url').value.trim(), model: field('model').value.trim(), apiKey: field('api-key').value.trim(),
+            savedModels: previous.savedModels,
             vertex: readVertexSettings(root, previous.vertex, scope),
             modelListAuth: field('model-list-auth').value || previous.modelListAuth,
             temperature: normalizeTemperature(field('temperature')?.value, previous.temperature),
@@ -296,6 +297,7 @@ export function createAgentSettingsPanel(deps = {}) {
         return {
             baseUrl: String(draft.baseUrl || ''),
             model: String(draft.model || ''),
+            savedModels: draft.savedModels,
             apiKey: String(draft.apiKey || ''),
             vertex: normalizeVertexConfig(draft.vertex),
             modelListAuth: draft.modelListAuth,
@@ -321,15 +323,23 @@ export function createAgentSettingsPanel(deps = {}) {
     }
 
     const imageBindings = new Set();
-    function imagePolicy(role) {
-        const draft = ensureConfigDraft(), delegate = role === 'delegate';
-        const { provider, baseUrl, model, apiKey, vertex } = getActiveProviderConfig({ role });
-        return { recipient: JSON.stringify([delegate ? draft.delegatePresetName : draft.currentPresetName,
-            provider, baseUrl, model, apiKey, vertex]), enabled: (delegate ? draft.delegateConfig.imageInput : draft.imageInput) !== false };
+    function imageRecipient(name, preset) {
+        const vertex = vertexRuntimeFields(preset.provider, preset);
+        return JSON.stringify([name, preset.provider, vertex.baseUrl ?? preset.baseUrl, preset.model, vertex.apiKey ?? preset.apiKey, vertex.vertex]);
+    }
+    function imagePolicy(role, runtime = false) {
+        const draft = ensureConfigDraft();
+        const recipient = role === 'delegate' ? imageRecipient(draft.delegatePresetName, draft.delegateConfig) : imageRecipient(draft.currentPresetName, draft);
+        if (runtime && role === 'main') {
+            const config = getSavedConfig(), name = config.currentPresetName, preset = config.presets[name];
+            const savedRecipient = imageRecipient(name, preset);
+            if (recipient !== savedRecipient) return { recipient: savedRecipient, enabled: preset.imageInput !== false };
+        }
+        return { recipient, enabled: (role === 'delegate' ? draft.delegateConfig.imageInput : draft.imageInput) !== false };
     }
 
-    function bindImageInput({ role }) {
-        const policy = imagePolicy(role);
+    function bindImageInput({ role, runtime }) {
+        const policy = imagePolicy(role, runtime);
         const changed = (scope, current) => {
             if (scope === role && current.recipient === policy.recipient) policy.enabled = current.enabled;
         };
@@ -495,9 +505,9 @@ export function createAgentSettingsPanel(deps = {}) {
             field('tool-mode').value = preset.toolMode;
             if (field('model-image-input')) field('model-image-input').checked = preset.imageInput;
             syncReasoningControls(root, scope);
-            const models = getProviderModels(provider, scope);
-            refillSelect(field('model-pulled'), models.map(value => ({ value, label: value })), '手动填写');
-            field('model-pulled').value = models.includes(preset.model) ? preset.model : '';
+            const models = scope === 'main' ? preset.savedModels : getProviderModels(provider, scope);
+            if (field('saved-models')) field('saved-models').value = models.join('\n');
+            fillModelSelect(field('model-pulled'), models, preset.model);
             syncInlinePullStatus(root, `#${prefix}-model-pull-status`, getPullState(provider, scope));
             syncSamplingForm(root, preset, scope);
         }
@@ -748,12 +758,16 @@ export function createAgentSettingsPanel(deps = {}) {
 
     function postSaveConfig(payload) {
         if (typeof saveConfig !== 'function') return;
-        Promise.resolve(saveConfig(payload)).then(outcome => {
-            if (outcome) completePresetSave(payload.requestId, outcome);
-        }).catch(error => {
+        const complete = outcome => { if (outcome) completePresetSave(payload.requestId, outcome); };
+        const fail = error => {
             completePresetSave(payload.requestId, { ok: false });
             showToast?.(describeError(error));
-        });
+        };
+        try {
+            const outcome = saveConfig(payload);
+            if (outcome?.then) outcome.then(complete).catch(fail);
+            else complete(outcome);
+        } catch (error) { fail(error); }
     }
 
     function bindInputVisibilityToggle(root, buttonSelector, inputSelector) {
@@ -780,19 +794,61 @@ export function createAgentSettingsPanel(deps = {}) {
     function validateAndSaveConfig(nextConfig, options = {}) {
         const normalizedConfig = normalizeAgentConfig(nextConfig);
 
-        commitPanelConfig(normalizedConfig, { saved: true });
         const presetName = normalizePresetName(
             options.presetName || normalizedConfig.currentPresetName || DEFAULT_PRESET_NAME,
         );
-        const preset = normalizedConfig.presets?.[presetName] || buildDefaultPreset();
-        state.configDraft = buildDraftFromPreset(presetName, preset, normalizedConfig);
-        requestConfigFormSync();
+        const requestId = createRequestId(options.requestPrefix || 'save-config');
+        pendingPresetSave = { requestId, complete(outcome) {
+            if (!outcome.ok) return;
+            const confirmed = normalizeAgentConfig(outcome.config || normalizedConfig);
+            commitPanelConfig(confirmed, { saved: true });
+            state.configDraft = buildDraftFromPreset(presetName, confirmed.presets[presetName], confirmed);
+            state.configDirty = false;
+            requestConfigFormSync();
+            render?.();
+        } };
         postSaveConfig({
-            requestId: createRequestId(options.requestPrefix || 'save-config'),
+            requestId,
             config: normalizedConfig,
             payload: buildConfigSavePayload(normalizedConfig),
         });
         return true;
+    }
+
+    function acceptSavedConfig(config, selectedField) {
+        const confirmed = normalizeAgentConfig(config);
+        const saved = getSavedConfig();
+        if (saved?.updatedAt > confirmed.updatedAt) return;
+        const draft = state.configDraft;
+        const edited = draft?.currentPresetName;
+        const name = edited && saved?.presets[edited] && confirmed.presets[edited]
+            && (state.configDirty || edited !== saved.currentPresetName) ? edited : confirmed.currentPresetName;
+        const next = buildDraftFromPreset(name, confirmed.presets[name], confirmed);
+        if (name === edited && saved?.presets[name]) {
+            const previous = buildDraftFromPreset(name, saved.presets[name], saved);
+            for (const key of Object.keys(next)) {
+                if (key === selectedField && name === confirmed.currentPresetName) continue;
+                if (JSON.stringify(draft[key]) !== JSON.stringify(previous[key])) next[key] = draft[key];
+            }
+        }
+        commitPanelConfig(confirmed, { saved: true });
+        state.configDraft = next;
+        syncConfigDirty(confirmed);
+        requestConfigFormSync();
+        render?.();
+    }
+
+    function saveModelSelection(field, value) {
+        if (guardPresetBusy()) return;
+        const saved = getSavedConfig();
+        const presetName = saved.currentPresetName;
+        if (saved.presets[presetName][field] === value) return;
+        const requestId = createRequestId('preset-selection');
+        pendingPresetSave = { requestId, complete(outcome) {
+            if (!outcome.ok) return;
+            acceptSavedConfig(outcome.config, field);
+        } };
+        postSaveConfig({ requestId, payload: { presetSelection: { presetName, field, value } } });
     }
 
     function presetFromDraft(draft) {
@@ -945,6 +1001,12 @@ export function createAgentSettingsPanel(deps = {}) {
                 field('model').value = field('model-pulled').value;
                 updateCapability();
             });
+            field('saved-models')?.addEventListener('input', event => {
+                const draft = ensureConfigDraft();
+                draft.savedModels = normalizeSavedModels(event.target.value.split('\n'));
+                state.configDirty = true;
+                fillModelSelect(field('model-pulled'), draft.savedModels, draft.model);
+            });
             bindInputVisibilityToggle(root, `#${connectionFieldPrefix(scope)}-toggle-key`, `#${connectionFieldPrefix(scope)}-api-key`);
             field('model-image-input')?.addEventListener('change', () => {
                 capture();
@@ -955,21 +1017,42 @@ export function createAgentSettingsPanel(deps = {}) {
                 }
             });
             bindSamplingSettings(root, capture, scope);
+            const pulls = new Map();
             field('pull-models')?.addEventListener('click', async () => {
                 collapseKeyboardBeforeRerender();
                 capture();
                 const config = getActiveProviderConfig({ role: scope });
                 const { provider } = config;
-                setPullState(provider, { status: 'loading', message: '正在拉取模型列表…' }, scope);
+                const key = getProviderStateKey(provider, scope);
+                pulls.set(key, config);
+                const setStatus = status => { state.pullStateByProvider = { ...state.pullStateByProvider, [key]: status }; };
+                setStatus({ status: 'loading', message: '正在拉取模型列表…' });
                 requestConfigFormSync();
                 render?.();
                 try {
                     const models = await pullModels(config);
-                    setProviderModels(provider, models, scope);
-                    setPullState(provider, { status: 'success', message: `已拉取 ${models.length} 个模型` }, scope);
+                    if (pulls.get(key) !== config) return;
+                    const success = { status: 'success', message: `已拉取 ${models.length} 个模型` };
+                    if (scope === 'main') {
+                        const now = getActiveProviderConfig();
+                        if (['currentPresetName', 'provider', 'baseUrl', 'apiKey', 'modelListAuth'].some(k => config[k] !== now[k])
+                            || JSON.stringify(now.vertex) !== JSON.stringify(config.vertex)) {
+                            setStatus({ status: 'idle', message: '' });
+                        } else {
+                            ensureConfigDraft().savedModels = normalizeSavedModels(models);
+                            state.configDirty = true;
+                            setStatus(success);
+                        }
+                    } else {
+                        setProviderModels(provider, models, scope);
+                        setStatus(success);
+                    }
                 } catch (error) {
-                    setProviderModels(provider, [], scope);
-                    setPullState(provider, { status: 'error', message: describeError(error) }, scope);
+                    if (pulls.get(key) !== config) return;
+                    if (scope !== 'main') setProviderModels(provider, [], scope);
+                    setStatus({ status: 'error', message: describeError(error) });
+                } finally {
+                    if (pulls.get(key) === config) pulls.delete(key);
                 }
                 requestConfigFormSync();
                 render?.();
@@ -1078,12 +1161,14 @@ export function createAgentSettingsPanel(deps = {}) {
     }
 
     return {
+        getSavedConfig,
+        saveModelSelection,
+        acceptSavedConfig,
         getActiveProviderConfig,
         bindImageInput,
         // Image input is an Assistant request policy, not a provider protocol field.
         isImageInputEnabled(options = {}) {
-            const draft = ensureConfigDraft();
-            return (options.role === 'delegate' ? draft.delegateConfig.imageInput : draft.imageInput) !== false;
+            return imagePolicy(options.role || 'main', options.runtime).enabled;
         },
         getActiveProviderConfigFromForm(root, options = {}) {
             state.configDraft = readDraftFromForm(root);

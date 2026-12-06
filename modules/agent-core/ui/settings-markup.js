@@ -13,6 +13,9 @@ function escapeHtml(text = '') {
         .replace(/'/g, '&#39;');
 }
 
+export const MANUAL_MODEL_LABEL = '手动填写';
+export const CONNECTION_METHOD_LABEL = '连接方式';
+
 export function getProviderOptionGroups(directLabel = '前端直连') {
     return [
         { label: directLabel, options: PROVIDER_OPTIONS.filter(item => !item.directProvider) },
@@ -45,7 +48,7 @@ function buildProviderMarkup(scope, directLabel) {
         options.map(item => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join('')
     }</optgroup>`).join('');
     return `<label>
-        <span>连接方式</span>
+        <span>${CONNECTION_METHOD_LABEL}</span>
         <select id="${id}">${providerOptionsMarkup}</select>
     </label>`;
 }
@@ -69,8 +72,7 @@ function buildBaseUrlMarkup(scope = 'main') {
 
 export function buildAgentConnectionMarkup(scope, directLabel, isBusy = false) {
     const prefix = connectionFieldPrefix(scope);
-    return `${buildProviderMarkup(scope, directLabel)}
-    ${buildBaseUrlMarkup(scope)}
+    return `${buildBaseUrlMarkup(scope)}
     <label>
         <span>API Key</span>
         <div class="xb-assistant-inline-input">
@@ -78,22 +80,27 @@ export function buildAgentConnectionMarkup(scope, directLabel, isBusy = false) {
             <button id="${prefix}-toggle-key" type="button" class="secondary ghost">显示</button>
         </div>
     </label>
+    ${buildProviderMarkup(scope, directLabel)}
+    ${buildModelListAuthMarkup(scope)}
     <label>
         <span>Model</span>
         <input id="${prefix}-model" type="text" />
     </label>
     ${buildVertexSettingsMarkup(scope)}
-    ${buildModelListAuthMarkup(scope)}
     <div class="xb-assistant-inline-input xb-assistant-model-row">
         <label class="xb-assistant-grow">
             <span>已拉取模型</span>
             <select id="${prefix}-model-pulled">
-                <option value="">手动填写</option>
+                <option value="">${MANUAL_MODEL_LABEL}</option>
             </select>
         </label>
         <button id="${prefix}-pull-models" type="button" class="secondary" ${isBusy ? 'disabled' : ''}>拉取模型</button>
     </div>
     <div class="xb-assistant-inline-status" id="${prefix}-model-pull-status" aria-live="polite" hidden></div>
+    ${scope === 'main' ? `<details class="xb-assistant-model-list-editor">
+        <summary>编辑模型列表</summary>
+        <label><span>每行一个模型</span><textarea id="${prefix}-saved-models" rows="5" spellcheck="false"></textarea></label>
+    </details>` : ''}
     <label>
         <span>最大输出 Token</span>
         <input id="${prefix}-max-tokens" type="number" min="1" step="1" inputmode="numeric" />

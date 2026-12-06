@@ -1,59 +1,10 @@
 import { applyPatchLineEdits } from './text-edit.js';
+import { parseNumberedQuote } from './numbered-lines.js';
+import { MAX_PATCH_CANDIDATES, nearbyPatchLines, patchCandidate, patchExcerpt } from './patch-context.js';
+import { mergePatchQuotes } from './patch-merge.js';
 
-const INPUT_ERROR = 'apply_patch_invalid_input';
-const PATCH_FILE_FIELDS = new Set(['path', 'content', 'delete', 'moveTo', 'edits']);
-const PATCH_EDIT_FIELDS = new Set(['oldString', 'startLine', 'endLine', 'insertAtLine', 'newString']);
-const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
-const has = (record, key) => Object.hasOwn(record, key);
-const isLine = value => Number.isSafeInteger(value) && value > 0;
-
-export function patchError(code, message, details = {}) {
-    return Object.assign(new Error(message), { patchIssue: { code, ...details, message } });
-}
-
-function invalid(message, details) {
-    throw patchError(INPUT_ERROR, message, details);
-}
-
-function editMode(edit, details) {
-    if (!isRecord(edit) || Object.keys(edit).some(key => !PATCH_EDIT_FIELDS.has(key)) || typeof edit.newString !== 'string') {
-        invalid('Each edit needs a string newString and one valid location.', details);
-    }
-    const old = has(edit, 'oldString');
-    const range = has(edit, 'startLine') || has(edit, 'endLine');
-    const insert = has(edit, 'insertAtLine');
-    if (Number(old) + Number(range) + Number(insert) !== 1) invalid('Choose oldString, startLine/endLine, or insertAtLine for this edit.', details);
-    if (old && (typeof edit.oldString !== 'string' || edit.oldString === '')) invalid('oldString must be non-empty text.', details);
-    if (range && (!isLine(edit.startLine) || !isLine(edit.endLine))) invalid('startLine and endLine must be positive integers.', details);
-    if (insert && !isLine(edit.insertAtLine)) invalid('insertAtLine must be a positive integer.', details);
-    return old ? 'text' : 'line';
-}
-
-export function parseApplyPatch(args) {
-    if (!isRecord(args) || Object.keys(args).some(key => key !== 'files') || !Array.isArray(args.files) || !args.files.length) {
-        invalid('Provide a non-empty files array.');
-    }
-    const operations = Array.from(args.files, (file, fileIndex) => {
-        if (!isRecord(file) || typeof file.path !== 'string' || !file.path.trim()) invalid('Each file needs a path.', { fileIndex });
-        const path = file.path.trim();
-        const details = { path, fileIndex };
-        if (Object.keys(file).some(key => !PATCH_FILE_FIELDS.has(key))) invalid('File entries use path with content, delete, moveTo, or edits.', details);
-        const add = has(file, 'content');
-        const remove = has(file, 'delete');
-        const move = has(file, 'moveTo');
-        const update = has(file, 'edits');
-        if (add && !remove && !move && !update && typeof file.content === 'string') return { type: 'add', path, content: file.content };
-        if (remove && !add && !move && !update && file.delete === true) return { type: 'delete', path };
-        if (add || remove || (!move && !update)) invalid('Use content to add, delete: true to remove, or moveTo and/or edits for an existing file.', details);
-        if (move && (typeof file.moveTo !== 'string' || !file.moveTo.trim())) invalid('moveTo must be a destination path.', details);
-        if (update && (!Array.isArray(file.edits) || !file.edits.length)) invalid('edits must be a non-empty array.', details);
-        const edits = update ? file.edits : [];
-        const modes = Array.from(edits, (edit, editIndex) => editMode(edit, { ...details, editIndex }));
-        if (new Set(modes).size > 1) invalid('Use either oldString or line numbers for all edits to this file.', details);
-        return { type: 'update', path, moveTo: move ? file.moveTo.trim() : '', edits };
-    });
-    return { operations };
-}
+import { patchError } from './patch-input.js';
+export { parseApplyPatch, patchError } from './patch-input.js';
 
 const MATCH_FALLBACKS = [
     line => line.trimEnd(),
@@ -94,15 +45,11 @@ function exactMatches(lines, oldString) {
         while (lineIndex + 1 < offsets.length && offsets[lineIndex + 1] <= target) lineIndex++;
         return lines[lineIndex].start + target - offsets[lineIndex];
     };
-    while (index >= 0 && matches.length < 2) {
+    while (index >= 0 && matches.length <= MAX_PATCH_CANDIDATES) {
         const start = originalOffset(index);
-        // Only the first match needs an end; a second start proves ambiguity.
-        if (matches.length) matches.push({ start });
-        else {
-            matches.push({ start, end: originalOffset(index + oldString.length) });
-            // A second match may overlap the first one.
-            lineIndex = 0;
-        }
+        const line = lineIndex;
+        matches.push({ start, end: originalOffset(index + oldString.length) });
+        lineIndex = line;
         index = normalized.indexOf(oldString, index + 1);
     }
     return matches;
@@ -112,7 +59,7 @@ function lineMatches(lines, oldLines, project) {
     const needle = oldLines.map(project);
     const actual = lines.map(({ text }) => project(text));
     const matches = [];
-    for (let index = 0; index <= lines.length - needle.length && matches.length < 2; index++) {
+    for (let index = 0; index <= lines.length - needle.length && matches.length <= MAX_PATCH_CANDIDATES; index++) {
         if (needle.every((line, offset) => actual[index + offset] === line)) {
             matches.push({ start: lines[index].start, end: lines[index + needle.length - 1].end });
         }
@@ -121,16 +68,26 @@ function lineMatches(lines, oldLines, project) {
 }
 
 function applyTextReplacements(original, edits, path) {
-    let content = original;
-    const results = edits.map(({ oldString, newString }, editIndex) => {
-        const lines = textView(content);
+    const lines = textView(original);
+    const quotes = edits.map(({ oldString, newString }, editIndex) => {
         const oldText = oldString.replace(/\r\n?/g, '\n');
         // A fragment can match exactly anywhere. The existing loose patch
         // profiles still apply to complete lines, never to surrounding code.
         let matches = exactMatches(lines, oldText);
+        const numbered = parseNumberedQuote(oldText);
+        if (numbered) {
+            const from = numbered.first - 1, to = from + numbered.content.length - 1;
+            if (numbered.content.every((text, i) => lines[from + i]?.text === text)) {
+                matches.push({ start: lines[from].start, end: lines[to].end });
+            } else if (!(matches.length === 1 && matches[0].start === lines[from]?.start && matches[0].end === lines[to]?.end)) {
+                throw patchError('missing_block_match', 'The quoted lines differ from the current file.', {
+                    path, editIndex, expected: patchExcerpt(oldText), candidates: [patchCandidate(lines, from + 1, to + 1)],
+                });
+            }
+        }
         if (!matches.length) {
             const oldLines = oldText.split('\n');
-            const hasTerminalMarker = lines.at(-1).start === content.length;
+            const hasTerminalMarker = lines.at(-1).start === original.length;
             const matchableLines = hasTerminalMarker && !oldText.endsWith('\n') ? lines.slice(0, -1) : lines;
             for (const project of MATCH_FALLBACKS) {
                 matches = lineMatches(matchableLines, oldLines, project);
@@ -139,25 +96,39 @@ function applyTextReplacements(original, edits, path) {
         }
         if (matches.length !== 1) {
             const ambiguous = matches.length > 1;
+            const candidates = ambiguous ? matches.slice(0, MAX_PATCH_CANDIDATES).map(({ start, end }) => {
+                const from = lines.findLastIndex(line => line.start <= start);
+                const to = lines.findLastIndex(line => line.start <= Math.max(start, end - 1));
+                const startColumn = start - lines[from].start + 1;
+                return { ...patchCandidate(lines, from + 1, to + 1, startColumn), startColumn };
+            }) : nearbyPatchLines(lines, oldText);
             throw patchError(ambiguous ? 'ambiguous_block_match' : 'missing_block_match',
-                ambiguous ? 'oldString matches more than one location.' : 'oldString was not found in the current file.', { path, editIndex });
+                ambiguous ? 'oldString matches more than one location.' : 'oldString was not found in the current file.',
+                { path, editIndex, expected: patchExcerpt(oldText), candidates, moreMatches: matches.length > MAX_PATCH_CANDIDATES });
         }
         const [{ start, end }] = matches;
         const separator = lines.find(line => line.end >= start && line.separator)?.separator
             || lines.find(line => line.separator)?.separator || '\n';
-        const replacement = newString.replace(/\r\n?|\n/g, separator);
-        content = content.slice(0, start) + replacement + content.slice(end);
-        return { index: editIndex, matchedBy: 'old_string' };
+        const endings = original.slice(start, end).match(/\r\n?|\n/g) || [];
+        const nextLines = newString.split(/\r\n?|\n/);
+        const replacement = nextLines.length === endings.length + 1
+            ? nextLines.map((line, i) => line + (endings[i] || '')).join('') : nextLines.join(separator);
+        return { start, end, text: replacement, index: editIndex };
     });
-    return { content, results };
+    const content = mergePatchQuotes(original, quotes, (a, b) => {
+        throw patchError('conflicting_patch_edits', 'These edits request different changes in the same place.',
+            { path, editIndex: Math.max(a, b), conflictingEditIndex: Math.min(a, b) });
+    });
+    return { content, results: quotes.map(q => ({ index: q.index, matchedBy: 'old_string' })) };
 }
 
 export function applyPatchUpdateToText(content, edits, path) {
-    if (has(edits[0], 'oldString')) return applyTextReplacements(content, edits, path);
+    if (Object.hasOwn(edits[0], 'oldString')) return applyTextReplacements(content, edits, path);
     const result = applyPatchLineEdits(content, edits);
     if (!result.ok) {
         const failure = result.results.find(item => !item.ok);
-        throw patchError(failure.error, failure.message, { path, editIndex: failure.index, suggestion: failure.suggestion });
+        throw patchError(failure.error, failure.message, { path, editIndex: failure.index, suggestion: failure.suggestion,
+            ...(Number.isInteger(failure.conflictingEditIndex) ? { conflictingEditIndex: failure.conflictingEditIndex } : {}) });
     }
     return { content: result.content, results: result.results };
 }

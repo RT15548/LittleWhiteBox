@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { runInNewContext } from 'node:vm';
 import { COPY } from './copy.js';
-import { equalJson, equalText } from './comparison.js';
+import { assertUnchanged, equalJson, equalText } from './comparison.js';
 import { CARD_FIELDS, TEXT_FIELDS, cardFiles, locateFile, projectCard, projectItem, json } from './files.js';
 import { ITEM_KINDS, itemDocumentValue, serializeItemDocument, parseItemDocument } from './item-document.js';
 import { rebaseCardName } from './rename.js';
@@ -28,7 +28,7 @@ function harness() {
     const reversed = obj => Object.fromEntries(Object.entries(obj).reverse());
     const source = readFileSync(new URL('./host.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
     const api = runInNewContext(source + '\n({assertUnchanged,saveFile,readTarget})', {
-        COPY, equalJson, equalText, CARD_FIELDS, projectCard, projectItem, json, structuredClone, ITEM_KINDS, itemDocumentValue,
+        COPY, assertUnchanged, equalJson, equalText, CARD_FIELDS, projectCard, projectItem, json, structuredClone, ITEM_KINDS, itemDocumentValue,
         compileAssetTask, readWorkspaceImage,
         saveCharacterTask: async ({ previous, task }) => {
             const tasks = card.data.extensions['xiaobaix-tasks'].tasks;

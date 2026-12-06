@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createEncodedCopyCache, createRequestImageProjection, hasImageToolMessages, imageDataUrl, MODEL_IMAGE_LIMITS } from '../app-src/runtime/request-images.js';
+import { createEncodedCopyCache, createRequestImageProjection, hasImageToolMessages, imageDataUrl, MODEL_IMAGE_LIMITS, needsImageReplay } from '../app-src/runtime/request-images.js';
 import { createAgentAdapter } from '../../agent-core/provider-config.js';
 import { createAttachmentsManager, uploadPartSources } from '../app-src/attachments.js';
 import { buildNativeMessages } from '../../agent-core/adapters/openai-compatible.js';
 import { buildAnthropicMessages } from '../../agent-core/adapters/anthropic.js';
 import { estimateConversationTokens, estimateMessageTokenCosts, IMAGE_PART_TOKEN_ESTIMATE } from '../../agent-core/runtime/context-tokens.js';
 import { createAssistantRuntime } from '../app-src/runtime.js';
-import { TOOL_NAMES } from '../app-src/tooling.js';
+import { TOOL_NAMES, getAssistantToolDefinitions, formatToolResultDisplay } from '../app-src/tooling.js';
 
 // Browser canvas normalization is outside Node; these tests use the byte-preserving encoder.
 const encode = async blob => ({ url: await imageDataUrl(blob) });
@@ -17,6 +17,53 @@ const history = [{ role: 'user', content: 'Look at the generated picture' }, { r
     { id: 'a', type: 'function', function: { name: 'DrawImage', arguments: '{}' } }, { id: 'b', type: 'function', function: { name: 'Read', arguments: '{}' } },
 ] }, { role: 'tool', tool_call_id: 'a', content: JSON.stringify(result) }, { role: 'tool', tool_call_id: 'b', content: '{"ok":true}' }];
 const imageParts = messages => messages.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === 'image_url');
+
+test('a screenshot reaches the next vision request; a replay with no live capture cannot reuse its pixels', async () => {
+    const url = 'data:image/jpeg;base64,dGVzdA==';
+    const receipt = [{ role: 'tool', toolName: 'InspectPage', tool_call_id: 'view',
+        content: JSON.stringify({ ok: true, action: 'screenshot', screenshot: { id: 'capture-a', label: 'local/ui.html' } }) }];
+    const session = new Map([['capture-a', { url, length: url.length }]]);
+    const projection = createRequestImageProjection({ readScreenshot: id => session.get(id) });
+    await projection.load(receipt);
+    assert.deepEqual(imageParts(projection.project(receipt)).map(part => part.image_url.url), [url]);
+    assert.ok(!JSON.stringify(receipt).includes(url));
+    session.clear();
+    await projection.load(receipt);
+    const unavailable = projection.project(receipt);
+    assert.deepEqual(imageParts(unavailable), []);
+    assert.equal(needsImageReplay(unavailable, [{ id: 'view' }]), true);
+    assert.equal(needsImageReplay(unavailable, [{ id: 'later' }]), false);
+});
+
+test('a visual tool call sends pixels through the model loop and keeps only its receipt in chat', async t => {
+    t.mock.method(console, 'info', () => {});
+    const prior = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = async () => ({ width: 2, height: 2, close() {} });
+    t.after(() => { if (prior) globalThis.createImageBitmap = prior; else delete globalThis.createImageBitmap; });
+    const run = { id: 'visual', controller: new AbortController(), toolRequestIds: new Set() };
+    const state = { activeRun: run, messages: [{ role: 'user', content: '看页面' }], archivedSkillIds: ['builtin-live-page'] };
+    const pendingToolCalls = new Map(), requests = [];
+    const runtime = createAssistantRuntime({
+        state, TOOL_NAMES, pendingToolCalls, pendingApprovals: new Map(), getToolDefinitions: getAssistantToolDefinitions,
+        render() {}, persistSession() {}, createRequestId: prefix => prefix + '-test', describeError: e => e.message, formatToolResultDisplay,
+        normalizeAttachments: () => [], normalizeThoughtBlocks: () => [], buildUserContentParts: m => m.content,
+        getActiveProviderConfig: () => ({ provider: 'openai-compatible' }), normalizeSlashSkillTrigger: () => '',
+        SYSTEM_PROMPT: 'Fixture', MAX_CONTEXT_TOKENS: 100000, SUMMARY_TRIGGER_TOKENS: 90000, REQUEST_TIMEOUT_MS: 1000,
+        post(type, payload) {
+            if (type === 'xb-assistant:tool-call') pendingToolCalls.get(payload.requestId).resolve({
+                ok: true, action: 'screenshot', label: 'local/page.html', blob: new Blob(['test'], { type: 'image/jpeg' }),
+            });
+        },
+        createAdapter: () => ({ supportsSessionToolLoop: true, async chat(task) {
+            requests.push(buildNativeMessages(task, 'offline'));
+            return requests.length === 1 ? { toolCalls: [{ id: 'visual-tool', name: 'InspectPage', arguments: '{"action":"screenshot","path":"local/page.html"}' }] } : { text: '完成' };
+        } }),
+    });
+    await runtime.runAssistantLoop(run);
+    assert.deepEqual(imageParts(requests[1]).map(p => p.image_url.url), ['data:image/jpeg;base64,dGVzdA==']);
+    assert.equal(JSON.stringify(state.messages).includes('dGVzdA=='), false);
+    assert.equal(run.screenshots, undefined);
+});
 
 test('image results enter model input after all tool responses without persisting payloads or changing the user turn', async () => {
     const projection = createRequestImageProjection({ encode, readBlob: async id => { assert.equal(id, file.blobId); return new Blob(['test'], { type: 'image/png' }); } });

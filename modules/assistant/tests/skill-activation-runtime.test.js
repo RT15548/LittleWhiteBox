@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createRequestImageProjection, imageDataUrl } from '../app-src/runtime/request-images.js';
 import { createAssistantRuntime } from '../app-src/runtime.js';
 import { createAttachmentsManager } from '../app-src/attachments.js';
+import { projectTaskPlan } from '../app-src/state/task-plan.js';
 import { TOOL_DEFINITIONS, TOOL_NAMES, buildToolDefinitions, formatToolResultDisplay } from '../app-src/tooling.js';
 
 // Contracts: only confirmed skill receipts unlock tools; request snapshots reject premature calls.
@@ -15,7 +16,7 @@ const step = (...toolCalls) => ({ text: '', toolCalls });
 const readSkill = id => call(TOOL_NAMES.READ_SKILL, { id });
 const names = task => new Set(task.tools.map(definition => definition.function.name));
 
-function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}, session = false, user = 'Inspect the fixture.', skills = [], imageInput = { main: true, delegate: true }, toolDefinitions, waitForRetry = async () => {}, systemPrompt = enabled => `Fixture image input: ${enabled}` }) {
+function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}, session = false, user = 'Inspect the fixture.', skills = [], imageInput = { main: true, delegate: true }, toolDefinitions, persistSession = () => {}, waitForRetry = async () => {}, systemPrompt = enabled => `Fixture image input: ${enabled}` }) {
     t.mock.method(console, 'info', () => {});
     const run = { id: 'skill-runtime', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
     // Runtime tests isolate request policy; real browser normalization has its own boundary test.
@@ -32,7 +33,7 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
     const runtime = createAssistantRuntime({
         waitForModelRetry: waitForRetry,
         state, TOOL_NAMES, TOOL_DEFINITIONS, pendingToolCalls, pendingApprovals: new Map(),
-        render() {}, persistSession() {}, showToast() {}, createRequestId: () => `skill-request-${++requestId}`,
+        render() {}, persistSession, showToast() {}, createRequestId: () => `skill-request-${++requestId}`,
         safeJsonParse: JSON.parse, describeError: error => error.message, formatToolResultDisplay,
         normalizeAttachments: attachments.normalizeAttachments, normalizeThoughtBlocks: () => [],
         buildUserContentParts: attachments.buildUserContentParts, buildTextWithAttachmentSummary: attachments.buildTextWithAttachmentSummary,
@@ -70,6 +71,30 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
         return runtime.runAssistantLoop(run);
     } };
 }
+
+// Breaking this can discard real progress or advance a plan the user never saved.
+test('whole plan changes only after a local commit; invalid and failed updates keep the last success', async t => {
+    const first = [{ content: '检查设定', status: 'in_progress' }, { content: '起草开场', status: 'pending' }];
+    const second = [{ content: '检查设定', status: 'completed' }, { content: '起草开场', status: 'in_progress' }];
+    const write = steps => step(call(TOOL_NAMES.PLAN_WRITE, { steps }));
+    let saves = 0;
+    const h = harness(t, { session: true, steps: [write(first), write([{ content: '无效', status: 'wrong' }]),
+        write(second), write(second), done],
+    persistSession(candidate) {
+        if (!candidate) return;
+        ++saves;
+        assert.equal(JSON.parse(candidate.content).ok, true);
+        assert.deepEqual(projectTaskPlan(h.state.messages).steps, saves === 1 ? [] : first);
+        return saves === 2 ? { ok: false, error: 'fixture disk full' } : { ok: true };
+    } });
+    await h.start();
+    assert.ok(names(h.requests[0]).has(TOOL_NAMES.PLAN_WRITE));
+    assert.ok(names(h.requests[0]).has(TOOL_NAMES.DELEGATE_RUN));
+    assert.deepEqual(h.requests.slice(1).map(request => request.toolResponses[0].response.ok), [true, false, false, true]);
+    assert.deepEqual(projectTaskPlan(h.state.messages).steps, second);
+    assert.equal(saves, 3);
+    assert.deepEqual(h.dispatched, []);
+});
 
 // Contract: a provider session keeps the system prompt it was opened with. A changed prompt
 // (e.g. identity written by a tool) must reach the model; an unchanged one keeps the cheap continuation.
@@ -130,7 +155,7 @@ for (const role of ['main', 'delegate']) test(`disabling images during ${role} n
     const delegate = role === 'delegate';
     const imageInput = { main: !delegate, delegate };
     const file = { path: 'local/fixture.png', name: 'fixture.png', kind: 'image', mimeType: 'image/png', sizeBytes: 7, blobId: 'fixture' };
-    const h = harness(t, { session: true, imageInput, archivedSkillIds: delegate ? ['builtin-planning'] : [],
+    const h = harness(t, { session: true, imageInput,
         steps: delegate ? [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Inspect the image' })), done] : [done],
         delegates: delegate ? [[step(call(TOOL_NAMES.READ_IMAGE, { path: file.path })), done]] : [],
         results: { [TOOL_NAMES.READ_IMAGE]: { ok: true, images: [file] } },
@@ -175,7 +200,7 @@ test('turning off uploads resets a retained session even when tool names do not 
 
 test('a delegate model failure still returns partial artwork and the unsaved batch to its parent', async t => {
     const file = { path: 'local/images/partial.png', name: 'partial.png', kind: 'image', mimeType: 'image/png', sizeBytes: 4, blobId: 'partial' };
-    const h = harness(t, { archivedSkillIds: ['builtin-planning'], imageInput: { main: false, delegate: false },
+    const h = harness(t, { imageInput: { main: false, delegate: false },
         steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Make two illustrations' })), done],
         delegates: [[step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'first' })), step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'second' })), new Error('offline_model')]],
         results: { [TOOL_NAMES.DRAW_IMAGE]: ({ prompt }) => prompt === 'first' ? { ok: false, images: [file], error: 'provider_error' }
@@ -192,9 +217,38 @@ test('a delegate model failure still returns partial artwork and the unsaved bat
     assert.equal(h.dispatched.some(item => item.name === TOOL_NAMES.SAVE_DRAW_IMAGES), false);
 });
 
+// Expensive work must not repeat to read its diagnosis, including across delegate -> parent and slash -> model.
+for (const delegated of [false, true]) test(`large ${delegated ? 'delegate handoff' : 'automatic skill failure'} is readable in the parent run`, async t => {
+    const raw = '诊断'.repeat(150000);
+    let firstPage, secondPage;
+    const inspectFirst = task => {
+        const receipt = JSON.parse(task.messages.filter(message => message.role === 'tool').at(-1).content);
+        assert.ok(JSON.stringify(receipt).length < 16000);
+        if (delegated) {
+            assert.equal(receipt.ok, true);
+            assert.equal(receipt.result, done.text);
+            assert.equal(receipt.drawingFailures[0].receiptId, 'paid');
+        } else assert.equal(receipt.ok, false);
+        firstPage = (delegated ? receipt.diagnostics : receipt).data;
+        return step(call(TOOL_NAMES.TOOL_RESULT_READ, { reference: firstPage.reference, offset: firstPage.nextOffset }));
+    };
+    const h = harness(t, delegated ? {
+        steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Draw' })), inspectFirst, done],
+        delegates: [[step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'one' })), done]],
+        results: { [TOOL_NAMES.DRAW_IMAGE]: { ok: false, error: 'workspace_image_save_failed', receiptId: 'paid', receivedCount: 1, cause: raw } } }
+        : { user: '/card', skills: [{ id: 'builtin-card-files', slashTriggers: ['/card'] }], steps: [inspectFirst, done],
+            results: { 'builtin-card-files': { ok: false, error: 'skill_failed', message: raw } } });
+    await h.start();
+    secondPage = JSON.parse(h.requests.at(-1).messages.at(-1).content).data;
+    assert.equal(secondPage.reference, firstPage.reference);
+    assert.equal(secondPage.offset, firstPage.nextOffset);
+    assert.ok(secondPage.text.includes('诊断'));
+    assert.equal(h.dispatched.length, 1);
+});
+
 test('delegate can choose to save a received batch to a different folder without paying for another drawing', async t => {
     const file = { path: 'local/art/final.png', name: 'final.png', kind: 'image', mimeType: 'image/png', sizeBytes: 4, blobId: 'saved' };
-    const h = harness(t, { archivedSkillIds: ['builtin-planning'], imageInput: { main: false, delegate: false },
+    const h = harness(t, { imageInput: { main: false, delegate: false },
         steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Draw and save' })), done],
         delegates: [[step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'draw' })), step(call(TOOL_NAMES.SAVE_DRAW_IMAGES, { receiptId: 'paid', outputDir: 'local/art' })), done]],
         results: { [TOOL_NAMES.DRAW_IMAGE]: { ok: false, error: 'workspace_image_save_failed', receiptId: 'paid', receivedCount: 1 },
@@ -239,7 +293,7 @@ test('cancelling upload normalization prevents dispatch and preserves the attach
 });
 
 for (const main of [false, true]) test(`delegates do not inherit parent uploads regardless of their own image setting (${main})`, async t => {
-    const h = harness(t, { imageInput: { main, delegate: !main }, archivedSkillIds: ['builtin-planning'],
+    const h = harness(t, { imageInput: { main, delegate: !main },
         steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Review the provided text.', context: 'Text only.' })), done],
         delegates: [[done]] });
     h.state.messages[0].attachments = [uploadedImage('parent.png')];
@@ -255,7 +309,7 @@ for (const role of ['main', 'delegate']) test(`a ${role} preset without image in
     const file = { path: 'local/images/drawn.png', name: 'drawn.png', kind: 'image', mimeType: 'image/png', sizeBytes: 4, blobId: 'drawn' };
     const drawSteps = [step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'cat' })), done];
     const delegate = role === 'delegate';
-    const h = harness(t, { session: true, archivedSkillIds: delegate ? ['builtin-planning'] : [],
+    const h = harness(t, { session: true,
         imageInput: { main: delegate, delegate: !delegate },
         steps: delegate ? [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Draw a cat' })), done] : drawSteps,
         delegates: delegate ? [drawSteps] : [],
@@ -277,11 +331,11 @@ for (const role of ['main', 'delegate']) test(`a ${role} preset without image in
     if (delegate) assert.equal(requestImages(h.requests.at(-1)).length, 1);
 });
 
-for (const delegate of [false, true]) test(`image context forces complete session replay, including deletion (${delegate ? 'delegate' : 'main'})`, async t => {
+for (const delegate of [false, true]) test(`deleting a dispatched image rebuilds the lost session once, then continues without pixels (${delegate ? 'delegate' : 'main'})`, async t => {
     let deleted = false;
     const file = { path: 'local/images/view.png', name: 'view.png', kind: 'image', mimeType: 'image/png', sizeBytes: 4, blobId: 'image-result' };
     const imageSteps = [step(call(TOOL_NAMES.READ_IMAGE, { path: file.path })), step(call(TOOL_NAMES.DELETE, { path: file.path })), { text: '', toolCalls: [] }, done];
-    const h = harness(t, { session: true, archivedSkillIds: delegate ? ['builtin-planning'] : [],
+    const h = harness(t, { session: true,
         steps: delegate ? [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Inspect and delete the test image' })), done] : imageSteps,
         delegates: delegate ? [imageSteps] : [],
         results: { [TOOL_NAMES.READ_IMAGE]: { ok: true, images: [file] }, [TOOL_NAMES.DELETE]: () => { deleted = true; return { ok: true }; } } });
@@ -294,12 +348,11 @@ for (const delegate of [false, true]) test(`image context forces complete sessio
     const requests = h.requests.filter(item => item.role === (delegate ? 'delegate-0' : 'main'));
     const images = request => request.messages?.flatMap(message => Array.isArray(message.content) ? message.content : []).filter(part => part.type === 'image_url');
     assert.equal(requests.length, 4);
-    const systemParts = request => request.messages.filter(message => message.role === 'system').length;
-    // The final-answer reminder trails the replay instead of changing the system prefix.
-    assert.equal(systemParts(requests[3]), systemParts(requests[2]));
-    assert.equal(requests[3].messages.at(-1).role, 'user');
     assert.equal(requests[1].toolResponses, undefined); assert.equal(images(requests[1]).length, 1);
     assert.equal(requests[2].toolResponses, undefined); assert.equal(images(requests[2]).length, 0);
+    assert.ok(requests[2].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.text?.includes(file.path))));
+    assert.equal(requests[3].messages, undefined);
+    assert.ok(requests[3].finalAnswerReminderText);
     // Security/storage boundary: model-only image bytes must not enter persisted chat JSON.
     assert.equal(JSON.stringify(h.state.messages).includes('data:image/'), false);
 });
@@ -339,7 +392,7 @@ for (const receipt of [{ ok: false, id: 'builtin-live-page', builtin: true }, { 
 
 test('slash-triggered successful ReadSkill activates tools before the first model request', async t => {
     const h = harness(t, { user: '/card', skills: [{ id: 'builtin-card-files', slashTriggers: ['/card'] }],
-        steps: [step(call(TOOL_NAMES.CARD_FILES)), done] });
+        steps: [step(call(TOOL_NAMES.CARD_FILES, { action: 'open' })), done] });
     await h.start();
     assert.equal(names(h.requests[0]).has(TOOL_NAMES.CARD_FILES), true);
     assert.deepEqual(h.dispatched.map(item => item.name), [TOOL_NAMES.READ_SKILL, TOOL_NAMES.CARD_FILES]);
@@ -357,13 +410,13 @@ test('discarded future receipts stop enabling tools without a mutable activation
 });
 
 test('parent and sibling delegates have isolated receipt-derived activation and coordination remains main-only', async t => {
-    const h = harness(t, { session: true, archivedSkillIds: ['builtin-planning', 'builtin-card-files'],
+    const h = harness(t, { session: true, archivedSkillIds: ['builtin-card-files'],
         steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'First bounded task' })),
             step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Second bounded task' })),
             step(call(TOOL_NAMES.INSPECT_PAGE)), done],
         delegates: [
             [step(call(TOOL_NAMES.CARD_FILES)), step(readSkill('builtin-live-page')), step(call(TOOL_NAMES.INSPECT_PAGE)), done],
-            [step(call(TOOL_NAMES.INSPECT_PAGE), readSkill('builtin-planning')), done],
+            [step(call(TOOL_NAMES.INSPECT_PAGE), call(TOOL_NAMES.PLAN_WRITE, { steps: [] })), done],
         ],
     });
     await h.start();
@@ -377,7 +430,7 @@ test('parent and sibling delegates have isolated receipt-derived activation and 
     assert.equal(h.requests.filter(item => item.role === 'main').every(item => !names(item).has(TOOL_NAMES.INSPECT_PAGE)), true);
     for (const request of [...first, ...second]) {
         assert.equal(names(request).has(TOOL_NAMES.DELEGATE_RUN), false);
-        assert.equal(names(request).has(TOOL_NAMES.PLAN_CREATE), false);
+        assert.equal(names(request).has(TOOL_NAMES.PLAN_WRITE), false);
     }
     assert.equal(h.dispatched.filter(item => item.name === TOOL_NAMES.INSPECT_PAGE).length, 1);
     assert.equal(h.dispatched.some(item => item.name === TOOL_NAMES.CARD_FILES), false);
@@ -391,11 +444,17 @@ for (const session of [false, true]) for (const exhaust of [false, true]) test(`
     const refusal = Object.assign(new Error('fixture refused'), { code: 'AGENT_RESPONSE_REFUSED', reason: 'PROHIBITED_CONTENT' });
     const refuse = task => { task.onStreamProgress({ text: 'unusable refusal', thoughts: [{ text: 'discarded', label: 'fixture' }] }); throw refusal; };
     let waits = 0;
-    const h = harness(t, { session, waitForRetry: async () => { waits++; }, steps: [
-        step(call(TOOL_NAMES.WRITE, { filePath: 'local/once.txt', content: 'once' })), refuse, refuse, exhaust ? refuse : done,
+    const h = harness(t, { session, waitForRetry: async () => {
+        waits++;
+        assert.equal(h.run.modelRetry?.attempt, waits);
+    }, steps: [
+        step(call(TOOL_NAMES.WRITE, { filePath: 'local/once.txt', content: 'once' })), refuse,
+        task => { assert.equal(h.run.modelRetry?.attempt, 1); return refuse(task); },
+        task => { assert.equal(h.run.modelRetry?.attempt, 2); return exhaust ? refuse(task) : done; },
     ] });
     if (exhaust) await assert.rejects(h.start(), error => error === refusal);
     else await h.start();
+    assert.equal(h.run.modelRetry, undefined);
     assert.equal(waits, 2);
     assert.equal(h.requests.length, 4);
     assert.equal(h.dispatched.length, 1);
@@ -411,8 +470,11 @@ for (const session of [false, true]) for (const exhaust of [false, true]) test(`
 
 test('delegate refusals use the same two-retry policy without repeating its committed tools', async t => {
     const refusal = Object.assign(new Error('fixture refused'), { code: 'AGENT_RESPONSE_REFUSED' });
-    const h = harness(t, { session: true, archivedSkillIds: ['builtin-planning'],
-        steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Read the fixture' })), done],
+    const h = harness(t, { session: true,
+        steps: [step(call(TOOL_NAMES.DELEGATE_RUN, { task: 'Read the fixture' })), () => {
+            assert.equal(h.run.modelRetry, undefined);
+            return done;
+        }],
         delegates: [[step(call(TOOL_NAMES.READ, { filePath: 'local/once.txt' })), refusal, refusal, done]],
     });
     await h.start();
@@ -495,6 +557,7 @@ test('stopping during model backoff preserves committed tools and sends no furth
     const h = harness(t, { steps: [step(call(TOOL_NAMES.WRITE, { filePath: 'local/once.txt', content: 'once' })),
         Object.assign(new Error('fixture transient'), { status: 500 })], waitForRetry: async () => h.run.controller.abort() });
     await assert.rejects(h.start(), { name: 'AbortError' });
+    assert.equal(h.run.modelRetry, undefined);
     assert.equal(h.requests.length, 2);
     assert.equal(h.dispatched.length, 1);
     assert.equal(h.state.messages.filter(message => message.role === 'tool').length, 1);

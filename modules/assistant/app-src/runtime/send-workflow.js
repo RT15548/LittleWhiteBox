@@ -1,3 +1,5 @@
+import { ACTIVITY_COPY } from '../ui/activity-copy.js';
+
 export function appendHostDraft(input, value) {
     const text = String(value || '').trim();
     if (!input || !text) return false;
@@ -30,23 +32,24 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
         return pendingClose;
     }
 
-    async function saveDraft(input, resizeComposer, draft) {
+    async function saveTurn(turn, restoreDraft) {
         let saved;
         try {
-            saved = await commit({ content: draft.content.trim(), attachments: draft.normalizedAttachments, handoff: draft.handoff });
+            saved = await commit(turn);
         } catch (error) {
             saved = { ok: false, error: describeError(error) };
         }
         if (!saved.ok) {
-            input.value = [draft.content, input.value].filter(Boolean).join('\n\n');
-            state.draftAttachments = [...draft.attachments, ...state.draftAttachments];
-            failed = { handoff: draft.handoff, content: draft.content, attachments: draft.attachments, sessionId: state.assistantSessionId };
+            restoreDraft?.();
             reportFailure(saved.error);
         } else {
             state.editingMessageIndex = -1;
         }
-        resizeComposer();
         return saved;
+    }
+
+    function sendLocked() {
+        return pendingClose || state.isClosingAssistant || state.isPreparingRun || state.isClearingConversation || state.configSave?.status === 'saving';
     }
 
     async function submit(input, resizeComposer) {
@@ -54,22 +57,35 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
             cancelRun();
             return;
         }
-        if (pendingClose || state.isClosingAssistant || state.isPreparingRun || state.isClearingConversation) return;
-        const draft = { content: input.value, attachments: state.draftAttachments,
-            normalizedAttachments: normalizeAttachments(state.draftAttachments) };
-        if (!draft.content.trim() && !draft.normalizedAttachments.length) return;
-        draft.handoff = takeHandoff(draft);
+        if (sendLocked()) return;
+        const draft = { content: input.value, attachments: state.draftAttachments };
+        const attachments = normalizeAttachments(draft.attachments);
+        if (!draft.content.trim() && !attachments.length) return;
+        const handoff = takeHandoff(draft);
         const run = prepareRun();
-
         input.value = '';
         state.draftAttachments = [];
         state.composeMenuOpen = false;
+        resizeComposer();
+        return sendTurn(run, { content: draft.content.trim(), attachments, handoff }, draft.attachments.length, () => {
+            input.value = [draft.content, input.value].filter(Boolean).join('\n\n');
+            state.draftAttachments = [...draft.attachments, ...state.draftAttachments];
+            failed = { ...draft, handoff, sessionId: state.assistantSessionId };
+            resizeComposer();
+        });
+    }
+
+    function continueFromNotice() {
+        if (state.isBusy || sendLocked() || state.messages.at(-1)?.role !== 'notice') return;
+        return sendTurn(prepareRun(), { content: ACTIVITY_COPY.continueMessage, attachments: [], handoff: { text: '', hostId: null } }, 0);
+    }
+
+    async function sendTurn(run, turn, attachmentSlots, restoreDraft) {
         state.isPreparingRun = true;
-        const saving = saveDraft(input, resizeComposer, draft).finally(() => { pendingSend = null; });
-        pendingSend = { saving, attachmentSlots: draft.attachments.length };
+        const saving = saveTurn(turn, restoreDraft).finally(() => { pendingSend = null; });
+        pendingSend = { saving, attachmentSlots };
         let saved;
         try {
-            resizeComposer();
             render();
             saved = await saving;
             if (saved.ok) {
@@ -86,6 +102,6 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
         else render();
     }
 
-    return { submit, closeWith, waitForPendingSend: () => pendingSend?.saving,
+    return { submit, continueFromNotice, closeWith, waitForPendingSend: () => pendingSend?.saving,
         reservedAttachmentSlots: () => pendingSend?.attachmentSlots ?? 0 };
 }

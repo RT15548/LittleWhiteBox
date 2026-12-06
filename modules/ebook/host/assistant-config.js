@@ -14,6 +14,7 @@ export async function loadEbookAgentConfig() {
 
 export async function saveEbookAgentConfig(patch = {}, options = {}) {
     const result = await saveSharedAgentSettings(patch, {
+        source: 'ebook',
         storage: AssistantStorage,
         silent: options.silent !== false,
     });

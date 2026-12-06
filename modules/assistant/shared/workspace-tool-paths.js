@@ -2,7 +2,7 @@ import { TOOL_NAMES } from '../app-src/tooling.js';
 import { readableCardWorkspacePath, readableCardWorkspaceRelativePath, storedCardWorkspacePath } from '../../card-workspace/paths.js';
 
 const TOOL_PATH_FIELDS = new Map([
-    [TOOL_NAMES.CARD_FILES, ['paths', 'sourcePath']],
+    [TOOL_NAMES.CARD_FILES, ['paths', 'overwritePaths', 'sourcePath']],
     [TOOL_NAMES.CARD_ASSETS, ['rootPath', 'taskPath', 'sourcePath']],
     [TOOL_NAMES.READ_IMAGE, ['path']],
     [TOOL_NAMES.DRAW_IMAGE, ['outputDir']],
@@ -95,6 +95,7 @@ export async function callReadableWorkspaceTool(name, args, callHost) {
     } catch (error) {
         if (error instanceof Error) {
             error.message = diagnostic(error.message);
+            if (Array.isArray(error.conflictPaths)) error.conflictPaths = error.conflictPaths.map(readableCardWorkspacePath);
             if (error.patchIssue) error.patchIssue = projectDiagnostics(project(error.patchIssue));
         }
         throw error;

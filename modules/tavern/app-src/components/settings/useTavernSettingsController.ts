@@ -1949,7 +1949,11 @@ export function useTavernSettingsController(options: TavernSettingsControllerOpt
         assistantPresetStatus.value = '';
         resetAssistantPresetSaveFeedback();
     }
-    function syncApiSettingsConfigFromAgentConfig() {
+    function syncApiSettingsConfigFromAgentConfig(preserveDraft = false) {
+        if (preserveDraft && apiSettingsPanel) {
+            apiSettingsPanel.acceptSavedConfig(options.agentConfig.value || {});
+            return;
+        }
         apiSettingsPanelState.config = normalizeAgentConfig(options.agentConfig.value || {});
         apiSettingsPanelState.configDraft = null;
         apiSettingsPanelState.configDirty = false;

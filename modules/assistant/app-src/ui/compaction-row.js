@@ -6,15 +6,19 @@ export function compactionRow(index, record) {
         key: 'compaction:' + index,
         signature: record,
         build() {
-            const complete = !!record?.summary;
-            const row = document.createElement(complete ? 'details' : 'div');
+            const complete = record?.before !== undefined;
+            const row = document.createElement(complete && record.summary ? 'details' : 'div');
             row.className = 'xb-assistant-compaction';
             if (complete) {
-                const label = document.createElement('summary');
-                label.textContent = C.compacted(formatContextCount(record.before), formatContextCount(record.after));
-                const body = document.createElement('div');
-                body.textContent = record.summary;
-                row.append(label, body);
+                const label = C.compacted(formatContextCount(record.before), formatContextCount(record.after));
+                if (!record.summary) row.textContent = label;
+                else {
+                    const heading = document.createElement('summary');
+                    heading.textContent = label;
+                    const body = document.createElement('div');
+                    body.textContent = record.summary;
+                    row.append(heading, body);
+                }
             } else {
                 row.setAttribute('role', record?.error ? 'alert' : 'status');
                 row.textContent = record?.skipped ? C.compactionSkipped : record?.error || C.compacting;

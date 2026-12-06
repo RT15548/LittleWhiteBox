@@ -52,8 +52,18 @@ export async function saveDraft(draft: Draft, updates: CardFile[]): Promise<Draf
 }
 
 export function draftBundle(draft: Draft) { return variableBundleFromFiles(draft.root, draft.files); }
-export async function checkDraft(draft: Draft, input: unknown = [], { signal, state, stage, prepared, opening, checkOnly = false }: RunOptions & { state?: Json; opening?: number; checkOnly?: boolean } = {}): Promise<Result> {
+type CheckOptions = Pick<RunOptions, 'signal' | 'stage' | 'prepared'> & { state?: Json; opening?: number; checkOnly?: boolean };
+const CHECK_OPTIONS = { signal: true, stage: true, prepared: true, state: true, opening: true, checkOnly: true } satisfies Record<keyof CheckOptions, true>;
+export async function checkDraft(draft: Draft, input: unknown = [], options: CheckOptions = {}): Promise<Result> {
     try {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+            reject('invalid-check-options', { message: 'checkDraft options must be an object.', allowed: Object.keys(CHECK_OPTIONS) });
+        }
+        const unknown = Object.keys(options).find(key => !Object.hasOwn(CHECK_OPTIONS, key));
+        if (unknown !== undefined) {
+            reject('unknown-check-option', { field: unknown.length > 120 ? unknown.slice(0, 120) + '…' : unknown, allowed: Object.keys(CHECK_OPTIONS) });
+        }
+        const { signal, state, stage, prepared, opening, checkOnly } = options;
         const compiled = compileDefinition(draftBundle(draft));
         if (checkOnly) {return checkOpenings(compiled, { signal });}
         if (state !== undefined) {return settle(compiled, state, input, { signal, stage, prepared });}

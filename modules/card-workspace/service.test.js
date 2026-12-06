@@ -7,9 +7,9 @@ import db from '../assistant/shared/session-db.js';
 import * as workspace from './workspace.js';
 import * as files from './files.js';
 import * as documents from './item-document.js';
-import { equalText } from './comparison.js';
+import { assertUnchanged, CardSaveConflict, equalText } from './comparison.js';
 import { COPY } from './copy.js';
-import { SET_CARD_AVATAR_ACTION } from './assistant-contract.js';
+import { CARD_SAVE_RECOVERY, SET_CARD_AVATAR_ACTION } from './assistant-contract.js';
 import { cardFileDirectory } from './display.js';
 import { ASSET_FIELD } from './asset-task.js';
 import { createCardLifecycle } from './lifecycle.js';
@@ -17,6 +17,7 @@ import { workspaceRepository } from '../assistant/shared/workspace-repository.js
 import { applyWorkspaceObservations, buildWorkspacePreconditions, findWorkspaceConflicts } from '../assistant/shared/workspace-preconditions.js';
 import { createLocalSourceRecord, findLocalDirectoryByPath, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile, removeLocalSourcePath, upsertLocalSourceFile } from '../assistant/shared/local-workspace-kernel.js';
 import { CARD_EXTENSION, FUNCTION_DIRECTORY } from '../variables/state3/definition/format.js';
+import { variableFileGroup } from '../variables/state3/definition/card-files.js';
 
 const root = files.rootFor('fixture.png'), path = root + files.DESIGN_FILE;
 async function edit(content, target = path) {
@@ -27,12 +28,80 @@ async function edit(content, target = path) {
 }
 function harness(readDesign, saveFile, data = {}, host = {}) {
     const source = readFileSync(new URL('./service.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
-    return runInNewContext(source + '\nObject.assign(runCardFiles, { prepareCardReload, applyCardReload })', { ...workspace, ...files, ...documents, equalText, COPY, Set, SET_CARD_AVATAR_ACTION,
+    return runInNewContext(source + '\nObject.assign(runCardFiles, { prepareCardReload, applyCardReload })', { ...workspace, ...files, ...documents, CardSaveConflict, equalText, COPY, Set, CARD_SAVE_RECOVERY, SET_CARD_AVATAR_ACTION,
         saveFile, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile,
         currentCard: () => ({ avatar: 'fixture.png', name: 'fixture' }),
         readCharacter: async () => ({ data }), linkedBooks: () => [], readDesign,
         cardFileDirectory, cardLifecycle: createCardLifecycle(), ...host });
 }
+
+// Lost draft / wrong-file writes: a batch keeps both versions on conflict.
+// Choosing a draft writes only that item, without refreshing or replaying siblings.
+test('a partial save reports each conflict and overwrites only the chosen draft', async () => {
+    const rule = (id, body, disabled = false) => documents.serializeItemDocument('regex', { id, scriptName: id, replaceString: body, disabled });
+    for (const missing of [true, false]) {
+        await db.delete(); await db.open();
+        try {
+            const first = root + 'regex/first.md', second = root + 'regex/second.md', third = root + 'regex/third.md';
+            const originals = { first: rule('first', 'old'), second: rule('second', 'old'), third: rule('third', 'old') };
+            const saved = { ...originals }, writes = [];
+            await workspace.storeFiles([{ path: first, content: originals.first }, { path: third, content: originals.third },
+                ...(missing ? [] : [{ path: second, content: originals.second }])]);
+            await edit(rule('first', 'completed'), first);
+            const desired = rule('second', 'draft');
+            await edit(desired, second);
+            if (!missing) saved.second = rule('second', 'old', true);
+            await edit(rule('third', 'other draft'), third);
+            saved.third = rule('third', 'changed outside');
+            const run = harness(null, async (target, file, _signal, _companions, overwrite) => {
+                if (overwrite || assertUnchanged(file, saved[target.id], target.kind)) {
+                    writes.push(target.id); saved[target.id] = file.content;
+                }
+                return { content: saved[target.id] };
+            });
+            const receipt = await run({ action: 'save', paths: [first, second, third] });
+            const [done, failed] = receipt.results;
+            assert.equal(done.saved, true);
+            assert.equal(failed.path, second);
+            assert.equal(failed.saved, false);
+            assert.equal(failed.conflict, missing ? 'missing_original' : 'saved_changed');
+            assert.equal(receipt.note, CARD_SAVE_RECOVERY);
+            assert.deepEqual(writes, ['first']);
+            const get = async path => (await workspace.readFiles()).find(file => file.path === path);
+            assert.equal((await get(second)).content, desired);
+            assert.equal(saved.second, rule('second', 'old', !missing));
+            await assert.rejects(run({ action: 'save', paths: [second], overwritePaths: [third] }));
+            const recovered = await run({ action: 'save', paths: [second, third], overwritePaths: [second] });
+            assert.equal(recovered.results[0].saved, true);
+            assert.equal(recovered.results[1].conflict, 'saved_changed');
+            assert.equal(saved.second, desired);
+            assert.equal((await get(second)).originalContent, desired);
+            assert.equal(saved.third, rule('third', 'changed outside'));
+            assert.equal((await get(third)).content, rule('third', 'other draft'));
+            assert.deepEqual(writes, ['first', 'second']);
+        } finally { await db.delete(); }
+    }
+});
+
+// A file-level choice must not authorize replacing an entire variable bundle.
+test('file overwrite permission does not expand to a variable group or block other card fields', async () => {
+    await db.delete(); await db.open();
+    try {
+        const field = root + 'description.md', fn = root + 'variables/functions/one.js';
+        await workspace.storeFiles([{ path: field, content: 'description' }, { path: fn, content: 'return 1;' },
+            { path: root + 'variables/definition.json', content: '{}' }]);
+        const writes = [];
+        const run = harness(null, async (target, file) => {
+            writes.push(target.kind);
+            return { content: file.content };
+        }, {}, { variableFileGroup });
+        const receipt = await run({ action: 'save', paths: [fn, field], overwritePaths: [fn] });
+        assert.equal(receipt.ok, false);
+        assert.equal(receipt.results.find(item => item.path === field).saved, true);
+        assert.equal(receipt.results.find(item => item.path === fn).saved, false);
+        assert.deepEqual(writes, ['field']);
+    } finally { await db.delete(); }
+});
 
 // Lost work: a deletion survives cancel/reopen, while a newly published
 // sibling or a deletion already saved on the card must not be called a draft.

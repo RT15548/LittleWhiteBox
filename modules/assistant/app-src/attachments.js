@@ -1,7 +1,9 @@
 import { AGENT_IMAGE_INPUT_COPY } from '../../agent-core/config.js';
+import { updateChromeIcon } from './ui/chrome-icons.js';
 
 export const ATTACHMENT_COPY = Object.freeze({
     imageInputDisabled: `当前 API 预设已关闭「${AGENT_IMAGE_INPUT_COPY.label}」。图片仍可预览，接下来的请求只发送文件名；需要模型看图时可在 API 预设中开启。`,
+    removeImage: name => `移除图片：${name}`,
 });
 const OMITTED_IMAGES_NOTE = names => `Image attachments (filenames only; image input is off for this model preset): ${JSON.stringify(names)}`;
 // Provider parts are transient. Let the meter remember a length against the chat
@@ -214,11 +216,13 @@ export function createAttachmentsManager(deps) {
             card.appendChild(meta);
 
             if (typeof options.onRemove === 'function') {
+                meta.title = attachment.name;
                 const removeButton = document.createElement('button');
                 removeButton.type = 'button';
                 removeButton.className = 'xb-assistant-attachment-remove';
-                removeButton.textContent = '×';
-                removeButton.title = '移除图片';
+                removeButton.title = ATTACHMENT_COPY.removeImage(attachment.name);
+                removeButton.setAttribute('aria-label', removeButton.title);
+                updateChromeIcon(removeButton, 'close');
                 removeButton.addEventListener('click', () => options.onRemove(index));
                 card.appendChild(removeButton);
             }

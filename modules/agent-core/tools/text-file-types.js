@@ -6,6 +6,7 @@ export const PUBLIC_TEXT_FILE_EXTENSIONS = new Set([
     '.ts',
     '.tsx',
     '.html',
+    '.svg',
     '.css',
     '.scss',
     '.sass',

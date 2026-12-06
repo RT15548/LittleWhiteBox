@@ -1,6 +1,7 @@
 import { CARD_FIELDS, TEXT_FIELDS } from './files.js';
 
 export const CARD_FILES = 'CardFiles';
+export const CARD_SAVE_RECOVERY = 'Successful files are already saved. Ask which version to keep for the conflicting files. Keeping the saved version takes no action and leaves the workspace drafts intact. If the user chooses the drafts, retry just those paths with overwritePaths.';
 export const CARD_ASSETS = 'CardAssets';
 export const SET_CARD_AVATAR_ACTION = 'setAvatar';
 
@@ -45,7 +46,6 @@ Keep an existing id when renaming or editing. A new document uses an unused nonn
 
 ## Write back and continue
 CardFiles save applies only named files and returns one result per file, including saved, unchanged and error. It does not execute task scripts or reset chat variables. Unfinished scripts can be saved. Missing workspace files do not delete card content. A partial failure leaves successful writes in place and failed files editable; retry only the failed files after correcting them.
-If the same saved content changed elsewhere, save reports a conflict for that item. Preserve desired local edits, then use refresh with the specific paths to replace those files with saved content before reapplying the edit.
 
 `;
 
@@ -65,7 +65,7 @@ export const CARD_TOOL = Object.freeze({ type: 'function', function: {
         'Work with the selected SillyTavern character card: open, save or refresh its workspace files, or set its cover image.',
         'Edit the opened files with Read, Write and apply_patch; ReadSkill builtin-card-files describes the file layout.',
         'open returns {root, avatar, name, files:[{path, name, kind, book?}], reused, warnings?:[{path,message}]}; each entry, regex or task occupies one named file. reused is true when an existing workspace copy was kept with its edits. warnings identify a design draft whose saved version also changed; the draft is retained and other files remain accessible.',
-        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?}]}. path is the current file path; fromPath identifies the previous path after a rename. unchanged marks a file already equal to the card. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
+        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?, conflict?}], note?}. A conflict identifies a missing original or a changed saved version; note gives recovery steps for the conflicting paths. path is the current file path; fromPath identifies the previous path after a rename. unchanged marks a file already equal to the card. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
         'missingActivationConfig flags an enabled worldbook entry without constant, vector, keyword or a recognized @@activate decorator, including unchanged saves. Check its intended activation: external scripts can activate entries too. If ordinary worldbook triggering is intended, set keywords or constant in the document header settings and save.',
         'refresh replaces the named workspace files with the saved card content and returns {paths, refreshed:true}.',
         'setAvatar saves one workspace image as the selected card\'s cover and chat avatar. Returns {ok:true, avatar, name, sourcePath} after verifying the saved picture.',
@@ -75,7 +75,8 @@ export const CARD_TOOL = Object.freeze({ type: 'function', function: {
     ].join('\n'),
     parameters: { type: 'object', properties: {
         action: { type: 'string', enum: ['open', 'save', 'refresh', SET_CARD_AVATAR_ACTION] },
-        paths: { type: 'array', items: { type: 'string' }, description: 'Exact local workspace file paths for save and refresh. Each save changes only the named files.' },
+        paths: { type: 'array', items: { type: 'string' }, description: 'Exact local workspace paths for save or refresh. Send related files together. Variable files are handled as one rule package.' },
+        overwritePaths: { type: 'array', items: { type: 'string' }, description: 'For save: subset of paths whose workspace version the user explicitly chose over the saved version. Other paths retain normal conflict checks. Individual variable files cannot overwrite their rule package.' },
         avatar: { type: 'string', description: 'Target card identifier returned by open. Required for setAvatar; the card must still be selected.' },
         sourcePath: { type: 'string', description: 'Exact workspace image path (local/…). Required for setAvatar.' },
     }, required: ['action'], additionalProperties: false },

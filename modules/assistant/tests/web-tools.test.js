@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAssistantRuntime } from '../app-src/runtime.js';
+import { commitUserTurn } from '../app-src/context/handoff.js';
 import { TOOL_NAMES, getAssistantToolDefinitions, formatToolResultDisplay } from '../app-src/tooling.js';
 import { toolOutcome } from '../app-src/ui/tool-activity.js';
 import { getWebSearchToolDefinition, getWebFetchToolDefinition } from '../../agent-core/web/tools.js';
@@ -21,25 +22,25 @@ function runtimeHarness(t, { config = settings('tavily'), delegateConfig = setti
     t.mock.method(console, 'info', () => {});
     const run = { id: 'web-test', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
     const state = { activeRun: run, messages: [{ role: 'user', content: 'Read the public reference.' }], archivedTurnCount: 0,
-        archivedSkillIds: delegateSteps.length ? ['builtin-planning'] : [] };
+    };
     const requests = [], saved = [];
     let requestId = 0;
     const queues = { main: [...steps], delegate: [...delegateSteps] };
     const runtime = createAssistantRuntime({
         state, TOOL_NAMES, pendingToolCalls: new Map(), pendingApprovals: new Map(),
-        render() {}, persistSession() { saved.push(JSON.parse(JSON.stringify(state.messages))); },
+        render() {}, persistSession() { saved.push(JSON.parse(JSON.stringify(state.messages))); return { ok: true }; },
         createRequestId: () => `request-${++requestId}`, safeJsonParse: JSON.parse, describeError: error => error.message,
         formatToolResultDisplay, normalizeAttachments: () => [], normalizeThoughtBlocks: () => [],
         buildUserContentParts: message => message.content,
         getActiveProviderConfig: () => config, getDelegateProviderConfig: () => delegateConfig,
-        getToolDefinitions: ({ role, skillIds }) => getAssistantToolDefinitions({ providerConfig: role === 'delegate' ? delegateConfig : config, role, skillIds }),
+        getToolDefinitions: ({ providerConfig, role, skillIds }) => getAssistantToolDefinitions({ providerConfig: providerConfig ?? (role === 'delegate' ? delegateConfig : config), role, skillIds }),
         SYSTEM_PROMPT: '', MAX_CONTEXT_TOKENS: 100000, SUMMARY_TRIGGER_TOKENS: 90000,
         REQUEST_TIMEOUT_MS: 1000,
         isAbortError: error => error.name === 'AbortError' || error.message === 'assistant_aborted',
         createAdapter: providerConfig => {
             const role = providerConfig === delegateConfig ? 'delegate' : 'main';
             return { supportsSessionToolLoop: session, async chat(task) {
-                requests.push({ role, tools: task.tools, messages: structuredClone(task.messages || []), toolResponses: structuredClone(task.toolResponses || []) });
+                requests.push({ role, provider: providerConfig.provider, tools: task.tools, messages: structuredClone(task.messages || []), toolResponses: structuredClone(task.toolResponses || []) });
                 assert.ok(queues[role].length, 'Unexpected model retry');
                 const step = queues[role].shift();
                 return typeof step === 'function' ? step(task) : step;
@@ -47,8 +48,62 @@ function runtimeHarness(t, { config = settings('tavily'), delegateConfig = setti
         },
         post() { assert.fail('Web tools must not dispatch to the workspace host'); },
     });
-    return { run, state, requests, saved, runtime, queues, start: () => runtime.runAssistantLoop(run) };
+    return { run, state, requests, saved, runtime, queues, start: () => runtime.runAssistantLoop(run),
+        selectDelegate: next => { delegateConfig = next; } };
 }
+
+// Switching presets must not mix protocols or spend the next preset's search credit on an in-flight job.
+test('a delegate keeps its request tools and search provider until the next delegation', async t => {
+    const claude = { ...settings('exa'), provider: 'anthropic' }, openai = settings('tavily');
+    for (const [initial, next] of [[openai, claude], [claude, openai]]) await t.test(initial.provider, async t => {
+        const searches = [];
+        t.mock.method(globalThis, 'fetch', async url => {
+            searches.push(new URL(url).hostname);
+            return Response.json({ results: [{ title: 'Guide', url: urls[0], content: text, highlights: [text] }] });
+        });
+        const search = call(TOOL_NAMES.WEB_SEARCH, { query: 'reference' });
+        const delegate = call(TOOL_NAMES.DELEGATE_RUN, { task: 'Find the reference' });
+        const h = runtimeHarness(t, { delegateConfig: initial, steps: [delegate, delegate, done],
+            delegateSteps: [() => { h.selectDelegate(next); return search; }, done, search, done] });
+        await h.start();
+        const requests = h.requests.filter(r => r.role === 'delegate');
+        assert.deepEqual(requests.map(r => r.provider), [initial.provider, initial.provider, next.provider, next.provider]);
+        for (const { provider, tools } of requests) {
+            assert.deepEqual(tools.filter(tool => tool.eager_input_streaming).map(tool => tool.function.name),
+                provider === 'anthropic' ? [TOOL_NAMES.WRITE, TOOL_NAMES.APPLY_PATCH] : []);
+        }
+        assert.deepEqual(searches, [initial, next].map(config => config.webProvider === 'exa' ? 'api.exa.ai' : 'api.tavily.com'));
+    });
+});
+
+// A thought-only search completion stays visible, while a follow-up replays the paid
+// search exactly once with no empty assistant turn and no local notice in the next request.
+test('a thought-only final-answer reminder keeps the transcript separate from the next request', async t => {
+    let searches = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        searches++;
+        return Response.json({ results: [{ title: 'Guide', url: urls[0], content: 'Evidence' }] });
+    });
+    const first = { label: 'A', text: 'before reminder' }, second = { label: 'B', text: 'after reminder' };
+    const h = runtimeHarness(t, { steps: [
+        call(TOOL_NAMES.WEB_SEARCH, { query: 'reference' }),
+        task => { task.onStreamProgress({ thoughts: [first] }); return { text: '', toolCalls: [] }; },
+        { text: '', thoughts: [second], toolCalls: [] }, done,
+    ] });
+    await h.start();
+    assert.deepEqual(h.state.messages.flatMap(m => m.thoughts || []), [first, second]);
+    assert.equal(h.state.messages.at(-1).role, 'notice');
+    const historyWithNotice = h.runtime.toProviderMessages(h.state.messages);
+    await commitUserTurn({ state: h.state, pushMessage: h.runtime.pushMessage, content: 'Follow up', attachments: [] });
+    assert.equal(h.state.messages.some(message => message.role === 'notice'), false);
+    assert.deepEqual(h.runtime.toProviderMessages(h.state.messages).slice(0, -1), historyWithNotice);
+    await h.start();
+    const replay = h.requests.at(-1).messages;
+    assert.deepEqual(replay.map(m => m.role), ['system', 'user', 'assistant', 'tool', 'user']);
+    assert.equal(replay[2].tool_calls[0].id, replay[3].tool_call_id);
+    assert.equal(JSON.parse(replay[3].content).ok, true);
+    assert.equal(searches, 1);
+});
 
 test('both web definitions share the existing contracts and respect the selected channel with JS always available', () => {
     const expected = [getWebSearchToolDefinition(), getWebFetchToolDefinition()];
@@ -159,13 +214,14 @@ test('unconfigured channels and invalid page targets cannot send a request', asy
         [settings('exa', ''), urls, 'web_search_not_configured'],
         [settings('tavily'), ['http://127.0.0.1/private'], 'web_url_invalid'],
         [settings('exa'), ['https://user:password@example.com/'], 'web_url_invalid'],
-        [settings('tavily'), [], 'web_url_limit'],
+        [settings('tavily'), [], 'invalid_tool_input'],
     ]) {
         const harness = runtimeHarness(t, { config, steps: [call(TOOL_NAMES.WEB_FETCH, { urls: targets }), done] });
         await harness.start();
         const result = JSON.parse(harness.state.messages.find(message => message.role === 'tool').content);
         assert.equal(result.error, expected);
         assert.equal(result.ok, false);
+        if (!targets.length) assert.ok(result.issues.some(issue => issue.path === 'urls' && issue.expected.minItems === 1));
     }
 });
 

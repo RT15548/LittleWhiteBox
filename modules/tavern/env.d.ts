@@ -158,6 +158,7 @@ declare module '*.js' {
     export function normalizeAgentConfig(settings: Record<string, unknown>): Record<string, unknown>;
     export function normalizePresetName(value: unknown): string;
     export function loadSharedAgentSettings(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+    export function onSharedAgentSettingsSaved(listener: (config: Record<string, unknown>, source: unknown) => void): () => void;
     export function saveSharedAgentSettings(
         patch?: Record<string, unknown>,
         options?: Record<string, unknown>,
@@ -272,6 +273,7 @@ declare module '*.js' {
     export function replaceXbGetVarInString(value: string): string;
     export function createAgentSettingsPanel(deps?: Record<string, unknown>): {
         completePresetSave(requestId: string, outcome: { ok: boolean; config?: Record<string, unknown> }): boolean;
+        acceptSavedConfig(config: Record<string, unknown>): void;
         getActiveProviderConfig(options?: Record<string, unknown>): Record<string, unknown>;
         syncConfigToForm(root: ParentNode): void;
         bindSettingsPanelEvents(root: ParentNode): void;

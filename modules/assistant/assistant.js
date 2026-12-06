@@ -1,4 +1,5 @@
 import { normalizeWebSettings } from '../agent-core/web/settings.js';
+import { TOOL_RESULT_PAGE_CHARS } from '../agent-core/runtime/tool-result-pages.js';
 import { tryParseJson } from '../../shared/common/json-candidate.js';
 import { getRequestHeaders } from "../../../../../../script.js";
 import * as scriptModule from "../../../../../../script.js";
@@ -17,21 +18,31 @@ import { shouldAutoRevealWorkspace } from './shared/window-layout.js';
 import { TOOL_NAMES } from "./app-src/tooling.js";
 import { BUILTIN_SKILLS, skillCatalogLine } from './shared/skill-tools.js';
 import { CARD_SKILL, FRONTEND_SKILL, cardSkillContent, frontendSkillContent } from '../card-workspace/assistant-contract.js';
-import { readableCardWorkspacePath, readableCardWorkspaceRelativePath } from '../card-workspace/paths.js';
+import { hasLiteralCardSegments, readableCardWorkspacePath, readableCardWorkspaceRelativePath } from '../card-workspace/paths.js';
+import { replacesSameCardItem } from '../card-workspace/files.js';
 import { STATE3_SKILL, state3SkillContent, cardWorkspaceRequest } from '../variables/state3/skill/contract.js';
 import { STATE2_SKILL, state2SkillContent } from '../variables/state2/skill/contract.js';
 import { LIVE_PAGE_SKILL, livePageSkillContent } from '../live-page-inspection/tool-contract.ts';
+import { stopPageCapture } from '../live-page-inspection/element-capture.js';
+import { captureInspectionPage } from '../live-page-inspection/screenshot.js';
+import { PREVIEW_SURFACE, STOP_PAGE_CAPTURE } from '../live-page-inspection/preview-api.js';
+import { createModuleEvents, event_types } from '../../core/event-manager.js';
 import { state3JsApiNamespace } from '../variables/state3/skill/public-api.js';
 import { withAssistantJsApiManifest } from './shared/extension-jsapi-manifest.ts';
+import { WORKSPACE_SCRIPT_SURFACE } from './shared/authoring-jsapi.js';
+import { itemDocumentValue } from '../card-workspace/item-document.js';
+import { runRegexScript } from '../../../../regex/engine.js';
+import { checkJavaScriptSyntax } from '../../shared/common/script-syntax.js';
 import { iframeRendererJsApiNamespace } from '../iframe-renderer/assistant-api.ts';
 import { processMessageById } from '../iframe-renderer.js';
 import { isTauriTavernChatSurfaceManaged } from '../../integrations/tauritavern/environment.js';
 import { normalizeSlashSkillTrigger } from "./app-src/slash-command-policy.js";
 import { parseApplyPatch } from "../agent-core/tools/apply-patch.js";
 import { buildPatchFailureResult, runPatchValidationAndApply } from "../agent-core/tools/apply-patch-execution.js";
+import { hostToolErrorFacts } from './shared/host-tool-error.js';
 import { createLocalSourcesToolRuntime } from "./shared/local-sources-tool-runtime.js";
 import { workspaceRepository } from './shared/workspace-repository.js';
-import { MAX_READ_RETURN_CHARS, MAX_READ_LINE_CHARS, headPreviewLines, sliceLinesWithBudget, truncateReadLine } from './shared/read-window.js';
+import { MAX_READ_RETURN_CHARS, MAX_READ_LINE_CHARS, headPreviewLines, sliceLinesWithBudget, splitSourceLines, truncateReadLine } from './shared/read-window.js';
 import { readTextPreview } from '../agent-core/runtime/text-preview.js';
 import { orderedConcurrentRead } from '../agent-core/runtime/ordered-concurrent-read.js';
 import {
@@ -49,13 +60,12 @@ import {
     buildDefaultPreset,
     normalizeAssistantSettings,
 } from "../agent-core/config.js";
-import { createPlanLedger, isPlanToolName } from "../agent-core/plan-ledger.js";
 import {
     loadSharedAgentSettings,
+    onSharedAgentSettingsSaved,
     saveSharedAgentSettings,
     SHARED_AGENT_SETTINGS_KEY,
 } from "../agent-core/settings-repository.js";
-import { plansTable as assistantPlansTable } from "./shared/session-db.js";
 import {
     findLocalDirectoryByPath as kernelFindLocalDirectoryByPath,
     findLocalSourceFileByPath as kernelFindLocalSourceFileByPath,
@@ -140,7 +150,6 @@ let assistantFrameReady = false;
 let pendingOpenSettingsReveal = false;
 let pendingCardWorkspace = null;
 let pendingDraftMessage = '';
-const planLedger = createPlanLedger({ plansTable: assistantPlansTable });
 
 function summarizeLocalSourcesForDebug(localSources) {
     const normalizedSources = normalizeLocalSourcesSnapshot(localSources);
@@ -218,6 +227,7 @@ function handleAssistantEditorContextEvent(event) {
 
 async function persistAssistantSettings(patch, { silent = true } = {}) {
     const result = await saveSharedAgentSettings(patch, {
+        source: 'assistant',
         storage: AssistantStorage,
         silent,
         normalizeOptions: {
@@ -510,7 +520,8 @@ function buildDocumentedJsApiContext(rawContext, manifest = {}) {
     return cloneDocumentedNamespace(rawContext, ctxTree);
 }
 
-function buildDocumentedJsApiNamespace(manifest = {}, documentedContext) {
+function buildDocumentedJsApiNamespace(manifest = {}, documentedContext, signal) {
+    let workspace;
     const slashRuntimeNamespace = {
         ...slashCommandsModule,
         SlashCommandParser,
@@ -522,6 +533,10 @@ function buildDocumentedJsApiNamespace(manifest = {}, documentedContext) {
 
     return Object.freeze({
         state3: state3JsApiNamespace(globalThis.LWB_StateV3),
+        get workspace() { return workspace ??= getAssistantHostWindow().getIframe().contentWindow[WORKSPACE_SCRIPT_SURFACE](signal); },
+        javascript: Object.freeze({ check: checkJavaScriptSyntax }),
+        cardFiles: Object.freeze({ testRegex: (documentText, sample) => runRegexScript(itemDocumentValue('regex', documentText), sample) }),
+        workspacePreview: Object.freeze({ click: (path, selector) => getAssistantHostWindow().getIframe().contentWindow[PREVIEW_SURFACE].click(path, selector) }),
         iframeRenderer: iframeRendererJsApiNamespace(processMessageById, isTauriTavernChatSurfaceManaged()),
         script: cloneDocumentedNamespace(
             scriptModule,
@@ -1076,10 +1091,11 @@ function compileGlobPattern(pattern) {
 }
 
 function matchesGlob(publicPath, relativePath, matcher) {
-    const fullPath = normalizePathForMatch(readableCardWorkspacePath(publicPath));
+    const readable = readableCardWorkspacePath(publicPath);
+    const fullPath = normalizePathForMatch(readable);
     const shortPath = normalizePathForMatch(readableCardWorkspaceRelativePath(publicPath, relativePath));
     if (matcher.regex.test(fullPath) || matcher.regex.test(shortPath)
-        || matcher.regex.test(normalizePathForMatch(publicPath)) || matcher.regex.test(normalizePathForMatch(relativePath))) {
+        || (!hasLiteralCardSegments(readable) && (matcher.regex.test(normalizePathForMatch(publicPath)) || matcher.regex.test(normalizePathForMatch(relativePath))))) {
         return true;
     }
     if (matcher.basenameRegex) {
@@ -1469,7 +1485,7 @@ async function readFile(args = {}, options = {}) {
 
     if (shouldStreamTailPreview) {
         const preview = await readRemoteTextPreview(entry.publicPath, options, requestedTail, true);
-        const tailLines = preview.text === '' ? [] : preview.text.split('\n').slice(-requestedTail);
+        const tailLines = preview.text === '' ? [] : splitSourceLines(preview.text).slice(-requestedTail);
         const previewSizeBytes = indexedSizeBytes ?? preview.sizeBytes;
         const slice = sliceLinesWithBudget(tailLines, 1, tailLines.length, { numbered: false, fromEnd: true });
 
@@ -1506,7 +1522,7 @@ async function readFile(args = {}, options = {}) {
         || requestedTail !== null;
 
     const content = await readTextFile(entry.publicPath, options);
-    const lines = content === '' ? [] : content.split('\n');
+    const lines = content === '' ? [] : splitSourceLines(content);
     const totalLines = lines.length;
     const sizeBytes = new TextEncoder().encode(content).length;
 
@@ -1591,9 +1607,8 @@ async function writeLocalFile(args = {}, options = {}) {
         throw new Error(getWritableLocalPathError(rawPath));
     }
 
-    const content = typeof args.content === 'string'
-        ? args.content
-        : String(args.content ?? '');
+    const { content } = args;
+    if (typeof content !== 'string') throw new TypeError('Write requires a string content field.');
     const existingEntry = findLocalSourceFileByPath(targetPath, options.localSources);
     const update = upsertLocalSourceFile(options.localSources, targetPath, content);
     console.info('[Assistant][Write] writeLocalFile', {
@@ -1613,7 +1628,7 @@ async function writeLocalFile(args = {}, options = {}) {
         created: !existingEntry,
         overwritten: !!existingEntry,
         sizeBytes: update.file.sizeBytes,
-        totalLines: content === '' ? 0 : content.split('\n').length,
+        totalLines: content === '' ? 0 : splitSourceLines(content).length,
     };
 }
 
@@ -1753,7 +1768,7 @@ async function moveLocalFile(args = {}, options = {}) {
     }
 
     const overwrite = !!args.overwrite;
-    const move = moveLocalSourcePath(options.localSources, rawFromPath, rawToPath, { overwrite });
+    const move = moveLocalSourcePath(options.localSources, rawFromPath, rawToPath, { overwrite, keepDestinationOriginal: replacesSameCardItem });
     ensureNotAborted(options.signal);
     if (!move.noOp) {
         options.onLocalSourcesUpdated?.(move.nextSources);
@@ -1827,7 +1842,7 @@ async function grepFiles(args = {}, options = {}) {
             }
             continue;
         }
-        const lines = read.value.split('\n');
+        const lines = splitSourceLines(read.value);
         const matches = [];
 
         lines.forEach((line, lineIndex) => {
@@ -2886,6 +2901,7 @@ function buildJsApiExecutionState(overrides = {}) {
 function buildJavaScriptApiToolResult({
     code = '',
     ok = false,
+    executed,
     output = '',
     execution = {},
     note = '',
@@ -2900,11 +2916,11 @@ function buildJavaScriptApiToolResult({
     skipped = false,
 } = {}) {
     return {
-        code: String(code || ''),
         ok: ok === true,
+        ...(executed === false ? { executed: false } : {}),
+        note: String(note || ''),
         output,
         execution: buildJsApiExecutionState(execution),
-        note: String(note || ''),
         requestKind: String(requestKind || 'unknown'),
         usedApis: Array.isArray(usedApis) ? usedApis.map((item) => String(item || '')).filter(Boolean) : [],
         calledApis: Array.isArray(calledApis) ? calledApis.map((item) => String(item || '')).filter(Boolean) : [],
@@ -2920,6 +2936,8 @@ function buildJavaScriptApiToolResult({
         limitReason: limitReason ? String(limitReason) : null,
         outputFormat: outputFormat ? String(outputFormat) : '',
         ...(skipped ? { skipped: true } : {}),
+        // The original call already carries the script; a long failed one must not fill the diagnostic.
+        ...(ok || code.length <= TOOL_RESULT_PAGE_CHARS ? { code: String(code || '') } : {}),
     };
 }
 
@@ -3049,7 +3067,7 @@ async function runJavaScriptApi(args = {}, options = {}) {
 
         const rawContext = getContext();
         const documentedContext = buildDocumentedJsApiContext(rawContext, manifest);
-        const st = buildDocumentedJsApiNamespace(manifest, documentedContext);
+        const st = buildDocumentedJsApiNamespace(manifest, documentedContext, options.signal);
         const result = await runtimeModule.runJavaScriptApi({
             code,
             purpose,
@@ -3106,7 +3124,10 @@ async function executeToolCall(name, args, options = {}) {
             return readLogs();
         }
         case TOOL_NAMES.INSPECT_PAGE: {
-            const { runLivePageInspection } = await import('../live-page-inspection/service.ts');
+            const { runLivePageInspection, startLivePageInspection } = await import('../live-page-inspection/service.ts');
+            if (args.action === 'screenshot') {
+                return captureInspectionPage(args, { app: getAssistantHostWindow().getIframe(), inspection: startLivePageInspection, getContext, signal: options.signal });
+            }
             return runLivePageInspection(args);
         }
         case TOOL_NAMES.CARD_FILES:
@@ -3182,11 +3203,6 @@ async function executeToolCall(name, args, options = {}) {
             return await readWorkspaceNote(args, options);
         case TOOL_NAMES.WRITE_WORKLOG:
             return await writeWorkspaceNote(args, options);
-        case TOOL_NAMES.PLAN_CREATE:
-        case TOOL_NAMES.PLAN_UPDATE:
-        case TOOL_NAMES.PLAN_LIST:
-        case TOOL_NAMES.PLAN_GET:
-            return await planLedger.execute(name, options.assistantSessionId, args);
         case TOOL_NAMES.READ_SKILLS_CATALOG:
             return await readSkillsCatalogTool(args, options);
         case TOOL_NAMES.READ_SKILL:
@@ -3355,6 +3371,7 @@ function requestAssistantClose() {
 }
 
 function closeAssistant() {
+    stopPageCapture();
     window.removeEventListener('message', handleIframeMessageEvent);
     getAssistantHostWindow().close();
     getLocalSourcesToolRuntime().clearLocalSources();
@@ -3396,6 +3413,9 @@ async function handleIframeMessage(event) {
     const { type, payload } = event.data;
 
     switch (type) {
+        case STOP_PAGE_CAPTURE:
+            stopPageCapture();
+            break;
         case 'xb-assistant:ready': {
             assistantFrameReady = true;
             observeBackgroundTask(assistantPermission.read().then(permissionMode => {
@@ -3492,7 +3512,6 @@ async function handleIframeMessage(event) {
             const requestId = payload?.requestId || '';
             const toolName = payload?.name || '';
             const args = payload?.arguments || {};
-            const assistantSessionId = String(payload?.assistantSessionId || '').trim();
             const workspaceMeta = buildWorkspaceOpMeta(payload?.workspaceMeta, {
                 source: isWorkspaceMutationTool(toolName) ? WORKSPACE_SOURCES.TOOL : WORKSPACE_SOURCES.HYDRATE,
                 baseVersion: getLocalSourcesToolRuntime().getWorkspaceState().version,
@@ -3520,11 +3539,6 @@ async function handleIframeMessage(event) {
                 };
                 let result = type === WORKSPACE_MESSAGE_TYPES.CARD_RELOAD
                     ? await reloadCardFromComposer(iframe, args, requestId, { signal: controller.signal, onLocalSourcesUpdated })
-                    : isPlanToolName(toolName)
-                    ? await executeToolCall(toolName, args, {
-                        signal: controller.signal,
-                        assistantSessionId,
-                    })
                     : await getLocalSourcesToolRuntime().execute(toolName, args, {
                         signal: controller.signal,
                         workspaceMeta,
@@ -3592,6 +3606,7 @@ async function handleIframeMessage(event) {
                         requestId,
                         name: toolName,
                         error: error instanceof Error ? error.message : String(error || 'unknown_error'),
+                        ...hostToolErrorFacts(error),
                     },
                 });
             } finally {
@@ -3609,6 +3624,16 @@ async function handleIframeMessage(event) {
     }
 }
 
+let unsubscribeSettings;
+let captureEvents;
+function forwardSharedSettings(config, source) {
+    if (source === 'assistant') return;
+    settingsCache = config;
+    settingsLoaded = true;
+    const iframe = assistantFrameReady && getAssistantHostWindow().getIframe();
+    if (iframe) postToIframe(iframe, { type: 'xb-assistant:shared-settings-saved', payload: { config: buildRuntimeConfig() } });
+}
+
 export async function initAssistant() {
     try {
         await loadAssistantSettings();
@@ -3616,6 +3641,11 @@ export async function initAssistant() {
         console.warn({ source: import.meta.url, operation: "initAssistant" }, caughtError);
     }
     document.addEventListener('xb-assistant:editor-context', handleAssistantEditorContextEvent);
+    unsubscribeSettings ??= onSharedAgentSettingsSaved(forwardSharedSettings);
+    if (!captureEvents) {
+        captureEvents = createModuleEvents('assistant-page-capture');
+        captureEvents.on(event_types.CHAT_CHANGED, stopPageCapture);
+    }
     window.xiaobaixAssistant = {
         open: openAssistant,
         openSettings: openAssistantSettings,
@@ -3631,6 +3661,10 @@ export async function initAssistant() {
 }
 
 export function cleanupAssistant() {
+    captureEvents?.cleanup();
+    captureEvents = undefined;
+    unsubscribeSettings?.();
+    unsubscribeSettings = undefined;
     document.removeEventListener('xb-assistant:editor-context', handleAssistantEditorContextEvent);
     closeAssistant();
     delete window.xiaobaixAssistant;

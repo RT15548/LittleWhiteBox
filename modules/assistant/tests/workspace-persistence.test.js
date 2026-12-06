@@ -144,10 +144,10 @@ test('explicit file and workspace deletion persist without reviving migrated con
     const { state, workspace, chat } = await reload();
     t.mock.method(console, 'info', () => {});
     const previousWindow = globalThis.window;
-    globalThis.window = { confirm: () => true, setTimeout };
+    globalThis.window = { setTimeout };
     t.after(() => { globalThis.window = previousWindow; });
     const manager = createLocalSourcesManager({
-        state, createRequestId: () => 'delete', persistWorkspaceUiState: workspace.persistWorkspaceUiState,
+        state, createRequestId: () => 'delete', persistWorkspaceUiState: workspace.persistWorkspaceUiState, confirm: async () => true,
         callHostTool: async (_name, { path }) => {
             const next = path === 'local/' ? [] : removeLocalSourcePath(state.localSources, path).nextSources;
             await workspaceTable.update(WORKSPACE_RECORD_ID, { localSources: next });

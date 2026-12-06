@@ -4,10 +4,12 @@ import { deliveredText } from '../../plugins/delivery/history.js';
 import { isTimelineCompaction } from '../state/compaction-history.js';
 import { compactionRow } from './compaction-row.js';
 import { buildMarkdownFragment } from '../../../agent-core/ui/message-markdown.js';
-import { createToolActivityProjection } from './tool-activity.js';
+import { createToolActivityProjection, isToolProcessStep } from './tool-activity.js';
 import { createToolProcess } from './tool-process.js';
 import { createMessageActions, MESSAGE_ACTION_COPY } from './message-actions.js';
 import { getMessageActions } from '../state/message-actions.js';
+import { isAssistantWithoutReply } from '../state/message-history.js';
+import { ACTIVITY_COPY } from './activity-copy.js';
 import { expandMessageWindow, getMessageWindow } from '../../../agent-core/ui/message-windowing.js';
 
 function isAssistantToolCallMessageForWindow(message) {
@@ -61,7 +63,6 @@ export function createChatUi(deps) {
         state,
         getToolActivity,
         getToolActions,
-        normalizeThoughtBlocks,
         normalizeAttachments,
         renderAttachmentGallery,
         isImageInputEnabled = () => true,
@@ -79,6 +80,7 @@ export function createChatUi(deps) {
     };
     const projectTools = createToolActivityProjection(getToolActivity, getToolActions);
     const processViews = new WeakMap();
+    const thoughtViews = new WeakMap();
     const appendMessageActions = createMessageActions(state);
 
     function buildTextSignature(text) {
@@ -104,10 +106,6 @@ export function createChatUi(deps) {
         return JSON.stringify({
             role: message.role,
             content: buildTextSignature(message.content),
-            thoughts: normalizeThoughtBlocks(message.thoughts).map((item) => ({
-                label: item.label,
-                text: buildTextSignature(item.text),
-            })),
             attachments: normalizeAttachments(message.attachments).map((attachment) => ({
                 kind: attachment.kind,
                 name: attachment.name,
@@ -126,23 +124,29 @@ export function createChatUi(deps) {
         });
     }
 
-    function buildThoughtDetails(message) {
+    function renderThoughtDetails(message) {
         if (message.role !== 'assistant' || !Array.isArray(message.thoughts) || !message.thoughts.length) {
             return null;
         }
 
-        const details = document.createElement('details');
-        details.className = 'xb-assistant-thought-details';
-        if (message.streaming) {
-            details.open = true;
+        // The native disclosure owns its open state, even if this message moves into a tool group.
+        let view = thoughtViews.get(message);
+        if (!view) {
+            const details = document.createElement('details');
+            details.className = 'xb-assistant-thought-details';
+            const summary = document.createElement('summary');
+            const body = document.createElement('div');
+            details.append(summary, body);
+            view = { details, summary, body };
+            thoughtViews.set(message, view);
         }
-        const summaryEl = document.createElement('summary');
-        summaryEl.textContent = message.thoughts.length > 1
+        const title = message.thoughts.length > 1
             ? `${message.streaming ? '正在思考' : '展开思考块'}（${message.thoughts.length} 段）`
             : (message.streaming ? '正在思考' : '展开思考块');
-        details.appendChild(summaryEl);
+        if (view.summary.textContent !== title) view.summary.textContent = title;
+        if (view.thoughts === message.thoughts) return view.details;
 
-        message.thoughts.forEach((item) => {
+        const blocks = message.thoughts.map(item => {
             const block = document.createElement('div');
             block.className = 'xb-assistant-thought-block';
 
@@ -155,10 +159,11 @@ export function createChatUi(deps) {
             pre.textContent = item.text;
 
             block.append(label, pre);
-            details.appendChild(block);
+            return block;
         });
-
-        return details;
+        view.body.replaceChildren(...blocks);
+        view.thoughts = message.thoughts;
+        return view.details;
     }
 
     function buildApprovalPanel(approvalRequest) {
@@ -273,36 +278,21 @@ export function createChatUi(deps) {
         return panel;
     }
 
-    function buildMessageBubble(message, messageIndex = -1) {
+    function buildMessageBubble(message, messageIndex, thoughtDetails) {
         const bubble = document.createElement('div');
         bubble.className = `xb-assistant-bubble role-${message.role}`;
+        bubble.setAttribute('role', 'group');
+        bubble.setAttribute('aria-label', ACTIVITY_COPY.author[message.role]);
         if (Number.isInteger(messageIndex) && messageIndex >= 0) {
             bubble.dataset.messageIndex = String(messageIndex);
         }
         const assistantContentText = String(message.content || '').trim();
-        const canShowActions = getMessageActions(state.messages, messageIndex).length > 0;
-        const isEditing = canShowActions && state.editingMessageIndex === messageIndex;
+        const actions = getMessageActions(state.messages, messageIndex);
+        const isEditing = state.editingMessageIndex === messageIndex && actions.includes('edit');
         bubble.classList.toggle('is-editing', isEditing);
-
-        const metaRow = document.createElement('div');
-        metaRow.className = 'xb-assistant-meta-row';
-
-        const meta = document.createElement('div');
-        meta.className = 'xb-assistant-meta';
-        meta.textContent = message.role === 'user'
-            ? '你'
-            : `小白助手${message.streaming ? ' · 正在生成' : ''}${Array.isArray(message.thoughts) && message.thoughts.length ? ` · 含 ${message.thoughts.length} 段思考` : ''}`;
-        metaRow.appendChild(meta);
-
-        bubble.appendChild(metaRow);
 
         const content = document.createElement('div');
         content.className = 'xb-assistant-content xb-assistant-markdown';
-        const fallbackContent = message.role === 'assistant'
-            ? (message.streaming ? '思考中…' : '我先查一下相关代码。')
-            : '';
-        const bodyText = assistantContentText || String(fallbackContent || '').trim();
-        const thoughtDetails = buildThoughtDetails(message);
 
         if (isEditing) {
             const editorWrap = document.createElement('div');
@@ -313,11 +303,11 @@ export function createChatUi(deps) {
             textarea.setAttribute('aria-label', MESSAGE_ACTION_COPY.editor);
             editorWrap.appendChild(textarea);
             bubble.appendChild(editorWrap);
-        } else if (bodyText) {
+        } else if (assistantContentText) {
             if (thoughtDetails) {
                 bubble.appendChild(thoughtDetails);
             }
-            content.appendChild(buildMarkdownFragment(bodyText, {
+            content.appendChild(buildMarkdownFragment(assistantContentText, {
                 onPathClick: onLocalPathClick,
                 codeBlockClassName: 'xb-assistant-codeblock',
                 codeCopyClassName: 'xb-assistant-code-copy',
@@ -335,8 +325,8 @@ export function createChatUi(deps) {
             bubble.appendChild(gallery);
         }
 
-        if (canShowActions) {
-            appendMessageActions(bubble, message, messageIndex, isEditing);
+        if (actions.length) {
+            appendMessageActions(bubble, message, messageIndex, actions, isEditing);
         }
 
         return bubble;
@@ -344,20 +334,50 @@ export function createChatUi(deps) {
 
     function createMessageRenderUnit(message, messageIndex, deliveryBody) {
         const display = deliveryBody === undefined ? message : { ...message, role: 'assistant', content: deliveryBody };
+        const thoughtDetails = renderThoughtDetails(message);
         const signature = JSON.stringify({
             type: 'message',
             messageIndex,
+            hasThoughts: Boolean(thoughtDetails),
             message: getRenderableMessageSignature(display, messageIndex),
         });
         return {
             key: message,
             signature,
             build: () => {
-                const node = buildMessageBubble(display, messageIndex);
+                const node = buildMessageBubble(display, messageIndex, thoughtDetails);
                 node.dataset.renderSignature = signature;
                 return node;
             },
         };
+    }
+
+    function createNoticeUnit(message) {
+        const disabled = Boolean(state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant);
+        return { key: message, signature: disabled, build() {
+            const row = document.createElement('div');
+            row.className = 'xb-assistant-run-notice';
+            const reason = document.createElement('span');
+            reason.textContent = message.content;
+            if (message.content.length > 100 || message.content.includes('\n')) {
+                const details = document.createElement('details');
+                const summary = document.createElement('summary');
+                summary.textContent = ACTIVITY_COPY.runInterrupted;
+                details.append(summary, reason);
+                row.append(details);
+            } else {
+                reason.setAttribute('role', 'status');
+                row.append(reason);
+            }
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'xb-assistant-continue';
+            button.textContent = ACTIVITY_COPY.continueLabel;
+            button.title = ACTIVITY_COPY.continueMessage;
+            button.disabled = disabled;
+            row.append(button);
+            return row;
+        } };
     }
 
     function createProcessUnit(messages, running) {
@@ -366,6 +386,7 @@ export function createChatUi(deps) {
         if (!view) {
             view = createToolProcess({
                 project: projectTools,
+                renderThoughts: renderThoughtDetails,
                 renderText: text => buildMarkdownFragment(text, {
                     onPathClick: onLocalPathClick,
                     codeBlockClassName: 'xb-assistant-codeblock',
@@ -409,12 +430,19 @@ export function createChatUi(deps) {
                         !!state.isBusy && end === state.messages.length));
                 }
                 const message = state.messages[index];
+                if (message.role === 'notice') {
+                    if (index === state.messages.length - 1) units.push(createNoticeUnit(message));
+                    continue;
+                }
+                const noReply = isAssistantWithoutReply(message);
+                if (noReply && !message.thoughts?.length && !message.attachments?.length) continue;
                 const images = messageImages(message);
                 if (images.length) units.push(createImageResultUnit(message, images));
                 const body = deliveredText(state.messages, index);
                 if (body !== undefined) {
                     units.push(createMessageRenderUnit(message, index, body));
-                } else if ((index < firstTool || index >= processEnd) && message.role !== 'tool' && !message.approvalRequest) {
+                } else if (message.role !== 'tool' && !message.approvalRequest
+                    && (index < firstTool || index >= processEnd || !isToolProcessStep(message))) {
                     units.push(createMessageRenderUnit(message, index));
                 }
             }
@@ -427,7 +455,8 @@ export function createChatUi(deps) {
         const records = state.compactions || [];
         if (!records.length && !state.compactionPending) return collectMessageUnits(start, end);
         const units = [];
-        let epoch = start ? state.messages[start - 1].compactionEpoch || 0 : 0;
+        // Checkpoints before the first visible message have no position in this slice.
+        let epoch = start < end ? (state.messages[start].compactionEpoch || 0) : records.length;
         const emitUntil = limit => {
             while (epoch < limit) {
                 const record = records[epoch];
@@ -471,6 +500,9 @@ export function createChatUi(deps) {
     }
 
     function applyRenderUnits(container, previousUnits, unitSpecs) {
+        const doc = container.ownerDocument;
+        const focused = doc.activeElement;
+        const focusedThought = focused?.matches('.xb-assistant-thought-details > summary') && container.contains(focused) ? focused : null;
         const previous = new Map(previousUnits.map(unit => [unit.key, unit]));
         const nextUnits = unitSpecs.map((unit, index) => {
             const retained = previous.get(unit.key);
@@ -484,6 +516,10 @@ export function createChatUi(deps) {
         const nodes = new Set(nextUnits.map(unit => unit.node));
         for (const old of previousUnits) if (!nodes.has(old.node)) old.dispose?.();
         for (const child of Array.from(container.children)) if (!nodes.has(child)) child.remove();
+        // Reparenting a disclosure can blur its summary even though the same node survives.
+        if (focusedThought && doc.activeElement === doc.body && container.contains(focusedThought)) {
+            focusedThought.focus({ preventScroll: true });
+        }
         return nextUnits;
     }
 
@@ -491,7 +527,7 @@ export function createChatUi(deps) {
         if (!container) return;
         const content = container.firstElementChild;
         container.classList.toggle('is-busy', !!state.isBusy);
-        if (!state.messages.length && !state.compactions?.some(isTimelineCompaction)) {
+        if (!state.messages.length && !state.compactionPending) {
             if (renderCache.kind === 'empty') return;
             for (const unit of renderCache.units || []) unit.dispose?.();
             content.replaceChildren();

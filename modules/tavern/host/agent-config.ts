@@ -37,6 +37,7 @@ export async function saveTavernAgentConfig(patch: Record<string, unknown> = {},
     silent?: boolean;
 } = {}): Promise<{ ok: boolean; config: Record<string, unknown> | null; error?: string }> {
     return await saveSharedAgentSettings(patch, {
+        source: 'tavern',
         storage: AssistantStorage,
         silent: options.silent !== false,
     });

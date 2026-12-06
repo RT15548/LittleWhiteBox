@@ -54,14 +54,16 @@ export function waitForModelRetry(delayMs, signal) {
 
 // One controller per logical request sequence; successful chat resets the budget.
 // Call only around adapter.chat, never around tools, compaction, or persistence.
-export function createModelRequestRetry({ wait = waitForModelRetry, random = Math.random, onRetry, onResume } = {}) {
+export function createModelRequestRetry({ wait = waitForModelRetry, random = Math.random, onRetry, onReset } = {}) {
     let attempts = 0, refusalAttempts = 0, fallbacks = 0, responseCooldown;
+    const usedRetries = () => attempts + fallbacks;
     // Only the owner of this logical request sees its format choice and wire budget.
     function newTransport() {
         return {
             claimFallback() {
-                if (attempts + fallbacks >= MODEL_RETRY_LIMIT) return false;
+                if (usedRetries() >= MODEL_RETRY_LIMIT) return false;
                 fallbacks++;
+                onRetry?.({ kind: 'compatibility', attempt: usedRetries(), limit: MODEL_RETRY_LIMIT, delayMs: 0 });
                 return true;
             },
             // Google GenAI's ApiError drops response headers. Observe the SDK's actual
@@ -78,7 +80,11 @@ export function createModelRequestRetry({ wait = waitForModelRetry, random = Mat
     return {
         get transport() { return transport; },
         get attempts() { return attempts; },
-        reset() { attempts = 0; refusalAttempts = 0; fallbacks = 0; responseCooldown = undefined; transport = newTransport(); },
+        reset() {
+            const hadRetry = usedRetries() > 0;
+            attempts = 0; refusalAttempts = 0; fallbacks = 0; responseCooldown = undefined; transport = newTransport();
+            if (hadRetry) onReset?.();
+        },
         async wait(error, signal, beforeWait) {
             signal?.throwIfAborted();
             const kind = modelErrorKind(error);
@@ -86,19 +92,17 @@ export function createModelRequestRetry({ wait = waitForModelRetry, random = Mat
             responseCooldown = undefined;
             if (!kind) return false;
             if (advised > MAX_DELAY_MS) throw Object.assign(new Error(ACTIVITY_COPY.modelCooldown(advised), { cause: error }), { retryAfterMs: advised });
-            const remainingLimit = MODEL_RETRY_LIMIT - fallbacks;
-            if (attempts >= remainingLimit || (kind === 'refusal' && refusalAttempts >= REFUSAL_RETRY_LIMIT)) return false;
+            if (usedRetries() >= MODEL_RETRY_LIMIT || (kind === 'refusal' && refusalAttempts >= REFUSAL_RETRY_LIMIT)) return false;
             const delayMs = advised ?? Math.min(500 * 2 ** attempts * (0.9 + 0.2 * random()), MAX_DELAY_MS);
             attempts += 1;
             if (kind === 'refusal') refusalAttempts += 1;
-            const limit = kind === 'refusal' ? Math.min(remainingLimit, attempts + REFUSAL_RETRY_LIMIT - refusalAttempts) : remainingLimit;
+            const attempt = usedRetries();
+            const limit = kind === 'refusal' ? Math.min(MODEL_RETRY_LIMIT, attempt + REFUSAL_RETRY_LIMIT - refusalAttempts) : MODEL_RETRY_LIMIT;
             beforeWait?.();
-            onRetry?.({ kind, attempt: attempts, limit, delayMs });
-            try {
-                await wait(delayMs, signal);
-                signal?.throwIfAborted();
-                return true;
-            } finally { onResume?.(); }
+            onRetry?.({ kind, attempt, limit, delayMs });
+            await wait(delayMs, signal);
+            signal?.throwIfAborted();
+            return true;
         },
     };
 }

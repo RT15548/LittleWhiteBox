@@ -371,6 +371,7 @@ export class AnthropicAdapter {
             name: tool.function.name,
             description: tool.function.description,
             input_schema: tool.function.parameters,
+            ...(typeof task.onStreamProgress === 'function' && tool.eager_input_streaming === true ? { eager_input_streaming: true } : {}),
         }));
         const system = resolveSystemPrompt(task);
         const body = {

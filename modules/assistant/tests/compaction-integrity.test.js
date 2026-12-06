@@ -7,6 +7,7 @@ import { estimateConversationTokens } from '../../agent-core/runtime/context-tok
 import { currentHistorySummary } from '../app-src/state/compaction-history.js';
 import { summaryResult, summarySource } from './helpers/summary.js';
 import { formatToolResultDisplay, TOOL_NAMES } from '../app-src/tooling.js';
+import { createWebResults } from '../../agent-core/runtime/web-results.js';
 
 // Acceptance contracts:
 // - Repeated compaction keeps parallel calls and their replies together (broken provider protocol).
@@ -20,12 +21,12 @@ const cycle = (id, size = 6000) => {
     ...calls.map(call => ({ role: 'tool', toolCallId: call.id, toolName: call.name, content: `${id}:` + 'x'.repeat(size / 2) }))];
 };
 
-function harness({ messages, summary = '', threshold = 2500, inputLimit = 5000, respond = () => summaryResult('memory'), saveResult,
+function harness({ messages, summary = '', threshold = 2500, inputLimit = 5000, provider = 'anthropic', respond = () => summaryResult('memory'), saveResult,
     format = () => ({}) } = {}) {
     const state = { messages: [{ role: 'user', content: 'Continue the card.' }, ...(messages || Array.from({ length: 5 }, (_, i) => cycle(`c${i}`)).flat())],
         compactions: summary ? [{ summary }] : [], archivedSkillIds: [], contextStats: {} };
     const requests = [], saved = [];
-    const providerConfig = { provider: 'anthropic', maxTokens: 1000 };
+    const providerConfig = { provider, maxTokens: 1000 };
     const controller = createHistoryCompactionController({ createRequestRetry: () => createModelRequestRetry({ wait: async () => {} }), state, render() {}, persistSession() { saved.push(structuredClone(state)); return saveResult; }, showToast() {},
         getActiveProviderConfig: () => providerConfig, formatToolResultDisplay: format, buildTextWithAttachmentSummary: text => text,
         compactionThreshold: () => threshold, requestInputLimit: () => inputLimit,
@@ -65,15 +66,50 @@ test('an archived delegation hands saved paths and unpaid recovery handles to th
     assert.equal(h.state.compactions.at(-1).drawingHandoffs, undefined, 'old batches no longer pinned in a different task');
 });
 
-test('compaction retains fitting parallel Anthropic calls with both replies and invalidates old signatures', async () => {
-    const h = harness({ messages: [...cycle('big', 12000), ...cycle('c4', 400)] });
+// A long paid fetch must supply the summarizer with an actionable cursor, not just page text.
+test('an archived web page still identifies exactly where to resume the same fetch', async () => {
+    const pages = createWebResults(() => 'archive-fixture');
+    const first = pages.project({ ok: true, results: [{ text: 'x'.repeat(15000) + 'END-OF-SOURCE' }] });
+    const { reference, nextOffset } = first.data;
+    const h = harness({ inputLimit: 15000, threshold: 2000, format: formatToolResultDisplay,
+        messages: [{ role: 'assistant', toolCalls: [{ id: 'fetch', name: TOOL_NAMES.WEB_FETCH, arguments: '{}' }] },
+            { role: 'tool', toolName: TOOL_NAMES.WEB_FETCH, toolCallId: 'fetch', content: JSON.stringify(first) }],
+        respond(request) {
+            const line = summarySource(request).split('\n').find(line => line.includes(reference));
+            return summaryResult(line?.slice(line.indexOf('{')) || 'No continuation');
+        },
+    });
+    const next = await h.run();
+    const args = JSON.parse(next[0].content);
+    assert.deepEqual(args, { reference, offset: nextOffset });
+    assert.ok(pages.read(args).data.text.includes('END-OF-SOURCE'));
+});
+
+// Lost evidence / paid rereads: price the complete batch as it will be replayed after compaction.
+for (const provider of ['anthropic', 'sillytavern-claude']) test(provider + ' retains both tool receipts when only invalidated thinking exceeds the tail budget', async () => {
+    const recent = cycle('c4', 400);
+    recent[0].providerPayload.anthropicContent.unshift({ type: 'redacted_thinking', data: 'r'.repeat(6000) });
+    recent[0].providerPayload.anthropicContent[1].thinking = 't'.repeat(6000);
+    const h = harness({ provider, messages: [...cycle('big', 12000), ...recent] });
     const result = await h.run(new AbortController().signal);
     const calls = result.flatMap(message => (message.tool_calls || []).map(call => call.id));
     const replies = result.filter(message => message.role === 'tool').map(message => message.tool_call_id);
     assert.deepEqual(calls, ['c4-0', 'c4-1']);
     assert.deepEqual(replies, calls);
     assert.equal(h.saved.length, 1);
-    assert.ok(h.state.messages.every(message => !message.providerPayload?.anthropicContent.some(block => block.type === 'thinking')));
+    assert.deepEqual(result.filter(m => m.role === 'tool').map(m => m.content), recent.slice(1).map(m => m.content));
+    assert.deepEqual(result.find(m => m.tool_calls).providerPayload.anthropicContent, recent[0].providerPayload.anthropicContent.slice(2));
+    assert.deepEqual(recent[0].providerPayload.anthropicContent.slice(0, 2).map(b => b.type), ['redacted_thinking', 'thinking']);
+});
+
+// A request full of signed thinking still needs a real checkpoint; the next legal request must retain the newest receipts.
+test('Claude can compact when all tool batches fit after removing old thinking but the original request cannot be sent', async () => {
+    const groups = ['first', 'middle', 'latest'].map(id => cycle(id, 40));
+    for (const [call] of groups) call.providerPayload.anthropicContent[0].thinking = 't'.repeat(11000);
+    const h = harness({ messages: groups.flat(), inputLimit: 8000 });
+    const result = await h.run();
+    assert.deepEqual(result.filter(m => m.role === 'tool').map(m => m.tool_call_id), ['middle-0', 'middle-1', 'latest-0', 'latest-1']);
+    assert.ok(h.state.compactions.at(-1).before > 8000 && h.state.compactions.at(-1).after <= 8000);
 });
 
 for (const failure of ['empty-first', 'empty-later', 'error-later', 'cancel-later', 'text-later', 'truncated-later', 'invalid-later']) {

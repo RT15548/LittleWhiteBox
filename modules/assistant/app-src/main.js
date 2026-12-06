@@ -21,6 +21,7 @@ import { captureHandoff, commitUserTurn } from './context/handoff.js';
 import { appendHostDraft, createSendWorkflow } from './runtime/send-workflow.js';
 import { clearWorkspaceSelection, reconcileWorkspaceSelection, updateSelectionFromDom, updateSelectionFromEditor } from './context/workspace-selection.js';
 import { INVALID_LOOKUP_SCOPE, describeInvalidLookupScope } from '../shared/lookup-scope.js';
+import { hostToolErrorFacts } from '../shared/host-tool-error.js';
 import { normalizeMemoryFiles } from './memory/memory-files.js';
 import {
     DEFAULT_PRESET_NAME,
@@ -33,11 +34,21 @@ import {
     shouldRequireSlashCommandApproval,
 } from './slash-command-policy.js';
 import { createSessionStore } from './state/session-store.js';
+import { bindBackup } from '../backup/panel.js';
+import { BACKUP_COPY } from '../backup/copy.js';
 import { createWorkspaceStore } from './workspace/workspace-store.js';
+import { WORKSPACE_SCRIPT_SURFACE } from '../shared/authoring-jsapi.js';
+import { workspaceRepository } from '../shared/workspace-repository.js';
+import { createWorkspaceScriptFiles } from './workspace/script-files.js';
 import { closeAssistantWorkspace } from './workspace/workspace-lifecycle.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
 import { bindComposerActions, confirmCardReload } from './ui/composer.js';
+import { bindModelPicker } from './ui/model-picker.js';
+import { resolveAgentPreset } from '../../agent-core/provider-resolution.js';
+import { confirmInDialog } from './ui/confirm-dialog.js';
 import { COMPOSER_COPY } from './ui/composer-copy.js';
+import { PREVIEW_SURFACE, STOP_PAGE_CAPTURE } from '../../live-page-inspection/preview-api.js';
+import { openHtmlPreview, clickHtmlPreview } from './workspace/html-preview.js';
 import { ASSISTANT_NARROW_QUERY, isAssistantMobileDevice, shouldAutoRevealWorkspace } from '../shared/window-layout.js';
 import { isLocalSourceFileModified } from '../shared/local-workspace-kernel.js';
 import { locateFile } from '../../card-workspace/files.js';
@@ -54,6 +65,7 @@ import { bindApiPopover } from './ui/api-entry.js';
 import { bindContextMeter, renderContextMeter } from './ui/context-meter.js';
 import { buildAppMarkup as buildAssistantAppMarkup } from './ui/app-shell.js';
 import { createChatUi } from './ui/chat-ui.js';
+import { createTaskPlanStrip } from './ui/task-plan-strip.js';
 import { MESSAGE_ACTION_COPY } from './ui/message-actions.js';
 import { getMessageActions, getRerollUserIndex } from './state/message-actions.js';
 import { rewindUserTurn } from './state/compaction-history.js';
@@ -69,6 +81,7 @@ import {
 } from './workspace/local-workspace-ui.js';
 import { injectAssistantStyles } from './styles.js';
 import {
+    DELEGATE_SYSTEM_PROMPT,
     HISTORY_SUMMARY_PREFIX,
     SYSTEM_PROMPT,
     buildImageInputPrompt,
@@ -276,8 +289,8 @@ async function persistWorkspaceUiState() {
     return result;
 }
 
-function persistSession() {
-    return sessionStore?.persistSession();
+function persistSession(appendedMessage) {
+    return sessionStore?.persistSession(appendedMessage);
 }
 
 async function saveHistoryEdit(next) {
@@ -293,6 +306,7 @@ async function saveHistoryEdit(next) {
 }
 
 function clearSession() {
+    post(STOP_PAGE_CAPTURE);
     return sessionStore?.clearSession();
 }
 
@@ -301,6 +315,7 @@ function restoreSession() {
 }
 
 const deferredHostDrafts = [];
+let backupActive = false;
 
 function takeHostDraft(text) {
     const input = document.querySelector('#xb-assistant-input');
@@ -314,8 +329,9 @@ function takeHostDraft(text) {
 }
 
 async function closeAssistantAfterWorkspaceFlush() {
+    if (backupActive) { showToast(BACKUP_COPY.busy); return false; }
     const closed = await sendWorkflow.closeWith(() => closeAssistantWorkspace({
-        state, cancelRun: () => cancelActiveRun(''),
+        state, cancelRun: cancelActiveRun,
         waitForPendingSend: sendWorkflow.waitForPendingSend,
         flushEditorChanges: flushPendingWorkspaceChanges,
         // The handoff notice is posted before this same-origin host round trip, so
@@ -743,6 +759,12 @@ function focusWorkspacePanelTarget(targetPath = '', options = {}) {
     return focusWorkspaceTarget(normalizedPath, options);
 }
 
+const openPreview = path => openHtmlPreview(document, path, focusWorkspacePanelTarget);
+window[PREVIEW_SURFACE] = Object.freeze({
+    open: openPreview,
+    click: async (path, selector) => clickHtmlPreview(await openPreview(path), selector),
+});
+
 function buildSlashApprovalResult(command, approved) {
     if (approved) {
         return {
@@ -948,7 +970,7 @@ const attachmentsManager = createAttachmentsManager({
     maxImageAttachments: MAX_IMAGE_ATTACHMENTS,
     maxImageFileBytes: MAX_IMAGE_FILE_BYTES,
     getReservedAttachmentSlots: () => sendWorkflow.reservedAttachmentSlots(),
-    isImageInputEnabled: () => settingsPanel.isImageInputEnabled(),
+    isImageInputEnabled: () => isRuntimeImageEnabled(),
 });
 
 const {
@@ -959,7 +981,10 @@ const {
     renderAttachmentGallery,
 } = attachmentsManager;
 
+const confirmAction = (options, signal) => confirmInDialog(document.getElementById('xb-assistant-confirm-dialog'), options, signal);
+
 const localSourcesManager = createLocalSourcesManager({
+    confirm: confirmAction,
     state,
     createRequestId,
     showToast,
@@ -1063,22 +1088,33 @@ const settingsPanel = createSettingsPanel({
 });
 
 const {
-    getActiveProviderConfig,
     syncConfigToForm,
     bindSettingsPanelEvents,
 } = settingsPanel;
 
+function getActiveProviderConfig(options = {}) {
+    if (options.role && options.role !== 'main') return settingsPanel.getActiveProviderConfig(options);
+    const config = settingsPanel.getSavedConfig();
+    return resolveAgentPreset(config.presets[config.currentPresetName], config, config.currentPresetName);
+}
+
+function isRuntimeImageEnabled(options = {}) {
+    return settingsPanel.isImageInputEnabled({ ...options, runtime: true });
+}
+
 // The sidebar row reflects saved settings, not an unsaved form draft.
 function getApiSummary() {
-    const presetName = state.config?.currentPresetName || DEFAULT_PRESET_NAME;
-    return { presetName, model: state.config?.presets?.[presetName]?.model || '' };
+    const config = settingsPanel.getSavedConfig();
+    const presetName = config.currentPresetName;
+    const { model, provider, savedModels } = config.presets[presetName];
+    return { presetName, model, provider, models: savedModels };
 }
 
 function getEnabledToolDefinitions(options = {}) {
     const role = options.role === 'delegate' ? 'delegate' : 'main';
-    const providerConfig = getActiveProviderConfig(role === 'delegate' ? { role: 'delegate' } : {});
+    const providerConfig = role === 'delegate' ? options.providerConfig : state.activeRun?.providerConfig ?? getActiveProviderConfig();
     return getAssistantToolDefinitions({ providerConfig,
-        imageInput: options.imageInput ?? settingsPanel.isImageInputEnabled({ role }), role, skillIds: options.skillIds || [] });
+        imageInput: options.imageInput ?? isRuntimeImageEnabled({ role }), role, skillIds: options.skillIds || [] });
 }
 
 const drawingRecovery = createDrawingRecovery({
@@ -1094,10 +1130,9 @@ const chatUi = createChatUi({
     state,
     getToolActivity: call => runtime.getToolActivity(call),
     getToolActions: (call, result) => drawingRecovery.actions(call.name, result),
-    normalizeThoughtBlocks,
     normalizeAttachments,
     renderAttachmentGallery,
-    isImageInputEnabled: () => settingsPanel.isImageInputEnabled(),
+    isImageInputEnabled: () => isRuntimeImageEnabled(),
     onLocalPathClick: (path) => {
         return focusWorkspacePanelTarget(path, { reveal: true });
     },
@@ -1118,11 +1153,11 @@ function createAdapter(providerConfig = getActiveProviderConfig()) {
     return createAgentAdapter(providerConfig);
 }
 
-function getInjectedSystemPrompt({ role = 'main', imageInput = settingsPanel.isImageInputEnabled({ role }) } = {}) {
+function getInjectedSystemPrompt({ role = 'main', imageInput = isRuntimeImageEnabled({ role }) } = {}) {
     const identityContent = String(state.runtime?.identityContent || '').trim();
     const skillsPromptSummary = String(state.runtime?.skillsPromptSummary || '').trim();
     const permissionPrompt = buildPermissionModePrompt(state.permissionMode);
-    const sections = [SYSTEM_PROMPT, buildImageInputPrompt(imageInput)];
+    const sections = [role === 'delegate' ? DELEGATE_SYSTEM_PROMPT : SYSTEM_PROMPT, buildImageInputPrompt(imageInput)];
     if (permissionPrompt) {
         sections.push(permissionPrompt);
     }
@@ -1166,10 +1201,10 @@ const runtime = createAssistantRuntime({
     getToolDefinitions: getEnabledToolDefinitions,
     getActiveProviderConfig,
     getDelegateProviderConfig: () => getActiveProviderConfig({ role: 'delegate' }),
-    getCompactionProviderConfig: () => resolveCompactionProviderConfig(state.config, getCompactionApi()),
+    getCompactionProviderConfig: () => resolveCompactionProviderConfig(settingsPanel.getSavedConfig(), getCompactionApi()),
     getSystemPrompt: getInjectedSystemPrompt,
-    isImageInputEnabled: options => settingsPanel.isImageInputEnabled(options),
-    bindImageInput: options => settingsPanel.bindImageInput(options),
+    isImageInputEnabled: isRuntimeImageEnabled,
+    bindImageInput: options => settingsPanel.bindImageInput({ ...options, runtime: true }),
     flushPendingWorkspaceChanges,
     SYSTEM_PROMPT,
     HISTORY_SUMMARY_PREFIX,
@@ -1193,6 +1228,8 @@ const {
 } = runtime;
 
 workspaceToolBridge.callHostTool = callHostTool;
+window[WORKSPACE_SCRIPT_SURFACE] = signal => createWorkspaceScriptFiles({ run: state.activeRun, signal,
+    readWorkspace: workspaceRepository.readWorkspace, flush: flushPendingWorkspaceChanges, callHostTool });
 
 sessionStore = createSessionStore({
     state,
@@ -1202,7 +1239,7 @@ sessionStore = createSessionStore({
     getActiveContextMessages,
 });
 
-let deliveryPanel, compactionPanel, openApiPopover;
+let deliveryPanel, compactionPanel, openApiPopover, modelPicker;
 
 function applyConfig(config) {
     const nextConfig = normalizeAssistantConfig(config || {});
@@ -1226,8 +1263,7 @@ async function reloadCurrentCard(run) {
     const signal = run.controller.signal;
     const preview = await callHostTool(TOOL_NAMES.CARD_FILES, { action: 'prepare' }, { runId: run.id, requestType, signal });
     try {
-        const dialog = document.getElementById('xb-assistant-card-reload-dialog');
-        if (!await confirmCardReload(dialog, preview, signal)) return;
+        if (!await confirmCardReload(confirmAction, preview, signal)) return;
         const card = await runtime.loadCurrentCard(run, options =>
             callHostTool(TOOL_NAMES.CARD_FILES, { action: 'apply', id: preview.id }, { ...options, requestType }));
         // A handoff about the previous card no longer describes this workspace; the host drops its copy too.
@@ -1276,7 +1312,7 @@ const sendWorkflow = createSendWorkflow({
         return run;
     },
     executeRun: executeAssistantRun,
-    cancelRun: () => cancelActiveRun('本轮请求已终止。'),
+    cancelRun: cancelActiveRun,
     render, describeError,
     reportFailure: error => showToast(MESSAGE_ACTION_COPY.saveFailed(error)),
 });
@@ -1288,7 +1324,6 @@ function createAssistantRun({ activate = true } = {}) {
         toolRequestIds: new Set(),
         workspaceBaseline: captureRunWorkspaceBaseline(),
         deliverySettings: deliverySettingsForRun(showToast),
-        cancelNotice: '',
         lastLightBrakeKey: '',
         toolErrorStreakKey: '',
         toolErrorStreakCount: 0,
@@ -1310,7 +1345,7 @@ async function executeAssistantRun(run) {
     try {
         await runAssistantLoop(run);
     } catch (error) {
-        const notice = isAbortError(error) ? run.cancelNotice : error.compactionReported ? ''
+        const notice = isAbortError(error) || error.compactionReported ? ''
             : describeModelRequestFailure(describeError(error), error, run);
         settleAssistantRunFailure({ messages: state.messages,
             notice,
@@ -1367,11 +1402,19 @@ function scheduleContextStatsUpdateForRender() {
     }
 }
 
+const renderTaskPlan = createTaskPlanStrip(state);
+
 function renderActivity() {
     const root = document.getElementById(ROOT_ID);
     if (!root?.firstChild) return;
+    const run = state.activeRun;
+    const retry = run?.controller.signal.aborted ? undefined : run?.modelRetry;
+    const status = root.querySelector('#xb-assistant-retry-status');
+    const retryText = retry ? ACTIVITY_COPY.modelRetry(retry) : '';
+    if (status.textContent !== retryText) status.textContent = retryText;
     renderMessages(root.querySelector('#xb-assistant-chat'));
     renderApprovalPanel(root.querySelector('#xb-assistant-approval-slot'));
+    renderTaskPlan(root.querySelector('#xb-assistant-task-plan'));
     followChatToBottom(root.querySelector('#xb-assistant-chat'));
     updateChatScrollButtonsVisibility(root);
     renderCurrentContextMeter(root);
@@ -1396,6 +1439,7 @@ function render() {
         state.configFormSyncPending = false;
     }
     deliveryPanel.refreshStatus();
+    modelPicker.refresh();
     compactionPanel.refresh();
     scheduleContextStatsUpdateForRender();
     ensureWorkspaceSelection();
@@ -1420,9 +1464,61 @@ function render() {
     });
 }
 
+async function runBackup(direction, signal, { onDownload, onUnpack, onApply }) {
+    if (backupActive || state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant
+        || state.localImportProgress.active) throw new Error(BACKUP_COPY.busy);
+    if (state.editingMessageIndex >= 0) throw new Error(BACKUP_COPY.edit);
+    backupActive = state.isPreparingRun = true;
+    async function settleLocalWrites() {
+        signal.throwIfAborted();
+        if (!await flushPendingWorkspaceChanges()) throw new Error(BACKUP_COPY.unsaved);
+        await requestHost(WORKSPACE_MESSAGE_TYPES.FLUSH);
+        const ui = await workspaceStore.flushWorkspace();
+        if (!ui.ok) throw new Error(ui.error);
+        if ((await sessionStore.waitForWrites())?.ok === false) {
+            const retry = await persistSession();
+            if (!retry.ok) throw new Error(retry.error);
+        }
+        if (hasPendingWorkspaceChanges() || Object.keys(state.workspaceDrafts).length) throw new Error(BACKUP_COPY.unsaved);
+        signal.throwIfAborted();
+    }
+    try {
+        const { uploadBackup, restoreBackup } = await import('../backup/transfer.js');
+        if (direction === 'upload') {
+            await settleLocalWrites();
+            await uploadBackup(state.assistantSessionId, signal);
+            return;
+        }
+        const { data, sessionId } = await restoreBackup(state.assistantSessionId, signal, {
+            onDownload, onUnpack,
+            async beforeReplace() {
+                await settleLocalWrites();
+                onApply();
+            },
+        });
+        resetCompactionState();
+        sessionStore.adoptSession(sessionId, data, data.messages);
+        state.workspaceSelectionContext = null;
+        state.messageActionFeedback = {};
+        resumeChatFollowing();
+        await localSourcesManager.applyExternalLocalSources(data.localSources);
+        post(WORKSPACE_MESSAGE_TYPES.HYDRATE, { localSources: state.localSources, kernelVersion: WORKSPACE_KERNEL_VERSION });
+    } finally {
+        backupActive = state.isPreparingRun = false;
+        render();
+    }
+}
+
 function bindEvents(root) {
+    modelPicker = bindModelPicker(root, {
+        read: getApiSummary,
+        disabled: () => state.isBusy || state.isPreparingRun || state.isClosingAssistant || state.isClearingConversation,
+        saving: () => state.configSave.status === 'saving',
+        choose: settingsPanel.saveModelSelection,
+    });
     bindContextMeter(root);
-    bindComposerActions(root, { state, loadCard: () => executeComposerAction('card'),
+    bindBackup(root, { run: runBackup, showToast });
+    bindComposerActions(root, { state, confirm: confirmAction, loadCard: () => executeComposerAction('card'),
         compact: () => executeComposerAction('compact'), changePermission: changeComposerPermission });
     const input = root.querySelector('#xb-assistant-input');
     const imageInput = root.querySelector('#xb-assistant-image-input');
@@ -1500,6 +1596,7 @@ function bindEvents(root) {
     deliveryPanel = bindDeliveryPanel(root, { load: loadDeliverySettings, save: saveDeliverySettings,
         getProviderConfig: getActiveProviderConfig, bindPopover: bindPage, onSaved: scheduleContextStatsUpdateForRender });
     compactionPanel = bindCompactionPanel(root, { bindPage, getConfig: () => state.config, getChoice: getCompactionApi, choose: chooseCompactionApi,
+        getMainModel: () => getApiSummary().model,
         openLogistics() {
             openApiPopover();
             const tab = root.querySelector('#xb-assistant-config-tab-logistics');
@@ -1575,7 +1672,15 @@ function bindEvents(root) {
         messageActionFeedbackTimers.set(feedbackKey, timer);
     };
 
+    const handleSend = async (send) => {
+        try {
+            await send();
+        } catch (error) {
+            showToast(MESSAGE_ACTION_COPY.saveFailed(describeError(error)));
+        }
+    };
     const handleAssistantPanelClick = async (event) => {
+        if (event.target.closest('button.xb-assistant-continue')) return handleSend(sendWorkflow.continueFromNotice);
         const approvalButton = event.target.closest('[data-approval-id][data-approval-decision]');
         if (approvalButton) {
             const approvalId = approvalButton.dataset.approvalId || '';
@@ -1630,7 +1735,7 @@ function bindEvents(root) {
             if (state.isBusy) return;
             const textarea = root.querySelector(`.xb-assistant-bubble[data-message-index="${messageIndex}"] .xb-assistant-message-editor`);
             const nextContent = String(textarea?.value || '').trim();
-            if (!nextContent && !(message.role === 'user' && message.attachments?.length)) {
+            if (!nextContent && !message.attachments?.length) {
                 showToast(MESSAGE_ACTION_COPY.empty);
                 return;
             }
@@ -1648,7 +1753,10 @@ function bindEvents(root) {
         if (action === 'delete') {
             if (state.isBusy) return;
             const wholeTurn = message.role === 'user';
-            if (wholeTurn && messageIndex < state.messages.length - 1 && !window.confirm(MESSAGE_ACTION_COPY.deleteTurn)) return;
+            if (wholeTurn && messageIndex < state.messages.length - 1
+                && !await confirmAction({ title: MESSAGE_ACTION_COPY.deleteTurn, confirm: MESSAGE_ACTION_COPY.delete.label })) return;
+            // The dialog awaits; the conversation may have moved on meanwhile.
+            if (state.isBusy || state.isPreparingRun || state.messages[messageIndex] !== message) return;
             state.isPreparingRun = true;
             try {
                 const next = wholeTurn ? rewindUserTurn(state, messageIndex, false)
@@ -1666,7 +1774,7 @@ function bindEvents(root) {
         }
 
         if (action === 'reroll') {
-            if (state.isBusy || state.isPreparingRun) return;
+            if (state.isBusy || state.isPreparingRun || state.configSave.status === 'saving') return;
             const turnUserIndex = getRerollUserIndex(state.messages, messageIndex);
             if (turnUserIndex < 0) {
                 showToast(MESSAGE_ACTION_COPY.noUserInput);
@@ -1781,25 +1889,13 @@ function bindEvents(root) {
         if (files.length) await appendDraftImageFiles(files);
     });
 
-    localFileInput.addEventListener('change', async (event) => {
-        const files = Array.from(event.currentTarget.files || []);
-        if (!files.length) return;
-        try {
-            await appendLocalSourceFiles(files, { mode: 'files' });
-        } finally {
-            event.currentTarget.value = '';
-        }
-    });
-
-    localDirectoryInput.addEventListener('change', async (event) => {
-        const files = Array.from(event.currentTarget.files || []);
-        if (!files.length) return;
-        try {
-            await appendLocalSourceFiles(files, { mode: 'directory' });
-        } finally {
-            event.currentTarget.value = '';
-        }
-    });
+    for (const [picker, mode] of [[localFileInput, 'files'], [localDirectoryInput, 'directory']]) {
+        picker.addEventListener('change', async () => {
+            const files = Array.from(picker.files);
+            picker.value = '';
+            if (files.length) await appendLocalSourceFiles(files, { mode });
+        });
+    }
 
     input.addEventListener('paste', async (event) => {
         if (state.isBusy) return;
@@ -1817,11 +1913,7 @@ function bindEvents(root) {
 
     root.querySelector('#xb-assistant-form').addEventListener('submit', async (event) => {
         event.preventDefault();
-        try {
-            await sendWorkflow.submit(input, resizeComposer);
-        } catch (error) {
-            showToast(MESSAGE_ACTION_COPY.saveFailed(describeError(error)));
-        }
+        await handleSend(() => sendWorkflow.submit(input, resizeComposer));
     });
 
     input.addEventListener('input', resizeComposer);
@@ -1857,6 +1949,10 @@ window.addEventListener('message', (event) => {
         return;
     }
     const data = event.data || {};
+    if (data.type === 'xb-assistant:shared-settings-saved') {
+        if (state.config) settingsPanel.acceptSavedConfig(data.payload.config);
+        return;
+    }
     if (data.type === 'xb-assistant:card-workspace') {
         const reveal = data.payload.reveal === true || shouldAutoRevealWorkspace();
         if (!reveal) {
@@ -2029,7 +2125,7 @@ window.addEventListener('message', (event) => {
     if (data.type === 'xb-assistant:tool-error') {
         const entry = pendingToolCalls.get(data.payload?.requestId || '');
         if (!entry) return;
-        entry.reject(new Error(data.payload.error || 'tool_failed'));
+        entry.reject(Object.assign(new Error(data.payload.error || 'tool_failed'), hostToolErrorFacts(data.payload)));
     }
 });
 

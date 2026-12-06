@@ -1,6 +1,6 @@
 import { ACTIVITY_COPY as C } from './activity-copy.js';
 
-export function createToolProcess({ project, renderText }) {
+export function createToolProcess({ project, renderText, renderThoughts }) {
     const node = document.createElement('section');
     node.className = 'xb-assistant-process';
     const toggle = document.createElement('button');
@@ -14,13 +14,15 @@ export function createToolProcess({ project, renderText }) {
     function updateRows(rows) {
         const next = new Map();
         rows.forEach((row, index) => {
-            let view = mounted.get(row.key);
+            const thoughts = row.type === 'thoughts' ? renderThoughts(row.message) : null;
+            const key = thoughts ?? row.key;
+            let view = mounted.get(key);
             if (!view) {
-                const element = document.createElement('div');
+                const element = thoughts ?? document.createElement('div');
+                view = { element };
                 if (row.type === 'text') {
                     element.className = 'xb-assistant-process-text xb-assistant-markdown';
-                    view = { element };
-                } else {
+                } else if (row.type === 'tool') {
                     element.className = 'xb-assistant-operation';
                     const dot = document.createElement('i'), label = document.createElement('span');
                     const note = document.createElement('small');
@@ -39,7 +41,7 @@ export function createToolProcess({ project, renderText }) {
                     view.element.replaceChildren(renderText(row.text));
                     view.text = row.text;
                 }
-            } else {
+            } else if (row.type === 'tool') {
                 if (view.label.textContent !== row.label) view.label.textContent = row.label;
                 if (view.element.dataset.status !== row.status) {
                     view.element.dataset.status = row.status;
@@ -63,7 +65,7 @@ export function createToolProcess({ project, renderText }) {
                 view.actions.hidden = !buttons.size;
             }
             if (body.children[index] !== view.element) body.insertBefore(view.element, body.children[index] || null);
-            next.set(row.key, view);
+            next.set(key, view);
         });
         for (const [key, view] of mounted) if (!next.has(key)) view.element.remove();
         mounted = next;

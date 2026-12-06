@@ -1,13 +1,13 @@
 import db, { workspaceImageBlobsTable, workspaceTable } from './session-db.js';
 import { reconcileDeletedCardFiles } from '../../card-workspace/deleted-files.js';
-import { normalizeWorkspaceState, normalizeWorkspaceUiState, WORKSPACE_RECORD_ID } from './workspace-state.js';
+import { normalizeWorkspaceState, normalizeWorkspaceUiState, WORKSPACE_RECORD_ID, workspaceImageReferences } from './workspace-state.js';
 import { findLocalSourceFileByPath, normalizeLocalSources, validateLocalSourcesSnapshot } from './local-workspace-kernel.js';
-import { applyWorkspaceObservations, findWorkspaceConflicts, reconcileEditorWriteRetry, WORKSPACE_CONFLICT } from './workspace-preconditions.js';
+import { applyWorkspaceObservations, findWorkspaceConflicts, reconcileEditorWriteRetry, verifiedPatchPaths, WORKSPACE_CONFLICT } from './workspace-preconditions.js';
 
-function imageReferences(sources) {
-    return new Map(sources.flatMap(source => source.files.filter(file => file.kind === 'image')
-        .map(file => [file.blobId, file])));
-}
+const CONFLICT_HINT = Object.freeze({
+    appeared: '目标路径原先不存在。请先读取新出现的内容，再决定如何修改。',
+    changed: '目标路径已被其他操作修改。请重新读取最新内容，再决定如何修改。',
+});
 
 export function createWorkspaceRepository(database = db) {
     const table = database.table(workspaceTable.name);
@@ -33,6 +33,24 @@ export function createWorkspaceRepository(database = db) {
         return normalizeWorkspaceState(await table.get(WORKSPACE_RECORD_ID));
     }
 
+    // These participate in the caller's wider conversation+workspace transaction.
+    async function readDocuments() {
+        const workspace = await table.get(WORKSPACE_RECORD_ID);
+        const localSources = workspace?.localSources ?? [];
+        const refs = workspaceImageReferences(localSources);
+        const images = await imageTable.bulkGet([...refs.keys()]);
+        return { localSources, deletedCardFiles: workspace?.deletedCardFiles ?? [], blobs: images.map(row => row?.blob) };
+    }
+
+    async function replaceDocuments({ localSources, deletedCardFiles }, blobs) {
+        const ui = normalizeWorkspaceUiState(await table.get(WORKSPACE_RECORD_ID));
+        const ids = [...workspaceImageReferences(localSources).keys()];
+        await imageTable.clear();
+        await imageTable.bulkAdd(ids.map((id, i) => ({ id, blob: blobs[i] })));
+        await table.put({ ...ui, id: WORKSPACE_RECORD_ID, updatedAt: Date.now(), localSources,
+            ...(deletedCardFiles.length ? { deletedCardFiles } : {}) });
+    }
+
     async function saveWorkspaceUiState(value) {
         const ui = normalizeWorkspaceUiState(value);
         await database.transaction('rw', table, async () => {
@@ -46,6 +64,9 @@ export function createWorkspaceRepository(database = db) {
             const current = normalizeWorkspaceState(await table.get(WORKSPACE_RECORD_ID));
             if (signal?.aborted) throw new Error('tool_aborted');
             let conflictPaths = findWorkspaceConflicts(name, args, preconditions, current.localSources);
+            const rebasedPaths = name === 'apply_patch' && conflictPaths.length
+                ? verifiedPatchPaths(args, conflictPaths, preconditions, current.localSources) : [];
+            if (rebasedPaths.length) conflictPaths = conflictPaths.filter(path => !rebasedPaths.includes(path));
             let replaySources = null;
             if (conflictPaths.length && name === 'Write' && typeof retryContent === 'string') {
                 const reconciled = reconcileEditorWriteRetry(args.path ?? args.filePath, retryContent, preconditions, current.localSources);
@@ -56,11 +77,14 @@ export function createWorkspaceRepository(database = db) {
                     replaySources = applyWorkspaceObservations(current.localSources, preconditions);
                 }
             }
-            if (conflictPaths.length) return {
-                result: { ok: false, error: WORKSPACE_CONFLICT, conflictPaths },
-                conflictSnapshot: current.localSources,
-                committed: false,
-            };
+            if (conflictPaths.length) {
+                const reasons = conflictPaths.map(path => preconditions.find(p => p.path === path)?.expected.kind === 'absent' ? 'appeared' : 'changed');
+                return {
+                    result: { ok: false, error: WORKSPACE_CONFLICT, conflictPaths, message: [...new Set(reasons)].map(key => CONFLICT_HINT[key]).join(' ') },
+                    conflictSnapshot: current.localSources,
+                    committed: false,
+                };
+            }
             // Mutation handlers stage changes from this snapshot only; no fetch,
             // UI callback, or host message may run inside this transaction.
             const { result, nextSources, newImageBlobs, cardSync, filesUnchanged } = await execute(replaySources ?? current.localSources);
@@ -73,8 +97,8 @@ export function createWorkspaceRepository(database = db) {
                 && deleted.every((path, index) => path === current.deletedCardFiles[index])) return { result, committed: true, localSources };
             const validation = validateLocalSourcesSnapshot(localSources);
             if (!validation.ok) throw new Error('workspace_invariant_failed');
-            const previousImages = imageReferences(current.localSources);
-            const nextImages = imageReferences(localSources);
+            const previousImages = workspaceImageReferences(current.localSources);
+            const nextImages = workspaceImageReferences(localSources);
             for (const [id, file] of nextImages) {
                 const previous = previousImages.get(id);
                 if (previous) {
@@ -95,11 +119,11 @@ export function createWorkspaceRepository(database = db) {
             else delete record.deletedCardFiles;
             await table.put(record);
             if (signal?.aborted) throw new Error('tool_aborted');
-            return { result, committed: true, localSources };
+            return { result, committed: true, localSources, rebasedPaths };
         });
     }
 
-    return { readWorkspace, saveWorkspaceUiState, commitWorkspaceMutation, readWorkspaceImage, readWorkspaceImageById };
+    return { readWorkspace, readDocuments, replaceDocuments, saveWorkspaceUiState, commitWorkspaceMutation, readWorkspaceImage, readWorkspaceImageById };
 }
 
 export const workspaceRepository = createWorkspaceRepository();

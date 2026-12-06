@@ -1,0 +1,2 @@
+export const BACKUP_MAX_MIB = 256;
+export const BACKUP_MAX_BYTES = BACKUP_MAX_MIB * 1024 * 1024;

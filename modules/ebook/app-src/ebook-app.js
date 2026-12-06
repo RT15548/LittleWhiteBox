@@ -302,7 +302,7 @@ export function createEbookApp(options = {}) {
     }
 
     function getActiveProviderConfig(options = {}) {
-        return resolveActiveProviderConfig(state.config, options);
+        return resolveActiveProviderConfig(settingsPanel.getSavedConfig(), options);
     }
 
     function createAdapter(providerConfig = getActiveProviderConfig()) {
@@ -949,6 +949,10 @@ export function createEbookApp(options = {}) {
     return {
         handleDrawProgress,
         handleHostConfig,
+        handleSharedSettings: config => {
+            state.configLoadError = '';
+            settingsPanel.acceptSavedConfig(config);
+        },
         handleOpenSettings,
         handleTtsState,
         start,

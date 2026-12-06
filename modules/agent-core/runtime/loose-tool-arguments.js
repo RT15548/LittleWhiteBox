@@ -274,8 +274,9 @@ export function hasTrailingArgumentData(source) {
             if (depth !== 0) continue;
             // A complete argument object followed by more data is not a loose
             // string to repair. Retain it verbatim for JSON validation instead.
+            if (!source.slice(index + 1).trim()) return false;
             try { JSON.parse(source.slice(0, index + 1)); } catch { return false; }
-            return source.slice(index + 1).trim().length > 0;
+            return true;
         }
     }
     return false;

@@ -1,3 +1,6 @@
+const normalizeBreaks = text => text.replace(/\r\n?/g, '\n');
+export const splitSourceLines = text => normalizeBreaks(text).split('\n');
+
 /**
  * Buffers a streamed head/tail preview. Retains whole line prefixes, including
  * one extra character so the caller's line formatter can report truncation.
@@ -14,12 +17,17 @@ export async function readTextPreview(response, { lineLimit, extraLines, charLim
         const text = await response.text();
         assertCurrent();
         return { text, truncated: false, sizeBytes: reportedSize ?? new TextEncoder().encode(text).length,
-            hasMoreBefore: text.split('\n').length > lineLimit };
+            hasMoreBefore: splitSourceLines(text).length > lineLimit };
     }
     const decoder = new TextDecoder(), lines = [''];
     const lineBudget = lineLimit + extraLines;
     let bufferedChars = 0, decodedChars = 0, newlines = 0, streamedBytes = 0, truncated = false;
+    let endedWithCR = false;
     function append(chunk) {
+        if (!chunk.length) return false;
+        if (endedWithCR && chunk.startsWith('\n')) chunk = chunk.slice(1);
+        endedWithCR = chunk.endsWith('\r');
+        chunk = normalizeBreaks(chunk);
         let start = 0;
         while (start < chunk.length) {
             const newline = chunk.indexOf('\n', start);

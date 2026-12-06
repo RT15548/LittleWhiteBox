@@ -1,4 +1,4 @@
-import { ACTIONS, COLLECTOR_KEY, COPY, InspectionError, PAGE_CHARS, type InspectArgs } from './contract';
+import { TEXT_ACTIONS, COLLECTOR_KEY, COPY, InspectionError, PAGE_CHARS, type InspectArgs } from './contract';
 import { brief, computed, findElements, hiddenReasons, inspectElement, inspectStyles, rect, hitTest } from './dom';
 import { captureDocument, DiagnosticBuffer } from './recorder';
 
@@ -174,8 +174,9 @@ export function createLivePageInspection(host: Window) {
 
     function execute(args: InspectArgs = {}) {
         try {
-            const action = args.action || 'inspect';
-            if (!ACTIONS.includes(action) || (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0))) {
+            const action = args.action ?? 'inspect';
+            if (args.path !== undefined || args.viewportOffset !== undefined) {throw new InspectionError('invalid_text_target');}
+            if (action === 'screenshot' || !TEXT_ACTIONS.includes(action) || (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0))) {
                 throw new InspectionError('invalid_args');
             }
             const live = collect();
@@ -232,6 +233,13 @@ export function createLivePageInspection(host: Window) {
 
     return {
         execute,
+        captureTarget(id: string) {
+            const found = frames.get(id);
+            if (!found || !isLiveFrame(found.iframe, host)) {throw new InspectionError('stale_frame');}
+            const floor = floorOf(found.iframe);
+            return { element: found.iframe, floor, isCurrent: () => frames.get(id) === found
+                && isLiveFrame(found.iframe, host) && floorOf(found.iframe) === floor };
+        },
         clear() { for (const frame of frames.values()) {drop(frame);} logs.clear(); },
         dispose() {
             disposed = true;

@@ -28,7 +28,7 @@ export function compactionPanelMarkup() {
     </div>`;
 }
 
-export function bindCompactionPanel(root, { bindPage, getConfig, getChoice, choose, openLogistics }) {
+export function bindCompactionPanel(root, { bindPage, getConfig, getMainModel, getChoice, choose, openLogistics }) {
     const entry = root.querySelector('.xb-assistant-compaction-entry');
     const trigger = entry.querySelector('#xb-assistant-compaction-summary');
     const panel = entry.querySelector('#xb-assistant-compaction-settings');
@@ -37,7 +37,7 @@ export function bindCompactionPanel(root, { bindPage, getConfig, getChoice, choo
     function refresh() {
         const config = getConfig();
         const role = getChoice();
-        const model = role === 'logistics' ? config?.logisticsConfig?.model || COPY.missing : config?.presets?.[config.currentPresetName]?.model;
+        const model = role === 'logistics' ? config?.logisticsConfig?.model || COPY.missing : getMainModel();
         select.value = role;
         status.textContent = [role === 'logistics' ? LOGISTICS_API_LABEL : COPY.follow, model].filter(Boolean).join(' · ');
         trigger.title = status.textContent;

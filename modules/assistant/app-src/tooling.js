@@ -1,5 +1,6 @@
 import { filterSkillTools } from '../shared/skill-tools.js';
-import { COORDINATION_TOOLS, SKILL_MANAGEMENT_TOOLS } from '../skills/contract.js';
+import { SKILL_MANAGEMENT_TOOLS } from '../skills/contract.js';
+import { DELEGATE_RUN, PLAN_WRITE, PLAN_WRITE_TOOL } from '../shared/plan-contract.js';
 import { formatWebSearchResults, WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME, getWebSearchToolDefinition, getWebFetchToolDefinition, isWebConfigured } from '../../agent-core/web/tools.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../agent-core/runtime/tool-arguments.js';
@@ -9,8 +10,9 @@ import { drawTools, DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, DRAW_COPY } from
 import { READ_IMAGE, READ_IMAGE_TOOL, IMAGE_COPY, imageResultFiles } from '../shared/image-tools.js';
 import { COPY as CARD_COPY } from '../../card-workspace/copy.js';
 import { LOOKUP_SCOPES, LOOKUP_SCOPE_PROJECT, LOOKUP_SCOPE_LOCAL } from '../shared/lookup-scope.js';
-import { INSPECT_PAGE_TOOL } from '../../live-page-inspection/tool-contract.ts';
+import { INSPECT_PAGE, getInspectPageTool } from '../../live-page-inspection/tool-contract.ts';
 import { COPY as INSPECTION_COPY } from '../../live-page-inspection/contract.ts';
+import { PAGE_VIEW_COPY } from '../../live-page-inspection/page-view-copy.js';
 import { READ_LOGS_TOOL, LOG_TOOL_COPY } from '../../debug-panel/log-tool-contract.js';
 
 function lookupScopeParameter(pathParameter = 'path') {
@@ -26,7 +28,7 @@ function lookupScopeParameter(pathParameter = 'path') {
 // ============================================================
 export const TOOL_NAMES = {
     READ_LOGS: READ_LOGS_TOOL.function.name,
-    INSPECT_PAGE: INSPECT_PAGE_TOOL.function.name,
+    INSPECT_PAGE,
     CARD_FILES: CARD_TOOL.function.name,
     CARD_ASSETS: CARD_ASSETS_TOOL.function.name,
     DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, READ_IMAGE,
@@ -47,11 +49,8 @@ export const TOOL_NAMES = {
     WRITE_IDENTITY: 'WriteIdentity',
     READ_WORKLOG: 'ReadWorklog',
     WRITE_WORKLOG: 'WriteWorklog',
-    PLAN_CREATE: COORDINATION_TOOLS.PLAN_CREATE,
-    PLAN_UPDATE: COORDINATION_TOOLS.PLAN_UPDATE,
-    PLAN_LIST: COORDINATION_TOOLS.PLAN_LIST,
-    PLAN_GET: COORDINATION_TOOLS.PLAN_GET,
-    DELEGATE_RUN: COORDINATION_TOOLS.DELEGATE_RUN,
+    PLAN_WRITE,
+    DELEGATE_RUN,
     READ_SKILLS_CATALOG: 'ReadSkillsCatalog',
     READ_SKILL: 'ReadSkill',
     UPDATE_SKILL: SKILL_MANAGEMENT_TOOLS.UPDATE_SKILL,
@@ -66,12 +65,11 @@ export const TOOL_NAMES = {
 // Image tools depend on whether the run's model preset accepts image input.
 const IMAGE_TOOLS_SLOT = Symbol('imageTools');
 function imageToolDefinitions(imageInput) {
-    return [...(imageInput ? [READ_IMAGE_TOOL] : []), ...drawTools({ imageInput })];
+    return [getInspectPageTool(imageInput), ...(imageInput ? [READ_IMAGE_TOOL] : []), ...drawTools({ imageInput })];
 }
 
 const BASE_TOOL_DEFINITIONS = [
     withPagedToolResult(READ_LOGS_TOOL),
-    INSPECT_PAGE_TOOL,
     CARD_TOOL,
     CARD_ASSETS_TOOL,
     IMAGE_TOOLS_SLOT,
@@ -177,7 +175,7 @@ const BASE_TOOL_DEFINITIONS = [
         function: {
             name: TOOL_NAMES.WRITE,
             description: [
-                'Write a `local/` text file. Use for new files or whole-file rewrites.',
+                'Create or overwrite a `local/` text file with the supplied content.',
                 'On success, returns the saved path, whether it was created or overwritten, and its byte and line counts. Zero lines means the saved file is empty.',
                 'Can directly create a new `local/...` file path, including `local/file.txt` or `local/<root>/file.txt`.',
             ].join('\n'),
@@ -199,8 +197,8 @@ const BASE_TOOL_DEFINITIONS = [
             description: [
                 'Apply a batch of changes to workspace text files. A batch can edit, create, delete and move multiple files. If any operation fails, none of the changes are saved.',
                 'Use line numbers from Read. If a previous edit makes the target line number uncertain, use Read on the target area before editing it by line number.',
-                'Group all edits to a file in one entry. Line edits in that entry refer to the same pre-edit content; the tool handles shifts. Use either line positions or oldString for that file.',
-                'Returns ok and phase (applied, unchanged or failed). Successful results list changes, with numbered previews for line edits; failed results report the issue or conflicting paths.',
+                'Group edits to a file in one entry and locate them against its pre-edit content. Use either line positions or oldString for that file.',
+                'Returns ok and phase (applied, unchanged or failed). On failure, issue identifies the file and edit; expected shows the searched text and candidates show numbered current excerpts when available. Use a verified candidate to correct the edit. Conflicting edits identify both indices.',
             ].join('\n'),
             parameters: {
                 type: 'object',
@@ -223,7 +221,7 @@ const BASE_TOOL_DEFINITIONS = [
                                             startLine: { type: 'integer', minimum: 1, description: 'First line to replace, inclusive.' },
                                             endLine: { type: 'integer', minimum: 1, description: 'Last line to replace, inclusive.' },
                                             insertAtLine: { type: 'integer', minimum: 1, description: 'Insert before this line. Use totalLines + 1 to append.' },
-                                            oldString: { type: 'string', minLength: 1, description: 'A unique fragment of the current text.' },
+                                            oldString: { type: 'string', minLength: 1, description: 'The fragment to replace, or consecutive numbered lines copied from Read to target that location. newString contains only file text.' },
                                             newString: { type: 'string', description: 'Replacement or inserted text. Use an empty string to remove the selected lines or fragment.' },
                                         },
                                     },
@@ -304,9 +302,9 @@ const BASE_TOOL_DEFINITIONS = [
         function: {
             name: TOOL_NAMES.RUN_JAVASCRIPT_API,
             description: [
-                'Run JavaScript against the live SillyTavern frontend.',
+                'Run JavaScript against workspace files or the live SillyTavern frontend. st.workspace.list/read/write let a script discover files, transform their complete text, and save related outputs together.',
                 'Use this when STscript or slash commands do not provide the needed entry point and you need to inspect, read, or operate on public frontend objects and state such as chatMetadata, saveMetadata, or public extension exports.',
-                'Code runs as an async function with normal JavaScript syntax and top-level await. Injected `ctx` and `getContext()` expose the documented context; `st` contains public script / extensions / slash namespaces, `st.state3` (ReadSkill builtin-state3), and `st.iframeRenderer` (ReadSkill builtin-live-page). The API reference lists available entry points; nested data is read from the live instance.',
+                'Code runs as an async function with normal JavaScript syntax and top-level await. Use the injected `ctx` directly; a top-level `const ctx` or `let ctx` redeclares it and fails. `getContext()` returns the same context. `st` contains public script / extensions / slash namespaces, `st.state3` (ReadSkill builtin-state3), and `st.iframeRenderer` (ReadSkill builtin-live-page). The API reference lists available entry points; nested data is read from the live instance.',
                 'The script itself returns the result; a return inside a callback only returns to that callback. Use return null when there is no data to return.',
                 'The tool classifies the code automatically as inspect, read, effect, or unknown. The Permission Mode section describes whether confirmation is required.',
                 'Returns ok, output, execution diagnostics, and any truncation flags. usedApis and calledApis describe references found in the code, not an execution trace. Return a focused result rather than an entire chat or metadata tree.',
@@ -397,117 +395,7 @@ const BASE_TOOL_DEFINITIONS = [
             },
         },
     },
-    {
-        type: 'function',
-        function: {
-            name: TOOL_NAMES.PLAN_CREATE,
-            description: [
-                'Create one session-scoped checklist item in the current assistant session.',
-                'Returns the new item and its unfinished blockers. It starts pending if there are no blockers, or blocked otherwise. Use its id in PlanGet or PlanUpdate.',
-                'Use for multi-step work, long investigations, blockers, or resumable follow-up.',
-                'This records work state only; it does not execute tools, delegate work, or write long-term memory.',
-            ].join('\n'),
-            parameters: {
-                type: 'object',
-                properties: {
-                    title: { type: 'string', description: 'Short concrete outcome, not a vague category.' },
-                    detail: { type: 'string', description: 'Useful context, done criteria, or exact checks needed to finish.' },
-                    priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: 'Use normal by default; raise only for real urgency.' },
-                    owner: { type: 'string', description: 'Who is expected to move it forward. Default assistant; use user only for user-side actions.' },
-                    blockedBy: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: 'Plan ids that must be completed before this item can start.',
-                    },
-                    note: { type: 'string', description: 'Optional first progress note or reason this item exists.' },
-                },
-                required: ['title'],
-                additionalProperties: false,
-            },
-        },
-    },
-    {
-        type: 'function',
-        function: {
-            name: TOOL_NAMES.PLAN_UPDATE,
-            description: [
-                'Update one session-scoped checklist item after actual progress, a status change, blocker, or decision.',
-                'Returns the saved item and its remaining blockers. An item cannot be saved as in_progress while blockers remain; the result lists the blockers and no update is saved.',
-                'Use status for progress state, note for a short progress note, and result/error for final outcome or failure cause.',
-                'Only mark completed when the described work is actually done.',
-            ].join('\n'),
-            parameters: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: 'Plan id returned by PlanCreate or PlanList.' },
-                    title: { type: 'string', description: 'Optional clearer replacement title.' },
-                    detail: { type: 'string', description: 'Optional replacement context or done criteria.' },
-                    status: {
-                        type: 'string',
-                        enum: ['pending', 'in_progress', 'blocked', 'completed', 'failed', 'cancelled'],
-                        description: 'New progress state.',
-                    },
-                    priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: 'New priority when importance changed.' },
-                    owner: { type: 'string', description: 'New owner when responsibility changed.' },
-                    blockedBy: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: 'Replacement blocker id list; pass an empty array to clear blockers.',
-                    },
-                    note: { type: 'string', description: 'Append one short progress note.' },
-                    result: { type: 'string', description: 'Concrete result, usually for completed items.' },
-                    error: { type: 'string', description: 'Failure reason or blocking error, usually for failed items.' },
-                },
-                required: ['id'],
-                additionalProperties: false,
-            },
-        },
-    },
-    {
-        type: 'function',
-        function: {
-            name: TOOL_NAMES.PLAN_LIST,
-            description: [
-                'List session-scoped checklist items for the current assistant session.',
-                'Returns matching items, most recently updated first, and the total match count before the limit. An empty list means no items matched; if truncated, narrow the filters.',
-                'Use before resuming work, avoiding duplicate plans, choosing the next tracked step, or checking blockers.',
-                'Leave filters empty for the current checklist; add status, priority, or owner only when narrowing.',
-            ].join('\n'),
-            parameters: {
-                type: 'object',
-                properties: {
-                    status: {
-                        type: 'string',
-                        enum: ['pending', 'in_progress', 'blocked', 'completed', 'failed', 'cancelled'],
-                        description: 'Optional status filter, for example pending or blocked.',
-                    },
-                    priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: 'Optional priority filter.' },
-                    owner: { type: 'string', description: 'Optional owner filter, for example assistant or user.' },
-                    limit: { type: 'number', description: 'Maximum items to return. Default 50, max 100.' },
-                },
-                additionalProperties: false,
-            },
-        },
-    },
-    {
-        type: 'function',
-        function: {
-            name: TOOL_NAMES.PLAN_GET,
-            description: [
-                'Read the full record for one session-scoped checklist item.',
-                'Returns the item and its currently unfinished blockers. An unknown id returns a not-found error; use PlanList to find ids in this session.',
-                'Use when the short current-plan snapshot is not enough and the next action depends on detail, blockers, notes, result, or error.',
-            ].join('\n'),
-            parameters: {
-                type: 'object',
-                properties: {
-                    id: { type: 'string', description: 'Plan id returned by PlanCreate or PlanList.' },
-                },
-                required: ['id'],
-                additionalProperties: false,
-            },
-        },
-    },
+    PLAN_WRITE_TOOL,
     {
         type: 'function',
         function: {
@@ -520,6 +408,7 @@ const BASE_TOOL_DEFINITIONS = [
                 'The delegate only knows task/context/deliverable plus its system prompt; include needed paths, facts, constraints, current context, and plan details explicitly.',
                 'The delegate can use normal execution tools, but it does not manage plans and cannot delegate again.',
                 'Drawing results accompany its conclusion: images are saved workspace files; drawingFailures contain unresolved outcomes. A receiptId can be passed to SaveDrawImages to save an existing batch without generating again.',
+                `A completed delegation can return large failure details in diagnostics.data; use its reference and nextOffset with ${TOOL_RESULT_READ}.`,
             ].join('\n'),
             parameters: {
                 type: 'object',
@@ -671,11 +560,14 @@ export function isWebTool(name) {
     return name === TOOL_NAMES.WEB_SEARCH || name === TOOL_NAMES.WEB_FETCH;
 }
 
-/** @param {{ providerConfig?: object, imageInput?: boolean, skillIds?: string[], role?: string }} options */
+/** @param {{ providerConfig?: Record<string, unknown>, imageInput?: boolean, skillIds?: string[], role?: string }} options */
 export function getAssistantToolDefinitions({ providerConfig = {}, imageInput = true, skillIds = [], role = 'main' } = {}) {
     const webEnabled = isWebConfigured(providerConfig);
-    return filterSkillTools(buildToolDefinitions({ imageInput }), skillIds, { role }).filter(({ function: { name } }) =>
+    const tools = filterSkillTools(buildToolDefinitions({ imageInput }), skillIds, { role }).filter(({ function: { name } }) =>
         webEnabled || !isWebTool(name));
+    if (providerConfig.provider !== 'anthropic') return tools;
+    return tools.map(tool => tool.function.name === TOOL_NAMES.WRITE || tool.function.name === TOOL_NAMES.APPLY_PATCH
+        ? { ...tool, eager_input_streaming: true } : tool);
 }
 
 function safeJsonParse(text, fallback = null) {
@@ -701,11 +593,6 @@ function formatPreviewList(items = [], formatter) {
         lines.push(`……其余 ${items.length - previewItems.length} 项见详细结果`);
     }
     return lines;
-}
-
-function truncateInlineText(value = '', limit = 220) {
-    const text = String(value || '').replace(/\s+/g, ' ').trim();
-    return text.length > limit ? `${text.slice(0, limit)}...` : text;
 }
 
 export function describeToolCall(name, args = {}) {
@@ -756,14 +643,8 @@ export function describeToolCall(name, args = {}) {
             return '读取工作记录';
         case TOOL_NAMES.WRITE_WORKLOG:
             return `写入工作记录 ${args.name || ''}`.trim();
-        case TOOL_NAMES.PLAN_CREATE:
-            return `创建计划 ${args.title || ''}`.trim();
-        case TOOL_NAMES.PLAN_UPDATE:
-            return `更新计划 ${args.id || args.title || ''}`.trim();
-        case TOOL_NAMES.PLAN_LIST:
-            return '查看计划列表';
-        case TOOL_NAMES.PLAN_GET:
-            return `查看计划 ${args.id || ''}`.trim();
+        case PLAN_WRITE:
+            return ACTIVITY_COPY.planUpdated;
         case TOOL_NAMES.DELEGATE_RUN:
             return `委托子任务 ${args.task || ''}`.trim();
         case TOOL_NAMES.READ_SKILLS_CATALOG:
@@ -783,150 +664,9 @@ export function describeToolCall(name, args = {}) {
     }
 }
 
-function formatPlanLine(plan = {}) {
-    const title = String(plan.title || plan.id || '').trim();
-    const meta = [
-        plan.status ? `状态：${plan.status}` : '',
-        plan.priority ? `优先级：${plan.priority}` : '',
-        plan.owner ? `owner：${plan.owner}` : '',
-    ].filter(Boolean).join('，');
-    return `- ${title}${plan.id ? ` (${plan.id})` : ''}${meta ? `：${meta}` : ''}`;
-}
-
-function formatPlanStatusLabel(status = '') {
-    switch (String(status || '').trim()) {
-        case 'pending':
-            return '待办';
-        case 'in_progress':
-            return '进行中';
-        case 'blocked':
-            return '阻塞';
-        case 'completed':
-            return '已完成';
-        case 'failed':
-            return '失败';
-        case 'cancelled':
-            return '已取消';
-        default:
-            return status || '未知';
-    }
-}
-
-function formatPlanCheckbox(status = '') {
-    const normalized = String(status || '').trim();
-    if (normalized === 'completed') return '☑';
-    if (normalized === 'failed' || normalized === 'cancelled') return '☒';
-    return '☐';
-}
-
-function formatPlanChecklistItem(plan = {}) {
-    const title = String(plan.title || plan.id || '未命名计划').trim();
-    const status = String(plan.status || '').trim();
-    const meta = [
-        status ? `状态：${formatPlanStatusLabel(status)}` : '',
-        plan.priority ? `优先级：${plan.priority}` : '',
-        plan.owner ? `负责人：${plan.owner}` : '',
-        Array.isArray(plan.blockedBy) && plan.blockedBy.length ? `依赖：${plan.blockedBy.join('、')}` : '',
-    ].filter(Boolean).join('，');
-    const lines = [`${formatPlanCheckbox(status)} ${title}${plan.id ? ` (${plan.id})` : ''}`];
-    if (meta) lines.push(`   ${meta}`);
-    if (plan.detail) lines.push(`   说明：${truncateInlineText(plan.detail, 220)}`);
-    if (Array.isArray(plan.notes) && plan.notes.length) {
-        lines.push(`   备注：${plan.notes.map((item) => truncateInlineText(item, 120)).filter(Boolean).join('；')}`);
-    }
-    if (plan.result) lines.push(`   结果：${truncateInlineText(plan.result, 220)}`);
-    if (plan.error) lines.push(`   错误：${truncateInlineText(plan.error, 220)}`);
-    return lines.join('\n');
-}
-
-function formatPlanChecklist(plans = []) {
-    return (Array.isArray(plans) ? plans : [])
-        .filter((plan) => plan && typeof plan === 'object')
-        .map(formatPlanChecklistItem)
-        .join('\n\n');
-}
-
-function formatPlanBlockers(blockers = []) {
-    const items = (Array.isArray(blockers) ? blockers : [])
-        .filter((item) => item && typeof item === 'object');
-    if (!items.length) return '';
-    return [
-        '阻塞项：',
-        ...items.map((item) => formatPlanChecklistItem({
-            id: item.id,
-            title: item.title || item.id,
-            status: item.status || 'blocked',
-        })),
-    ].join('\n');
-}
-
-function formatPlanToolResult(message, parsed = {}) {
-    if (![
-        TOOL_NAMES.PLAN_CREATE,
-        TOOL_NAMES.PLAN_UPDATE,
-        TOOL_NAMES.PLAN_LIST,
-        TOOL_NAMES.PLAN_GET,
-    ].includes(message.toolName)) {
-        return null;
-    }
-    const plan = parsed.plan && typeof parsed.plan === 'object' ? parsed.plan : null;
-    const blockers = Array.isArray(parsed.blockers) ? parsed.blockers : [];
-    if (parsed.ok === false) {
-        const lines = [
-            `计划工具失败：${parsed.error || 'unknown_error'}`,
-            parsed.id ? `计划：${parsed.id}` : '',
-        ];
-        if (blockers.length) {
-            lines.push(`阻塞项：${blockers.map((item) => `${item.title || item.id || ''}(${item.status || 'unknown'})`).join('、')}`);
-        }
-        return {
-            summary: lines.filter(Boolean).join('\n'),
-            details: formatPlanBlockers(blockers) || parsed.message || '',
-        };
-    }
-    if (message.toolName === TOOL_NAMES.PLAN_CREATE) {
-        return {
-            summary: [
-                `计划已创建：${plan?.title || ''}`,
-                plan?.id ? `id：${plan.id}` : '',
-                plan?.status ? `状态：${plan.status}` : '',
-                blockers.length ? `阻塞项：${blockers.map((item) => item.title || item.id).filter(Boolean).join('、')}` : '',
-            ].filter(Boolean).join('\n'),
-            details: [plan ? formatPlanChecklistItem(plan) : '', formatPlanBlockers(blockers)].filter(Boolean).join('\n\n'),
-        };
-    }
-    if (message.toolName === TOOL_NAMES.PLAN_UPDATE) {
-        return {
-            summary: [
-                `计划已更新：${plan?.title || plan?.id || ''}`.trim(),
-                plan?.status ? `状态：${plan.status}` : '',
-                blockers.length ? `阻塞项：${blockers.map((item) => item.title || item.id).filter(Boolean).join('、')}` : '',
-            ].filter(Boolean).join('\n'),
-            details: [plan ? formatPlanChecklistItem(plan) : '', formatPlanBlockers(blockers)].filter(Boolean).join('\n\n'),
-        };
-    }
-    if (message.toolName === TOOL_NAMES.PLAN_LIST) {
-        const plans = Array.isArray(parsed.plans) ? parsed.plans : [];
-        const lines = [`当前会话计划：${Number(parsed.count) || 0} 项，展示 ${plans.length} 项。`];
-        if (plans.length) {
-            lines.push('');
-            lines.push(...formatPreviewList(plans, formatPlanLine));
-        }
-        if (parsed.truncated) {
-            lines.push('结果已截断，可以用 status、priority 或 owner 缩小范围。');
-        }
-        return {
-            summary: lines.join('\n'),
-            details: formatPlanChecklist(plans),
-        };
-    }
-    if (message.toolName === TOOL_NAMES.PLAN_GET) {
-        return {
-            summary: plan ? formatPlanLine(plan).replace(/^- /, '') : '计划不存在',
-            details: plan ? formatPlanChecklistItem(plan) : '',
-        };
-    }
-    return null;
+function diagnosticPageDisplay(page) {
+    return { details: page.data?.text ?? page.preview ?? '',
+        ...(Number.isSafeInteger(page.data?.nextOffset) ? { continuation: { reference: page.data.reference, offset: page.data.nextOffset } } : {}) };
 }
 
 function formatDelegateToolResult(message, parsed = {}) {
@@ -946,11 +686,14 @@ function formatDelegateToolResult(message, parsed = {}) {
         item.error ? `错误：${item.error}` : '',
         item.summary ? `摘要：${item.summary}` : '',
     ].filter(Boolean).join('；'));
+    const diagnostics = parsed.diagnostics && diagnosticPageDisplay(parsed.diagnostics);
     return {
+        ...diagnostics,
         summary: lines.join('\n'),
         details: [
             parsed.result ? `结果：\n${parsed.result}` : '',
             traceLines.length ? `工具轨迹：\n${traceLines.join('\n')}` : '',
+            diagnostics?.details,
         ].filter(Boolean).join('\n\n'),
     };
 }
@@ -966,6 +709,11 @@ export function formatToolResultDisplay(message) {
 
     if (parsed.error === TOOL_ARGUMENTS_INVALID) {
         return { summary: parsed.message, details: parsed.raw };
+    }
+
+    if (parsed.ok === false && (parsed.data?.reference || parsed.detailsUnavailable)) {
+        return { summary: [parsed.message || parsed.error || ACTIVITY_COPY.resultPage(0, parsed.data?.totalChars ?? parsed.totalChars),
+            parsed.note].filter(Boolean).join('\n'), ...diagnosticPageDisplay(parsed) };
     }
 
     if (message.toolName === TOOL_NAMES.CARD_FILES && parsed.ok === true && parsed.sourcePath) {
@@ -993,24 +741,25 @@ export function formatToolResultDisplay(message) {
     if (images.length) return { summary: [[TOOL_NAMES.DRAW_IMAGE, TOOL_NAMES.SAVE_DRAW_IMAGES].includes(message.toolName) ? DRAW_COPY.saved(images.length) : IMAGE_COPY.result(images.length), parsed.ok === false ? parsed.message || parsed.error : ''].filter(Boolean).join(' · '), details: images.map(file => `[${file.name}](<${file.path}>)`).join('\n') };
 
     if (message.toolName === TOOL_NAMES.INSPECT_PAGE) {
+        if (parsed.screenshot) return { summary: PAGE_VIEW_COPY.captured, details: parsed.screenshot.label };
         return {
             summary: parsed.ok === false ? parsed.message : [INSPECTION_COPY.result, parsed.next ? INSPECTION_COPY.continued : ''].filter(Boolean).join(' · '),
             details: [parsed.frame ? JSON.stringify(parsed.frame, null, 2) : '', parsed.content || ''].filter(Boolean).join('\n\n'),
         };
     }
 
-    const planToolResult = formatPlanToolResult(message, parsed);
-    if (planToolResult) return planToolResult;
+    if (message.toolName === PLAN_WRITE) return { summary: ACTIVITY_COPY.planUpdated, details: parsed.message ?? '' };
 
     if (message.toolName === TOOL_NAMES.APPLY_PATCH && parsed.ok === false) {
         const issue = parsed.issue;
-        const location = [issue?.path, Number.isInteger(issue?.editIndex) ? `第 ${issue.editIndex + 1} 处修改` : ''].filter(Boolean).join(' · ');
+        const location = [issue?.path, ...[issue?.editIndex, issue?.conflictingEditIndex].filter(Number.isInteger).map(ACTIVITY_COPY.patchEdit)].filter(Boolean).join(' · ');
         return {
             summary: parsed.summary || '补丁未提交，没有修改任何文件。',
             details: [
                 location,
-                issue?.message || parsed.message || parsed.error,
+                ACTIVITY_COPY.patchFailure[parsed.error] || parsed.message || issue?.message || parsed.error,
                 issue?.suggestion,
+                ...Array.from(issue?.candidates || [], item => item.content),
                 ...(Array.isArray(parsed.conflictPaths) ? parsed.conflictPaths : []),
             ].filter(Boolean).join('\n'),
         };
@@ -1018,7 +767,9 @@ export function formatToolResultDisplay(message) {
 
     if ((isWebTool(message.toolName) || message.toolName === TOOL_NAMES.READ_LOGS || message.toolName === TOOL_NAMES.TOOL_RESULT_READ)
         && parsed.data?.reference && typeof parsed.data.text === 'string') {
-        return { summary: ACTIVITY_COPY.resultPage(parsed.data.offset, parsed.data.totalChars), details: parsed.data.text };
+        const { reference, offset, nextOffset, totalChars, text } = parsed.data;
+        return { summary: ACTIVITY_COPY.resultPage(offset, totalChars), details: text,
+            ...(Number.isSafeInteger(nextOffset) ? { continuation: { reference, offset: nextOffset } } : {}) };
     }
 
     if (message.toolName === TOOL_NAMES.READ_LOGS && parsed.ok === true && Array.isArray(parsed.logs)) {
@@ -1049,6 +800,7 @@ export function formatToolResultDisplay(message) {
         ].filter(Boolean);
         const detailLines = [];
         if (parsed.path) detailLines.push(`路径：${parsed.path}`);
+        if (Array.isArray(parsed.conflictPaths)) detailLines.push(...parsed.conflictPaths);
         if (Number.isFinite(parsed.sizeBytes) && parsed.sizeBytes > 0) {
             detailLines.push(`大小：${Math.round(parsed.sizeBytes / 1024)} KB`);
         }
@@ -1372,7 +1124,7 @@ export function formatToolResultDisplay(message) {
                     ? '执行操作'
                     : '未知';
         const lines = [
-            `JS API 请求：${parsed.code || ''}`,
+            parsed.code ? `JS API 请求：${parsed.code}` : '',
             `请求性质：${requestKind}`,
             `状态：${status}`,
         ];

@@ -7,6 +7,6 @@ export function settleAssistantRunFailure({ messages, notice, pushMessage, persi
         message.error = true;
         message.streaming = false;
     }
-    if (notice) pushMessage({ role: 'assistant', content: notice, error: true });
+    if (notice) pushMessage({ role: 'notice', content: notice });
     else persistSession();
 }

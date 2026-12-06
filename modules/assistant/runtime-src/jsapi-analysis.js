@@ -50,6 +50,32 @@ function propertyName(node) {
     return node.property?.type === 'Literal' ? String(node.property.value) : '';
 }
 
+const ELEMENT_CALLBACKS = new Set(['every', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex', 'flatMap', 'forEach', 'map', 'some']);
+function elementCallback(call) {
+    if (call?.type !== 'CallExpression' || call.callee.type !== 'MemberExpression' || !ELEMENT_CALLBACKS.has(propertyName(call.callee))) return null;
+    const fn = call.arguments[0];
+    // A third parameter (or a regular function's arguments) can expose the mutable array.
+    return fn?.type === 'ArrowFunctionExpression' && fn.params.length <= 2 && fn.params.every(p => p.type === 'Identifier') ? fn : null;
+}
+
+// Keep element types on a named list only while all uses leave the array private.
+// A second name, an indexed write or passing it elsewhere invalidates the inference,
+// including uses in callbacks that may run later.
+function possiblyEscapedNames(body) {
+    const names = new Set();
+    function scan(node, parent, grandparent) {
+        const member = parent?.type === 'MemberExpression' && parent.object === node ? propertyName(parent) : '';
+        const readMethod = member && grandparent?.callee === parent && READ_METHODS.has(member)
+            && (!CALLBACK_METHODS.has(member) || elementCallback(grandparent));
+        if (node.type === 'Identifier' && parent?.id !== node
+            && !(parent?.type === 'MemberExpression' && !parent.computed && parent.property === node)
+            && !readMethod && member !== 'length' && !(parent?.type === 'ForOfStatement' && parent.right === node)) names.add(node.name);
+        for (const child of childNodes(node)) scan(child, node, parent);
+    }
+    scan(body);
+    return names;
+}
+
 // This is an operation classifier, not a JavaScript sandbox or a data validator.
 // Unresolved calls require confirmation; ordinary data access is evaluated by JS.
 export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
@@ -62,6 +88,8 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
     const scopes = [new Map()], used = new Set(), called = new Set();
     const functionScopes = [scopes[0]];
     const callbackCalls = [];
+    const callbackElements = new WeakMap();
+    let escapedNames;
     let effect = false, unknownCall = false, inspect = false, returned = false;
     const semantics = manifest.apiSemantics || {};
     const asyncPaths = new Set(manifest.asyncPaths || []);
@@ -74,6 +102,9 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
         if (node.type === 'ChainExpression') return origin(node.expression);
         if (node.type === 'AwaitExpression') {
             const value = origin(node.argument);
+            // Awaiting the same saved promise twice can expose two aliases to one mutable array.
+            if (value.resolvesTo === 'string[]') return { ...LOCAL, dataType: 'array', elementType: node.argument.type === 'CallExpression' ? 'string' : undefined };
+            if (value.resolvesTo) return { ...LOCAL, dataType: value.resolvesTo };
             return value.dataType === 'promise' ? UNKNOWN : value;
         }
         if (node.type === 'Identifier') return lookup(node.name);
@@ -91,7 +122,7 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
             const callee = origin(node.callee);
             if (asyncPaths.has(callee.path) || callee.async || (node.callee.type === 'MemberExpression'
                 && PROMISE_CALLBACKS.has(propertyName(node.callee)) && origin(node.callee.object).dataType === 'promise')) {
-                return { ...UNKNOWN, dataType: 'promise' };
+                return { ...UNKNOWN, dataType: 'promise', resolvesTo: manifest.asyncValueTypes?.[callee.path] };
             }
             if (callee.path === 'st.extensions.getContext') return { local: false, path: 'ctx' };
             if (['Object.values', 'Object.entries', 'Array.from'].includes(callee.path)) return { ...UNKNOWN, dataType: 'array' };
@@ -168,7 +199,10 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
         if (['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)) {
             scopes.push(new Map());
             functionScopes.push(scopes.at(-1));
-            for (const param of node.params) { bind(param, UNKNOWN); visit(param, functionDepth + 1); }
+            for (const param of node.params) {
+                bind(param, param === node.params[0] && callbackElements.has(node) ? { ...LOCAL, dataType: callbackElements.get(node) } : UNKNOWN);
+                visit(param, functionDepth + 1);
+            }
             visit(node.body, functionDepth + 1);
             scopes.pop();
             functionScopes.pop();
@@ -183,7 +217,11 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
         if (node.type === 'VariableDeclaration') {
             for (const declaration of node.declarations) {
                 visit(declaration.init, functionDepth);
-                bind(declaration.id, origin(declaration.init), node.kind === 'var' ? functionScopes.at(-1) : scopes.at(-1));
+                let value = origin(declaration.init);
+                if (value.elementType && (node.kind !== 'const' || (escapedNames ??= possiblyEscapedNames(body)).has(declaration.id.name))) {
+                    value = { ...value, elementType: undefined };
+                }
+                bind(declaration.id, value, node.kind === 'var' ? functionScopes.at(-1) : scopes.at(-1));
                 // Defaults and computed destructuring keys can themselves call APIs.
                 visit(declaration.id, functionDepth);
             }
@@ -221,6 +259,11 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
                 else if (!READ_METHODS.has(method) || !['array', 'string'].includes(origin(node.callee.object).dataType)) unknownCall = true;
             } else unknownCall = true;
             analyzeCallbacks(node, path);
+            const callback = elementCallback(node);
+            if (callback) {
+                const { elementType } = origin(node.callee.object);
+                if (elementType) callbackElements.set(callback, elementType);
+            }
         }
         if (node.type === 'Identifier' || node.type === 'MemberExpression') record(origin(node).path);
         for (const child of childNodes(node)) visit(child, functionDepth);

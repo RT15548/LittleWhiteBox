@@ -1,4 +1,13 @@
 import { ITEM_KINDS, parseItemDocument } from './item-document.js';
+import { COPY } from './copy.js';
+
+export class CardSaveConflict extends Error {
+    constructor(file) {
+        const missing = file.originalContent == null;
+        super(missing ? COPY.missingOriginal : COPY.conflict);
+        this.reason = missing ? 'missing_original' : 'saved_changed';
+    }
+}
 
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
@@ -15,4 +24,12 @@ export function equalText(left, right, settings = false) {
         return equalJson(normalize(left), normalize(right));
     }
     return settings ? equalJson(JSON.parse(left), JSON.parse(right)) : left.replace(/\r\n/g, '\n') === right.replace(/\r\n/g, '\n');
+}
+
+export function assertUnchanged(file, actual, settings = false, originalForComparison = file.originalContent) {
+    if (ITEM_KINDS[settings] && actual !== null && file.originalContent == null) throw new CardSaveConflict(file);
+    if (equalText(actual, file.content, settings)) return false;
+    if (actual === null) return true;
+    if (!equalText(actual, originalForComparison, settings)) throw new CardSaveConflict(file);
+    return true;
 }

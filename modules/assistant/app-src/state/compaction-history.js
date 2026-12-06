@@ -1,11 +1,19 @@
-// Session-owned checkpoints. Only the most recent successful summary is model context.
+import { taskPlanSnapshot } from './task-plan.js';
+
+// Session-owned checkpoints. Only the most recent successful checkpoint is model context.
+const isSuccessfulCheckpoint = record => typeof record.summary === 'string';
+
 export function checkpointText(record) {
     if (!record?.summary) return '';
     return [record.summary, ...(record.drawingHandoffs || []).map(handoff => JSON.stringify(handoff))].join('\n');
 }
 
 export function currentHistorySummary(state) {
-    return checkpointText(state.compactions?.findLast(record => record.summary));
+    return checkpointText(currentCheckpoint(state));
+}
+
+export function currentCheckpoint(state) {
+    return state.compactions?.findLast(isSuccessfulCheckpoint);
 }
 
 // Messages record which checkpoints already existed when they were appended.
@@ -24,17 +32,25 @@ export function rewindUserTurn(state, userIndex, keepUser) {
     const epoch = state.messages[userIndex].compactionEpoch || 0;
     const records = state.compactions || [];
     const compactions = records.slice(0, epoch);
-    let priorSummary = '', archivedSkillIds = state.archivedSkillIds;
+    const messages = state.messages.slice(0, userIndex + Number(keepUser));
+    let prior, archivedSkillIds = state.archivedSkillIds;
     for (const record of records.slice(epoch)) {
         if (record.turnStart) {
-            priorSummary = record.turnStart.summary || priorSummary;
+            if (typeof record.turnStart.summary === 'string') {
+                prior = { summary: record.turnStart.summary, steps: record.turnStart.planSteps ?? [] };
+            }
             archivedSkillIds = record.turnStart.archivedSkillIds;
             break;
         }
-        if (record.summary) priorSummary = checkpointText(record);
+        if (isSuccessfulCheckpoint(record)) {
+            prior = { summary: checkpointText(record), steps: record.plan?.steps ?? [] };
+        }
     }
-    if (priorSummary) compactions.push({ summary: priorSummary });
-    return { messages: state.messages.slice(0, userIndex + Number(keepUser)), compactions, archivedSkillIds };
+    if (prior) {
+        const plan = taskPlanSnapshot(prior.steps, messages);
+        compactions.push({ summary: prior.summary, ...(plan ? { plan } : {}) });
+    }
+    return { messages, compactions, archivedSkillIds };
 }
 
 export function restoreCompactions(session) {

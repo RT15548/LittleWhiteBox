@@ -11,7 +11,7 @@ const { default: db, messagesTable } = await import('../shared/session-db.js');
 const image = name => ({ kind: 'image', name, type: 'image/png', dataUrl: 'data:image/png;base64,YQ==', size: 1 });
 const handoff = id => ({ id, context: { filePath: `local/${id}.txt` } });
 
-async function setup(t, { fail = false, finishHostFlush = async () => {} } = {}) {
+async function setup(t, { fail = false, finishHostFlush = async () => {}, messages = [] } = {}) {
     await db.delete();
     await db.open();
     const state = { messages: [], draftAttachments: [image('first')], pendingHandoff: handoff('A') };
@@ -22,6 +22,10 @@ async function setup(t, { fail = false, finishHostFlush = async () => {} } = {})
     const store = createSessionStore({ state, createRequestId: () => 'restored', normalizeAttachments,
         normalizeThoughtBlocks: () => [], getActiveContextMessages: () => state.messages });
     await store.restoreSession();
+    if (messages.length) {
+        state.messages.push(...messages);
+        assert.equal((await store.persistSession()).ok, true);
+    }
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     t.after(() => release.resolve());
     const bulkPut = messagesTable.bulkPut.bind(messagesTable);
@@ -67,9 +71,36 @@ async function setup(t, { fail = false, finishHostFlush = async () => {} } = {})
     const rows = () => messagesTable.where('sessionId').equals(state.assistantSessionId).toArray();
     const send = () => flow.submit(input, () => {});
     return { state, input, entered: entered.promise, release: release.resolve,
-        events, dispatched, deliveries, close, send, flushHostWrites, rows, hostHandoff: () => hostHandoff,
+        events, dispatched, deliveries, close, send, resume: flow.continueFromNotice, flushHostWrites, rows, hostHandoff: () => hostHandoff,
         appendDraftImageFiles, attachmentNotices };
 }
+
+// 继续只提交一条独立 USER；保存失败可再点，双击不能多发、误发草稿或消耗附件和页面选区（聊天丢失、重复计费）。
+test('continue retries a failed write, then commits exactly one user turn without consuming the composer', async t => {
+    const previous = [{ role: 'user', content: 'Search' }, { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'Search' }] },
+        { role: 'tool', toolCallId: '1', content: 'Evidence' }];
+    const notice = { role: 'notice', content: 'Interrupted' };
+    const h = await setup(t, { fail: true, messages: [...previous, notice] });
+    const saving = h.resume();
+    await h.entered;
+    await h.resume();
+    h.release();
+    await saving;
+    assert.deepEqual(h.dispatched, []);
+    assert.deepEqual(h.state.messages, [...previous, notice]);
+    assert.equal((await h.rows()).find(m => m.order === previous.length).role, 'notice');
+    await Promise.all([h.resume(), h.resume()]);
+    await h.resume();
+    await h.flushHostWrites();
+    assert.deepEqual(h.dispatched, ['基于已有结果继续']);
+    assert.deepEqual(h.state.messages, [...previous, { role: 'user', content: h.dispatched[0], attachments: [] }]);
+    assert.deepEqual((await h.rows()).sort((a, b) => a.order - b.order).map(m => [m.role, m.content]),
+        h.state.messages.map(m => [m.role, m.content]));
+    assert.equal(h.input.value, 'First message');
+    assert.deepEqual(h.state.draftAttachments.map(a => a.name), ['first']);
+    assert.equal(h.state.pendingHandoff.id, 'A');
+    assert.deepEqual(h.events, [['failed', true], ['flush']]);
+});
 
 // Contract: the submitted input is independent of anything composed after clicking Send.
 // Real failure: a slow IndexedDB write used to erase the live composer; storage-only tests see no draft.

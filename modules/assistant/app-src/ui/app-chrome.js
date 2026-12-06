@@ -64,7 +64,7 @@ export function renderAppChrome(root, state, options = {}) {
     } = options;
 
     const sendButton = root.querySelector('#xb-assistant-send');
-    sendButton.disabled = !!state.isClearingConversation || !!state.isClosingAssistant;
+    sendButton.disabled = !!state.isClearingConversation || !!state.isClosingAssistant || (!state.isBusy && state.configSave.status === 'saving');
     sendButton.classList.toggle('is-busy', state.isBusy);
     updateChromeIcon(sendButton, state.isBusy ? 'stop' : 'send');
     renderComposerActions(root, state);
@@ -150,7 +150,12 @@ export function renderAppChrome(root, state, options = {}) {
     const draftGallery = root.querySelector('#xb-assistant-draft-gallery');
     renderAttachmentGallery(draftGallery, state.draftAttachments, {
         onRemove: (index) => {
+            const hadFocus = draftGallery.contains(root.ownerDocument.activeElement);
             onRemoveDraftAttachment(index);
+            if (hadFocus) {
+                const buttons = draftGallery.querySelectorAll('.xb-assistant-attachment-remove');
+                (buttons[Math.min(index, buttons.length - 1)] ?? composeMenuToggle).focus();
+            }
         },
     });
 

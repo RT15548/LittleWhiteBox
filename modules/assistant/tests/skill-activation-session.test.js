@@ -43,14 +43,14 @@ for (const failed of [false, true]) test(`confirmed skill receipts survive ${fai
     const { state, store, compaction } = await harness();
     state.messages = [
         { role: 'user', content: 'Earlier task.' }, ...receipt('builtin-card-files', 'archived'),
-        { role: 'assistant', content: 'Earlier answer.'.repeat(150) },
+        { role: 'assistant', content: 'Earlier answer.'.repeat(350) },
         { role: 'user', content: 'Current task.' }, ...receipt('builtin-live-page', 'active'),
     ];
     await store.persistSession();
     const original = structuredClone(state.messages);
     const compact = compaction.ensureContextBudget({ async chat() {
         if (failed) throw new Error('fixture summary outage');
-        return summaryResult('A prose summary mentions builtin-planning but contains no skill receipt.');
+        return summaryResult('A prose summary mentions builtin-skill-management but contains no skill receipt.');
     } }, new AbortController().signal);
     if (failed) await assert.rejects(compact, { code: 'assistant_summary_failed' });
     else await compact;
@@ -74,7 +74,7 @@ for (const failed of [false, true]) test(`confirmed skill receipts survive ${fai
         assert.equal(currentHistorySummary(state), '');
     }
     assert.deepEqual(loadedSkillIds(state.messages, state.archivedSkillIds), ['builtin-card-files', 'builtin-live-page']);
-    assert.equal(loadedSkillIds(state.messages, state.archivedSkillIds).includes('builtin-planning'), false);
+    assert.equal(loadedSkillIds(state.messages, state.archivedSkillIds).includes('builtin-skill-management'), false);
     const oldSessionId = state.assistantSessionId;
     const cleared = await store.clearSession();
     assert.equal(cleared.ok, true);
@@ -88,7 +88,7 @@ for (const failed of [false, true]) test(`confirmed skill receipts survive ${fai
 test('cancelled compaction leaves receipts and checkpoint unchanged', async () => {
     const { state, compaction } = await harness();
     state.messages = [{ role: 'user', content: 'Earlier.' }, ...receipt('builtin-card-files', 'before-cancel'),
-        { role: 'assistant', content: 'Answered.'.repeat(300) }, { role: 'user', content: 'Current.' }];
+        { role: 'assistant', content: 'Answered.'.repeat(500) }, { role: 'user', content: 'Current.' }];
     const original = structuredClone(state.messages);
     const controller = new AbortController();
     await assert.rejects(compaction.ensureContextBudget({ async chat() {
@@ -103,18 +103,24 @@ test('cancelled compaction leaves receipts and checkpoint unchanged', async () =
 // Restart and discard only this run's memory/skill receipts; losing earlier turns is irreversible.
 for (const keepUser of [false, true]) test('rewind mixed and repeated checkpoints after reopening, keep user: ' + keepUser, async () => {
     const { state, store, compaction } = await harness();
-    const current = { role: 'user', content: 'Current task.' };
-    state.messages = [{ role: 'user', content: 'Earlier place: harbor.' }, ...receipt('builtin-card-files', 'old'),
-        { role: 'user', content: 'Earlier color: green.' }, current, ...receipt('builtin-live-page', 'new'),
-        { role: 'assistant', content: 'island-draft '.repeat(500) }];
+    const current = { role: 'user', content: 'Trace the ferryman.' };
+    state.messages = [{ role: 'user', content: 'Earlier place: harbor.' + ' old detail'.repeat(500) }, ...receipt('builtin-card-files', 'old'),
+        { role: 'user', content: 'Earlier color: green.' }, current, ...receipt('builtin-live-page', 'new')];
+    const sources = [];
     const adapter = { async chat(request) {
         const source = summarySource(request);
-        return summaryResult(['harbor', 'green', 'island-draft'].filter(fact => source.includes(fact)).join(' '));
+        sources.push(source);
+        return summaryResult(['harbor', 'green', 'ferryman', 'island-draft'].filter(fact => source.includes(fact)).join(' '));
     } };
     await compaction.ensureContextBudget(adapter);
+    await store.restoreSession();
+    assert.equal(currentHistorySummary(state), 'harbor');
+    assert.deepEqual(state.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['old', 'new']);
     state.messages.push({ role: 'assistant', content: 'island-draft '.repeat(500), compactionEpoch: 1 });
     await compaction.ensureContextBudget(adapter);
-    assert.equal(currentHistorySummary(state), 'harbor green island-draft');
+    // The current request guides the handoff, without leaking into memory restored by a reroll.
+    assert.ok(sources.some(source => source.includes(current.content)));
+    assert.equal(currentHistorySummary(state), 'harbor green ferryman island-draft');
     assert.equal(state.compactions.length, 2);
     await store.restoreSession();
     Object.assign(state, rewindUserTurn(state, 0, keepUser));

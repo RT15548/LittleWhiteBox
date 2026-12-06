@@ -1,5 +1,3 @@
-import { getMessageActions } from '../state/message-actions.js';
-
 export const MESSAGE_ACTION_COPY = {
     actions: '消息操作',
     copy: { label: '复制', title: '复制整条消息' },
@@ -24,11 +22,11 @@ const COPY = MESSAGE_ACTION_COPY;
 export function createMessageActions(state) {
     const expanded = new WeakSet();
 
-    return function appendMessageActions(bubble, message, messageIndex, editing) {
+    return function appendMessageActions(bubble, message, messageIndex, availableActions, editing) {
         const actions = document.createElement('nav');
         actions.className = 'xb-assistant-message-actions';
         actions.setAttribute('aria-label', COPY.actions);
-        const definitions = editing ? ['save-edit', 'cancel-edit'] : getMessageActions(state.messages, messageIndex);
+        const definitions = editing ? ['save-edit', 'cancel-edit'] : availableActions;
         for (const action of definitions) {
             const feedback = state.messageActionFeedback?.[`${action}:${messageIndex}`];
             const copy = COPY[feedback] || COPY[action];
@@ -47,8 +45,7 @@ export function createMessageActions(state) {
 
         bubble.classList.add('has-message-actions');
         bubble.tabIndex = 0;
-        bubble.setAttribute('role', 'group');
-        bubble.setAttribute('aria-label', COPY.actions);
+        bubble.setAttribute('aria-description', COPY.actions);
         const setOpen = open => {
             if (open) expanded.add(message);
             else expanded.delete(message);

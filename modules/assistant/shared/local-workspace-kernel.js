@@ -538,21 +538,23 @@ export function upsertLocalSourceDirectory(localSources = [], targetPath = '') {
     return upsertLocalDirectoryInSources(localSources, targetPath);
 }
 
+// Only a changed source can become empty as a result of this operation.
+function remainingSource(source, files, directories = source.directories) {
+    return files.length || directories.length ? [createLocalSourceRecord({ ...source, files, directories })] : [];
+}
+
+function removeMatchedFile(localSources, { source: owner, file }) {
+    return normalizeLocalSources(localSources).flatMap(source => source.sourceId === owner.sourceId
+        ? remainingSource(source, source.files.filter(entry => entry.path !== file.path)) : [source]);
+}
+
 export function removeLocalSourceFile(localSources = [], publicPath = '') {
     const fileMatch = findLocalFileByPath(localSources, publicPath);
     if (!fileMatch) {
         throw new Error('local_file_not_found');
     }
     return {
-        nextSources: normalizeLocalSources(localSources)
-            .map((source) => {
-                if (source.sourceId !== fileMatch.source.sourceId) return source;
-                return createLocalSourceRecord({
-                    ...source,
-                    files: source.files.filter((file) => file.path !== fileMatch.file.path),
-                });
-            })
-            .filter((source) => source && (source.files.length || source.directories.length)),
+        nextSources: removeMatchedFile(localSources, fileMatch),
         file: fileMatch.file,
     };
 }
@@ -563,15 +565,7 @@ export function removeLocalPathFromSources(localSources = [], targetPath = '') {
         return {
             mode: 'file',
             removedFiles: [fileMatch.file],
-            nextSources: normalizeLocalSources(localSources)
-                .map((source) => {
-                    if (source.sourceId !== fileMatch.source.sourceId) return source;
-                    return createLocalSourceRecord({
-                        ...source,
-                        files: source.files.filter((file) => file.path !== fileMatch.file.path),
-                    });
-                })
-                .filter((source) => source && (source.files.length || source.directories.length)),
+            nextSources: removeMatchedFile(localSources, fileMatch),
         };
     }
 
@@ -602,19 +596,14 @@ export function removeLocalPathFromSources(localSources = [], targetPath = '') {
         mode: 'directory',
         removedFiles: directoryMatch.files.slice(),
         nextSources: normalizeLocalSources(localSources)
-            .map((source) => {
-                if (directoryMatch.source?.sourceId !== source.sourceId) return source;
+            .flatMap((source) => {
+                if (directoryMatch.source?.sourceId !== source.sourceId) return [source];
                 const relativeDirectoryPath = directoryMatch.relativeDirectoryPath;
                 const nextDirectories = collectSourceDirectoryPaths(source).filter((directory) => (
                     directory !== relativeDirectoryPath && !directory.startsWith(`${relativeDirectoryPath}/`)
                 ));
-                return createLocalSourceRecord({
-                    ...source,
-                    files: source.files.filter((file) => !removedPaths.has(file.path)),
-                    directories: nextDirectories,
-                });
-            })
-            .filter((source) => source && (source.files.length || source.directories.length)),
+                return remainingSource(source, source.files.filter(file => !removedPaths.has(file.path)), nextDirectories);
+            }),
     };
 }
 
@@ -715,11 +704,11 @@ export function moveLocalPathInSources(localSources = [], fromPath = '', toPath 
     }
 
     const mappingByFromPath = new Map(targetMappings.map((item) => [item.fromPath, item.toPath]));
-    const conflictPathSet = new Set(conflictingFiles.map((file) => file.path));
+    const replaced = new Map(conflictingFiles.map(file => [file.path, file]));
     const remainingSources = normalizedSources
-        .map((source) => {
+        .flatMap((source) => {
             const nextFiles = source.files.filter((file) => (
-                !movedPathSet.has(file.path) && !(overwrite && conflictPathSet.has(file.path))
+                !movedPathSet.has(file.path) && !replaced.has(file.path)
             ));
             const nextDirectories = mode === 'directory'
                 ? collectSourceDirectoryPaths(source).filter((directory) => {
@@ -727,13 +716,10 @@ export function moveLocalPathInSources(localSources = [], fromPath = '', toPath 
                     return !movedDirectories.includes(directoryPath);
                 })
                 : collectSourceDirectoryPaths(source);
-            return createLocalSourceRecord({
-                ...source,
-                files: nextFiles,
-                directories: nextDirectories,
-            });
-        })
-        .filter((source) => source && (source.files.length || source.directories.length));
+            if (nextFiles.length === source.files.length && nextDirectories.length === source.directories.length
+                && !movedDirectories.includes(source.rootPath)) return [source];
+            return remainingSource(source, nextFiles, nextDirectories);
+        });
 
     let nextSources = remainingSources;
     const movedEntries = [];
@@ -752,11 +738,13 @@ export function moveLocalPathInSources(localSources = [], fromPath = '', toPath 
     }
     movedFiles.forEach((file) => {
         const nextPath = mappingByFromPath.get(file.path);
+        const destination = replaced.get(nextPath);
+        const original = file.kind !== 'image' && destination && options.keepDestinationOriginal?.(file, destination) ? destination : file;
         const upsert = file.kind === 'image'
             ? insertWorkspaceImageFile(nextSources, nextPath, file)
             : upsertLocalFileInSources(nextSources, nextPath, file.content, {
-                originalContent: file.originalContent,
-                originalGroupHash: file.originalGroupHash,
+                originalContent: original.originalContent,
+                originalGroupHash: original.originalGroupHash,
             });
         nextSources = upsert.nextSources;
         movedEntries.push(upsert.file);

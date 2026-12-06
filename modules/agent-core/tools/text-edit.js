@@ -644,7 +644,7 @@ function applyLineInsertEdits(content = '', editList = []) {
 
 function splitPatchLines(text) {
     if (text === '') return [];
-    const parts = text.split(/(\r?\n)/);
+    const parts = text.split(/(\r\n?|\n)/);
     const lines = [];
     for (let index = 0; index < parts.length; index += 2) {
         lines.push({ text: parts[index], ending: parts[index + 1] || '' });
@@ -809,11 +809,13 @@ function applyLinePositionEdits(content = '', editList = [], modeList = [], patc
                 'overlapping_line_ranges',
                 `Line range ${previous.startLine}-${previous.endLine} overlaps ${item.startLine}-${item.endLine}`,
                 'Merge overlapping line edits into one larger startLine/endLine replacement.',
+                patch ? { conflictingEditIndex: item.index } : {},
             );
             results[item.index] = buildEditFailure(
                 'overlapping_line_ranges',
                 `Line range ${item.startLine}-${item.endLine} overlaps ${previous.startLine}-${previous.endLine}`,
                 'Merge overlapping line edits into one larger startLine/endLine replacement.',
+                patch ? { conflictingEditIndex: previous.index } : {},
             );
         }
     });
@@ -832,8 +834,8 @@ function applyLinePositionEdits(content = '', editList = [], modeList = [], patc
             `Insert line ${insert.insertAtLine} falls inside replaced line range ${coveringRange.startLine}-${coveringRange.endLine}`,
             'Merge the insertion into that startLine/endLine replacement, or insert at the range start/end boundary.',
         );
-        results[insert.index] = failure;
-        results[coveringRange.index] = failure;
+        results[insert.index] = patch ? { ...failure, conflictingEditIndex: coveringRange.index } : failure;
+        results[coveringRange.index] = patch ? { ...failure, conflictingEditIndex: insert.index } : failure;
     });
 
     const ordered = normalized.slice()
@@ -896,8 +898,22 @@ function applyLinePositionEdits(content = '', editList = [], modeList = [], patc
 }
 
 export function applyPatchLineEdits(content, edits) {
-    const modes = edits.map((edit) => hasInsertLine(edit) ? 'line_insert' : 'line_range');
-    return applyLinePositionEdits(content, edits, modes, true);
+    const firstRange = new Map(), unique = [], originals = [];
+    const indices = edits.map((edit, index) => {
+        if (!hasInsertLine(edit)) {
+            const key = JSON.stringify([edit.startLine, edit.endLine, edit.newString]);
+            if (firstRange.has(key)) return firstRange.get(key);
+            firstRange.set(key, unique.length);
+        }
+        originals.push(index);
+        return unique.push(edit) - 1;
+    });
+    const modes = unique.map((edit) => hasInsertLine(edit) ? 'line_insert' : 'line_range');
+    const result = applyLinePositionEdits(content, unique, modes, true);
+    return { ...result, results: indices.map((i, index) => {
+        const entry = result.results[i];
+        return { ...entry, index, ...(Number.isInteger(entry.conflictingEditIndex) ? { conflictingEditIndex: originals[entry.conflictingEditIndex] } : {}) };
+    }) };
 }
 
 function normalizeEditsInput(edits) {

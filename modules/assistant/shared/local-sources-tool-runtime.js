@@ -6,11 +6,27 @@ import {
     isWorkspaceMutationTool,
 } from './workspace-protocol.js';
 import { getWorkspaceMutationPermissionError } from './workspace-mutation-policy.js';
-import { captureWorkspacePath, workspaceMutationScopes } from './workspace-preconditions.js';
+import { captureWorkspacePath, workspaceMutationScopes, workspacePathRead } from './workspace-preconditions.js';
 import { LOOKUP_SCOPE_LOCAL, normalizeLookupScope } from './lookup-scope.js';
 import { stageWorkspaceImageBatch, workspaceImageObservations } from './workspace-images.js';
+import { numberedConflictContext } from '../../agent-core/tools/patch-context.js';
+import { normalizeLocalSourcePath } from './local-workspace-kernel.js';
+import { parseNumberedQuote } from '../../agent-core/tools/numbered-lines.js';
+import { splitSourceLines } from './read-window.js';
 
 const MISSING_READ_ERRORS = new Set(['local_file_not_found', 'directory_not_found']);
+
+// Record only complete lines actually present in the tool receipt (long lines may be clipped).
+function readObservation(path, expected, result) {
+    if (expected.file?.kind === 'image') return workspaceImageObservations([expected.file]);
+    if (expected.kind !== 'file') return [{ path, scope: 'entry', expected }];
+    const source = expected.file.content === '' ? [] : splitSourceLines(expected.file.content);
+    const quote = parseNumberedQuote(result.content ?? '');
+    const rows = (quote?.content ?? []).map((text, i) => [quote.first + i, text])
+        .filter(([line, text]) => source[line - 1] === text);
+    if (result.contentFormat === 'numbered_lines' && rows.length === source.length) return [{ path, scope: 'entry', expected }];
+    return [{ path, scope: 'lines', rows, totalLines: result.totalLines, startLine: result.startLine, endLine: result.endLine }];
+}
 
 export function createLocalSourcesToolRuntime(deps) {
     const { getLocalSources, setLocalSources, normalizeLocalSourcesSnapshot, executeToolCall, repository } = deps;
@@ -81,12 +97,25 @@ export function createLocalSourcesToolRuntime(deps) {
                     },
                 });
                 result = saved.result;
-                if (saved.conflictSnapshot) options.onWorkspaceConflict?.(saved.conflictSnapshot);
+                if (saved.conflictSnapshot) {
+                    options.onWorkspaceConflict?.(saved.conflictSnapshot);
+                    if (name === 'apply_patch') {
+                        const current = path => captureWorkspacePath(saved.conflictSnapshot, path);
+                        const files = args.files.map(file => ({ ...file, path: normalizeLocalSourcePath(file.path) }));
+                        const issue = numberedConflictContext(files, result.conflictPaths, path => current(path).file?.content,
+                            path => meta.preconditions.find(p => p.path === path && p.scope === 'entry')?.expected.file?.content);
+                        result = { ...result, phase: 'failed', issue: issue ?? {
+                            path: result.conflictPaths[0], message: 'Read the changed workspace path before retrying this edit.',
+                        } };
+                    }
+                }
                 if (saved.committed) {
                     setLocalSources(saved.localSources);
                     workspaceVersion += 1;
                     options.onLocalSourcesUpdated?.(saved.localSources, getWorkspaceState());
-                    options.onWorkspaceObserved?.(workspaceMutationScopes(name, args).map(item => ({
+                    // A targeted merge never showed the rest of the changed file
+                    // to the model. A queued line-number edit still has its old baseline.
+                    options.onWorkspaceObserved?.(workspaceMutationScopes(name, args).filter(item => !saved.rebasedPaths?.includes(item.path)).map(item => ({
                         ...item, expected: captureWorkspacePath(saved.localSources, item.path, item.scope),
                     })));
                 }
@@ -102,15 +131,11 @@ export function createLocalSourcesToolRuntime(deps) {
                 if (name === 'Read' && (path === 'local' || path.startsWith('local/'))) {
                     if (result?.ok !== false) {
                         const expected = captureWorkspacePath(localSources, path);
-                        const observations = expected.file?.kind === 'image'
-                            ? workspaceImageObservations([expected.file]) : [{ path, scope: 'entry', expected }];
-                        options.onWorkspaceObserved?.(observations);
+                        options.onWorkspaceObserved?.(readObservation(path, expected, result));
                     } else if (MISSING_READ_ERRORS.has(result.error)) {
                         // Missing ancestors may need recreating too. A parent file's contents
                         // were not returned by this failed read and must remain unobserved.
-                        const parts = path.split('/');
-                        options.onWorkspaceObserved?.(parts.map((_, index) => parts.slice(0, index + 1).join('/'))
-                            .map(item => ({ path: item, scope: 'entry', expected: captureWorkspacePath(localSources, item) }))
+                        options.onWorkspaceObserved?.(workspacePathRead(localSources, path).observations
                             .filter(item => item.expected.kind !== 'file'));
                     }
                 }

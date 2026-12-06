@@ -1,8 +1,15 @@
+import { CONNECTION_METHOD_LABEL } from '../../../agent-core/ui/settings-markup.js';
+
 export const COMPOSER_COPY = Object.freeze({
     attach: '添加附件',
     send: '发送',
     stop: '终止',
     actions: '操作',
+    modelPicker: `切换模型或${CONNECTION_METHOD_LABEL}`,
+    model: '模型',
+    provider: CONNECTION_METHOD_LABEL,
+    chooseModel: '选择模型',
+    noModels: '请先在 API 设置中拉取模型并保存预设。',
     loadCard: '载入当前角色卡',
     compact: '压缩聊天记录',
     loadTitle: name => `载入《${name}》？`,
@@ -11,9 +18,9 @@ export const COMPOSER_COPY = Object.freeze({
     confirmLoad: '载入',
     confirmReload: '重新载入',
     confirmDiscard: '放弃修改并重新载入',
-    cancel: '取消',
     keepDrafts: '取消，保留修改',
     confirmCompact: '压缩聊天记录？',
+    confirmCompactAction: '压缩',
     loadingCard: '载入角色卡中',
     cardLoaded: name => `已载入《${name}》 · 写卡技能已启用`,
     noHistory: '没有可压缩的旧对话。',

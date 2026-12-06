@@ -1,4 +1,5 @@
 import { normalizeWebSettings } from './web/settings.js';
+import { PROVIDER_OPTIONS } from './provider-resolution.js';
 import { migrateAssistantPermission, upgradeAgentSettings } from './settings-migration.js';
 import {
     AGENT_SETTINGS_CONFIG_VERSION,
@@ -9,6 +10,14 @@ import {
 export const SHARED_AGENT_SETTINGS_KEY = 'settings';
 
 let assistantStoragePromise = null;
+// Private to the host repository: credentials never travel in a window-wide event.
+const receipts = new EventTarget();
+/** @param {(config: ReturnType<typeof normalizeAgentSettings>, source: unknown) => void} listener */
+export function onSharedAgentSettingsSaved(listener) {
+    const notify = event => listener(event.detail.config, event.detail.source);
+    receipts.addEventListener('saved', notify);
+    return () => receipts.removeEventListener('saved', notify);
+}
 
 function describeError(error) {
     return error instanceof Error ? error.message : String(error || 'unknown_error');
@@ -41,6 +50,15 @@ export function mergeSharedAgentSettings(current = {}, patch = {}, options = {})
         Number.isFinite(requestedUpdatedAt) ? requestedUpdatedAt : 0,
         Number(normalizedCurrent.updatedAt || 0) + 1,
     );
+    if (patch.presetSelection) {
+        const { presetName, field, value } = patch.presetSelection;
+        if (presetName !== normalizedCurrent.currentPresetName) throw new Error('当前预设已改变，请重新选择。');
+        const preset = normalizedCurrent.presets[presetName];
+        const valid = field === 'model' ? preset.savedModels.includes(value)
+            : field === 'provider' && PROVIDER_OPTIONS.some(option => option.value === value);
+        if (!valid) throw new Error('该选项已不在当前预设中，请重新选择。');
+        return { ...normalizedCurrent, presets: { ...normalizedCurrent.presets, [presetName]: { ...preset, [field]: value } }, updatedAt };
+    }
     const presets = patch.presets && typeof patch.presets === 'object' ? patch.presets : normalizedCurrent.presets;
     return normalizeAgentSettings({
         ...normalizedCurrent,
@@ -103,6 +121,7 @@ export async function saveSharedAgentSettings(patch = {}, options = {}) {
             record[SHARED_AGENT_SETTINGS_KEY] = config.next;
         }, { silent: options.silent !== false });
         if (saved !== true) throw new Error('共享 Agent API 配置保存失败');
+        receipts.dispatchEvent(new CustomEvent('saved', { detail: { config: config.next, source: options.source } }));
         return { ok: true, config: config.next };
     } catch (error) {
         return {

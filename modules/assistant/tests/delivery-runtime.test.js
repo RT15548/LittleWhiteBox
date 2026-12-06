@@ -22,7 +22,7 @@ function harness(t, options = {}) {
     const run = { id: 'delivery-test', controller: new AbortController(), deliverySettings: options.settings };
     const user = { role: 'user', content: 'Answer the question.' };
     const state = { activeRun: run, compactions: [], messages: [user], permissionMode: 'default',
-        archivedSkillIds: options.delegateSteps ? ['builtin-planning'] : [] };
+    };
     const requests = [], delegateRequests = [], saved = [];
     const delegateConfig = options.delegateSteps ? { provider: 'google', model: 'delegate-fixture' } : undefined;
     let id = 0;

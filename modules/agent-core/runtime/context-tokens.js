@@ -22,6 +22,23 @@ function imageTokens(messages = []) {
 
 /** @typedef {{ tokens: number, source: 'tokenizer' | 'estimated' }} ConversationTokenCount */
 
+// Count the native replay data once per assistant reply, independent of how
+// the SDK split the stream. This projection is never used to send messages.
+function googleReplayForCounting(contents) {
+    const text = [], thoughts = [], protocol = [];
+    for (const content of Array.isArray(contents) ? contents : [contents]) {
+        for (const { text: fragment, thought, ...fields } of content.parts ?? []) {
+            if (fragment) (thought ? thoughts : text).push(fragment);
+            if (Object.keys(fields).length) protocol.push(JSON.stringify(fields));
+        }
+    }
+    return {
+        role: 'assistant',
+        content: [text.join(''), ...protocol].filter(Boolean).join('\n'),
+        ...(thoughts.length ? { reasoning_content: thoughts.join('') } : {}),
+    };
+}
+
 function buildTokenCounterMessages(messages = [], tools = [], providerConfig = {}) {
     const preserveHistoricalReasoning = shouldPreserveHistoricalReasoning(providerConfig, tools);
     const nativeReplay = ['openai-compatible', 'sillytavern-openai-compatible'].includes(providerConfig.provider)
@@ -31,8 +48,11 @@ function buildTokenCounterMessages(messages = [], tools = [], providerConfig = {
         // Native replay can carry thought text/signatures and multiple model contents.
         // Count that representation once rather than just its visible text projection.
         const payload = message.role === 'assistant' ? message.providerPayload : null;
-        const nativeContent = ['google', 'google-vertex', 'sillytavern-google'].includes(providerConfig.provider)
-            ? payload?.googleContents || payload?.googleContent
+        const googleContent = payload?.googleContents?.length ? payload.googleContents : payload?.googleContent;
+        if (googleContent && ['google', 'google-vertex'].includes(providerConfig.provider)) {
+            return googleReplayForCounting(googleContent);
+        }
+        const nativeContent = providerConfig.provider === 'sillytavern-google' ? googleContent
             : ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider) ? payload?.anthropicContent
                 : providerConfig.provider === 'openai-responses' ? payload?.openAIResponseOutput : null;
         if (nativeContent) return { role: message.role, content: JSON.stringify(nativeContent) };

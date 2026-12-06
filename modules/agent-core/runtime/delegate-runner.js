@@ -25,7 +25,7 @@ function escapeRegExp(text = '') {
 
 function safeJsonStringify(value) {
     try {
-        return JSON.stringify(value, null, 2);
+        return JSON.stringify(value, null, value?.ok === false ? undefined : 2);
     } catch {
         return String(value || '');
     }
@@ -170,6 +170,7 @@ export function createDelegateRunner(deps = {}) {
     const {
         createAdapter,
         executeToolCall,
+        projectToolResult = result => result,
         getActiveProviderConfig,
         getDelegateProviderConfig,
         getSystemPrompt,
@@ -201,6 +202,7 @@ export function createDelegateRunner(deps = {}) {
             : getActiveProviderConfig({ role: 'delegate' });
         const adapter = createAdapter(providerConfig);
         const retry = createRequestRetry?.();
+        const batchFeedback = deps.createToolBatchFeedback?.();
         const messages = [
             { role: 'system', content: '' },
             { role: 'user', content: buildDelegateUserPrompt(normalizedArgs) },
@@ -228,7 +230,7 @@ export function createDelegateRunner(deps = {}) {
             const requestContext = getRequestContext();
             const systemPrompt = buildDelegateSystemPrompt(getSystemPrompt(requestContext));
             messages[0] = { role: 'system', content: systemPrompt };
-            const tools = filterDelegateToolDefinitions(resolveToolDefinitions({ ...requestContext, messages }), TOOL_NAMES);
+            const tools = filterDelegateToolDefinitions(resolveToolDefinitions({ ...requestContext, messages, providerConfig }), TOOL_NAMES);
             const allowedToolNames = new Set(tools.map(getToolName).filter(Boolean));
             const requestSignature = JSON.stringify({ requestContext, systemPrompt, toolNames: [...allowedToolNames].sort() });
             const continueSession = adapter?.supportsSessionToolLoop && previousRequestSignature === requestSignature;
@@ -250,12 +252,14 @@ export function createDelegateRunner(deps = {}) {
                 requestTask.finalAnswerReminderText = pendingFinalAnswerReminderText;
             } else {
                 // The reminder trails the history; a system message would rewrite the cached request prefix.
-                requestTask.messages = pendingFinalAnswerReminderText
-                    ? [...messages, { role: 'user', content: pendingFinalAnswerReminderText }]
+                const note = [pendingFinalAnswerReminderText, batchFeedback?.pending].filter(Boolean).join('\n');
+                requestTask.messages = note
+                    ? [...messages, { role: 'user', content: note }]
                     : messages;
             }
 
             let result;
+            let toolCalls;
             try {
                 const preparedTask = typeof prepareRequest === 'function'
                     ? await prepareRequest(requestTask, messages, parentRun, requestContext)
@@ -281,8 +285,17 @@ export function createDelegateRunner(deps = {}) {
                     throw error;
                 }
                 retry?.reset();
+                if (batchFeedback) {
+                    toolCalls = batchFeedback.resolve(result, providerConfig, { fallbackPrefix: 'delegate-tool' });
+                    if (!toolCalls) {
+                        if (hasVisibleText(result.text)) messages.push({ role: 'assistant', content: result.text });
+                        pendingToolResponses = null;
+                        previousRequestSignature = '';
+                        continue;
+                    }
+                }
                 pendingFinalAnswerReminderText = '';
-                previousRequestSignature = requestSignature;
+                previousRequestSignature = preparedTask.retainSession === false ? '' : requestSignature;
             } catch (error) {
                 if (typeof isAbortError === 'function' && isAbortError(error)) {
                     throw error;
@@ -299,7 +312,7 @@ export function createDelegateRunner(deps = {}) {
                 };
             }
 
-            const toolCalls = resolveResultToolCalls(result, providerConfig, {
+            toolCalls ??= resolveResultToolCalls(result, providerConfig, {
                 fallbackPrefix: 'delegate-tool',
             });
             emitDelegateProgress(parentRun, {
@@ -339,8 +352,9 @@ export function createDelegateRunner(deps = {}) {
                             argsSummary: summarizeToolArguments(parsedArguments),
                             summary: `${toolCall.name} ${summarizeToolArguments(parsedArguments) || ''}`.trim(),
                         });
-                        toolResult = await executeToolCall(toolCall, parsedArguments, parentRun, { messages });
+                        toolResult = await executeToolCall(toolCall, parsedArguments, parentRun, { messages, providerConfig });
                     }
+                    toolResult = projectToolResult(toolResult);
                     messages.push({
                         role: 'tool',
                         tool_call_id: toolCall.id,

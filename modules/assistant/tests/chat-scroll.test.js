@@ -111,6 +111,32 @@ test('older records remain explicitly accessible when recent turns fit the viewp
     assert.equal(state.autoScroll, false);
 }));
 
+// 验收：压缩只能显示在原对话的位置；否则旧摘要会被误读为当前上下文。
+test('compactions follow their retained messages without replaying pruned checkpoints at the top', () => withChat(({ state, chat, ui }) => {
+    const user = (content, compactionEpoch) => ({ role: 'user', content, compactionEpoch });
+    state.compactions = ['pruned A', 'pruned B', 'after first', 'after second']
+        .map(summary => ({ summary, before: 100, after: 20 }));
+    const retained = [user('first', 2), user('second', 3)];
+    const render = () => ui.renderMessages(chat);
+    const timeline = () => [...chat.querySelectorAll('.xb-assistant-bubble .xb-assistant-markdown p, .xb-assistant-compaction > div')]
+        .map(node => node.textContent);
+    const expected = ['first', 'after first', 'second', 'after second'];
+    state.messages = [...retained];
+    render();
+    assert.deepEqual(timeline(), expected);
+
+    const recent = Array.from({ length: state.uiMessageWindowLimit }, (_, i) => user('later ' + i, 4));
+    state.messages.push(...recent);
+    render();
+    assert.deepEqual(timeline(), recent.map(m => m.content));
+    chat.querySelector('.xb-assistant-history-gate').click();
+    assert.deepEqual(timeline(), [...expected, ...recent.map(m => m.content)]);
+
+    state.messages = [];
+    render();
+    assert.equal(chat.querySelector('.xb-assistant-compaction'), null);
+}));
+
 test('scrolling inside a code pane keeps following until the chat itself moves up', () => withChat(async ({ state, chat, wheel, scroll, render }) => {
     render();
     await Promise.resolve();

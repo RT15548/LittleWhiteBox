@@ -2,8 +2,11 @@ import { deliveryPanelMarkup } from '../../plugins/delivery/panel.js';
 import { buildAgentSettingsPanelMarkup } from '../../../agent-core/ui/settings-markup.js';
 import { ACTIVITY_COPY as C } from './activity-copy.js';
 import { chromeIcon } from './chrome-icons.js';
+import { backupButton, backupDialog } from '../../backup/panel.js';
 import { contextMeterMarkup } from './context-meter.js';
-import { cardReloadDialogMarkup, composerActionsMarkup } from './composer.js';
+import { composerActionsMarkup } from './composer.js';
+import { modelPickerMarkup } from './model-picker.js';
+import { confirmDialogMarkup } from './confirm-dialog.js';
 import { COMPOSER_COPY } from './composer-copy.js';
 import { compactionPanelMarkup } from './compaction-panel.js';
 import { SETTINGS_COPY as S } from './settings-menu.js';
@@ -60,6 +63,7 @@ export function buildAppMarkup(state) {
                 <section class="xb-assistant-toolbar">
                     <div class="xb-assistant-toolbar-cluster">
                         ${contextMeterMarkup()}
+                        ${backupButton()}
                         <button id="xb-assistant-clear" type="button" class="xb-assistant-chrome-button" aria-label="${C.clearConversation}" title="${C.clearConversation}">${chromeIcon('clear')}</button>
                     </div>
                 </section>
@@ -81,11 +85,14 @@ export function buildAppMarkup(state) {
                                 <button id="xb-assistant-scroll-top" type="button" class="xb-assistant-scroll-btn" title="回到顶部" aria-label="回到顶部">▲</button>
                                 <button id="xb-assistant-scroll-bottom" type="button" class="xb-assistant-scroll-btn" title="回到底部" aria-label="回到底部">▼</button>
                             </div>
+                            <div class="xb-assistant-retry-status" id="xb-assistant-retry-status" role="status"></div>
                         </section>
                         <section class="xb-assistant-approval-slot" id="xb-assistant-approval-slot"></section>
                         <form class="xb-assistant-compose" id="xb-assistant-form">
+                            <section class="xb-assistant-task-plan" id="xb-assistant-task-plan" hidden></section>
                             <div class="xb-assistant-toast xb-assistant-chat-toast" id="xb-assistant-toast" aria-live="polite"></div>
                             <div class="xb-assistant-compose-row">
+                                <div class="xb-assistant-attachment-gallery xb-assistant-draft-gallery" id="xb-assistant-draft-gallery" style="display:none;"></div>
                                 <div class="xb-assistant-compose-main">
                                     <textarea id="xb-assistant-input" rows="1" aria-label="${C.input}" placeholder=""></textarea>
                                 </div>
@@ -108,12 +115,12 @@ export function buildAppMarkup(state) {
                                         </div>
                                     </div>
                                     ${composerActionsMarkup()}
+                                    ${modelPickerMarkup()}
                                     <button id="xb-assistant-send" type="submit" aria-label="${COMPOSER_COPY.send}">${chromeIcon('send')}</button>
                                 </div>
                             </div>
                             <div class="xb-assistant-compose-extras">
                                 <div class="xb-assistant-import-progress" id="xb-assistant-import-progress" hidden></div>
-                                <div class="xb-assistant-attachment-gallery xb-assistant-draft-gallery" id="xb-assistant-draft-gallery" style="display:none;"></div>
                                 <input id="xb-assistant-image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden />
                                 <input id="xb-assistant-local-file-input" type="file" multiple hidden />
                                 <input id="xb-assistant-local-directory-input" type="file" multiple webkitdirectory hidden />
@@ -127,7 +134,9 @@ export function buildAppMarkup(state) {
                     </aside>
                 </div>
             </main>
-            ${cardReloadDialogMarkup()}
+            <div id="xb-page-capture" aria-live="polite"></div>
+            ${confirmDialogMarkup()}
+            ${backupDialog()}
         </div>
     `;
     return markup;

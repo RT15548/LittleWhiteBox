@@ -71,6 +71,8 @@ export function captureHandoff(state) {
 // the handoff; one that arrived while saving stays pending. The caller may pass the handoff
 // frozen when the message was first sent, so a retry keeps its original position.
 export async function commitUserTurn({ state, pushMessage, post, content, attachments, handoff = captureHandoff(state) }) {
+    // A new user turn consumes the previous run's status in the same session write.
+    const notice = state.messages.at(-1)?.role === 'notice' ? state.messages.pop() : null;
     const index = state.messages.length;
     let saved, message;
     try {
@@ -82,7 +84,10 @@ export async function commitUserTurn({ state, pushMessage, post, content, attach
         if (!message) message = state.messages[index];
         throw error;
     } finally {
-        if (!saved?.ok && message) state.messages = state.messages.filter(item => item !== message);
+        if (!saved?.ok) {
+            if (message) state.messages = state.messages.filter(item => item !== message);
+            if (notice) state.messages.splice(index, 0, notice);
+        }
     }
     if (!saved?.ok) return saved || { ok: false };
     if (handoff.hostId !== null) {

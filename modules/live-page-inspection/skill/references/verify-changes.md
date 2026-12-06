@@ -21,7 +21,7 @@ RunJavaScriptApi exposes these existing APIs:
 - ctx.updateMessageBlock(messageId, message, {rerenderMessage: true}) re-renders that message using the current host formatting and regex settings. Pass the existing ctx.chat[messageId] unchanged.
 - st.iframeRenderer.processMessageById(messageId, forceFinal = true) processes that floor's rendered HTML code blocks with the LittleWhiteBox renderer. Call it after updateMessageBlock. Under TauriTavern, updateMessageBlock already recreates the iframes and this call leaves them as they are.
 
-Both calls concern the selected floor's display. They neither save chat text nor execute task scripts. They do recreate the page, so the page's own initialization scripts run again. Read those scripts first if reinitialization could send requests, change variables, or grant rewards; use an isolated chat or ask for authorization for those effects.
+Both calls concern the selected floor's display. They neither save chat text nor execute task scripts. They recreate the page and rerun its initialization scripts; apply the skill's control-and-rebuild authorization rule before doing so.
 
 These two calls are the refresh path. MESSAGE_UPDATED, MESSAGE_EDITED and generation events have other listeners that settle variables or run scheduled tasks, and reloading the whole chat reruns every floor.
 
@@ -37,6 +37,6 @@ Use inspect/dom/styles to verify that the expected code and layout are now prese
 
 Host hit tests run with the current app panels open. The assistant window can cover a correctly working card; the covering element's ancestors and iframe src identify that surface. An internal card hit test and a host overlay are different evidence. The assistant covering the chat is not a reason to edit the card's layout or remove host elements.
 
-For controls, inspect disabled/inert state, pointer-events and hit-test results, and read the handler source and errors. Harmless local UI interactions can be exercised through RunJavaScriptApi. Buying, spending, receiving rewards, sending, deleting and other state-changing operations are not harmless verification clicks; ask for authorization or test in isolated state.
+For controls, inspect disabled/inert state, pointer-events and hit-test results, and read the handler source and errors. Use RunJavaScriptApi for the authorized interaction on the identified floor.
 
-Report separately what was saved, what is visibly working in the replacement page, and any interaction not exercised. If the user's visual intent remains unclear, suggest a screenshot with the affected area circled.
+Report separately what was saved, what is visibly working in the replacement page, and any interaction not exercised. If the intended appearance remains unclear, ask which part should look different.

@@ -63,6 +63,19 @@ test('existing files cannot be overwritten by adding or moving in a patch', () =
     assert.throws(() => run(before, [{ path: 'local/demo/missing.js', delete: true }]), error => error.patchIssue?.code === 'local_file_not_found');
 });
 
+test('different values for the same HTML attribute reject both edits and do not commit earlier files', () => {
+    const before = state({ [path]: 'keep', [other]: '<button id="bag">查看</button>' });
+    const oldString = 'id="bag"';
+    assert.throws(() => run(before, [
+        { path, edits: [{ oldString: 'keep', newString: 'wrong' }] },
+        { path: other, edits: [{ oldString, newString: 'id="a"' }, { oldString, newString: 'id="b"' }] },
+    ]), err => { const { issue } = buildPatchFailureResult(err);
+        return issue.path === other && issue.fileIndex === 1 && issue.editIndex === 1 && issue.conflictingEditIndex === 0;
+    });
+    assert.equal(adapter.findFile(before, path).content, 'keep');
+    assert.equal(adapter.findFile(before, other).content, '<button id="bag">查看</button>');
+});
+
 test('no-op edit does not rewrite the file', () => {
     const before = state({ [path]: 'one\r\ntwo\r\n' });
     const result = run(before, [{ path, edits: [{ startLine: 1, endLine: 1, newString: 'one' }] }]);

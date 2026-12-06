@@ -1,6 +1,6 @@
 import { deliveredText } from '../../plugins/delivery/history.js';
 
-function isAssistantTextMessage(message) {
+function isReply(message) {
     return message?.role === 'assistant'
         && !message.approvalRequest
         && !message.streaming
@@ -17,14 +17,12 @@ export function getMessageActions(messages, messageIndex) {
         return message.localOperation ? ['copy', 'edit', 'delete'] : ['copy', 'edit', 'reroll', 'delete'];
     }
     const delivery = deliveredText(messages, messageIndex) !== undefined;
-    if (!delivery && !isAssistantTextMessage(message)) return [];
-    const lastReplyIndex = messages.findLastIndex((item, i) => isAssistantTextMessage(item) || deliveredText(messages, i) !== undefined);
+    if (!delivery && !isReply(message)) return [];
+    const lastReplyIndex = messages.findLastIndex((item, i) => isReply(item) || deliveredText(messages, i) !== undefined);
     const latest = messageIndex === lastReplyIndex && messageIndex > lastUserIndex;
-    const canReroll = latest && !messages[lastUserIndex]?.localOperation;
+    const canReroll = latest && lastUserIndex >= 0 && !messages[lastUserIndex].localOperation;
     if (delivery) return canReroll ? ['copy', 'reroll'] : ['copy'];
-    return latest
-        ? ['copy', 'edit', ...(canReroll ? ['reroll'] : []), 'delete']
-        : ['copy', 'edit'];
+    return latest ? ['copy', ...(canReroll ? ['reroll'] : []), 'delete'] : ['copy'];
 }
 
 export function getRerollUserIndex(messages, messageIndex) {

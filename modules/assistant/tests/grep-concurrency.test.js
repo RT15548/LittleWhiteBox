@@ -147,7 +147,7 @@ for (const name of [TOOL_NAMES.GREP, TOOL_NAMES.WRITE]) {
     test(`cancelled in-flight ${name} without a receipt keeps the correct activity`, async t => {
         t.mock.method(console, 'info', () => {});
         const run = { id: 'run', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
-        const argumentsJson = name === TOOL_NAMES.WRITE ? JSON.stringify({ path: 'local/test.md', content: 'test' }) : '{}';
+        const argumentsJson = JSON.stringify(name === TOOL_NAMES.WRITE ? { filePath: 'local/test.md', content: 'test' } : { pattern: 'test' });
         const state = { activeRun: run, messages: [{ role: 'user', content: 'test' }], archivedTurnCount: 0 };
         let dispatched;
         const ready = new Promise(resolve => { dispatched = resolve; });
@@ -175,5 +175,15 @@ for (const name of [TOOL_NAMES.GREP, TOOL_NAMES.WRITE]) {
         assert.equal(runtime.getToolActivity(first), name === TOOL_NAMES.GREP ? 'stopped' : 'unconfirmed');
         assert.equal(runtime.getToolActivity(second), 'not-executed');
         assert.equal(run.toolRequestIds.size, 0);
+        // A follow-up, including after reopening, must pair both calls without adding chat rows.
+        const saved = JSON.stringify(state.messages);
+        for (const history of [state.messages, JSON.parse(saved)]) {
+            const replay = runtime.toProviderMessages([...history, { role: 'user', content: 'next' }]);
+            assert.deepEqual(replay.slice(-3).map(m => [m.role, m.tool_call_id]), [
+                ['tool', first.id], ['tool', second.id], ['user', undefined],
+            ]);
+            assert.ok(replay.slice(-3, -1).every(m => JSON.parse(m.content).status === 'unconfirmed'));
+            assert.equal(JSON.stringify(history), saved);
+        }
     });
 }

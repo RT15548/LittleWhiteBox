@@ -10,6 +10,7 @@ const app = createEbookApp({
 
 hostBridge.start({
     onConfig: app.handleHostConfig,
+    onSharedSettings: app.handleSharedSettings,
     onOpenSettings: app.handleOpenSettings,
     onDrawProgress: app.handleDrawProgress,
     onTtsState: app.handleTtsState,

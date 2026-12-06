@@ -2,6 +2,7 @@ import { normalizeWebApiKey, normalizeWebBaseUrl, normalizeWebSettings } from '.
 import { normalizeReasoningConfig } from './reasoning-config.js';
 import { normalizeSampling } from './sampling.js';
 import { normalizeAgentApiKey } from './provider-auth.js';
+import { normalizeSavedModels } from './model-catalog.js';
 import { DEFAULT_MODEL_LIST_AUTH } from './model-list-auth.js';
 import { normalizeVertexConfig } from './vertex-config.js';
 
@@ -66,6 +67,7 @@ export function normalizeAgentPreset(source = {}) {
         provider: normalizeProvider(source.provider),
         baseUrl: String(source.baseUrl ?? 'https://api.openai.com/v1'),
         model: String(source.model ?? 'gpt-4o-mini'),
+        savedModels: normalizeSavedModels(source.savedModels),
         apiKey: normalizeAgentApiKey(source.apiKey),
         vertex: normalizeVertexConfig(source.vertex),
         modelListAuth: String(source.modelListAuth ?? DEFAULT_MODEL_LIST_AUTH),

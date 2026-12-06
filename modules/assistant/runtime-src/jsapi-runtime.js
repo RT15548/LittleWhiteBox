@@ -6,6 +6,8 @@ import { errorDetails } from '../../../shared/common/error-details.js';
 
 export { analyzeJavaScriptApiRequest } from './jsapi-analysis.js';
 
+const VERIFY_EFFECTS = 'Earlier operations may have completed; inspect their outcome before retrying.';
+
 export async function runJavaScriptApi({ code = '', purpose = '', expectedOutput = '', manifest = {}, ctx = {}, st = {}, signal } = {}) {
     code = String(code).trim();
     const analysis = analyzeJavaScriptApiRequest({ code, manifest });
@@ -17,17 +19,17 @@ export async function runJavaScriptApi({ code = '', purpose = '', expectedOutput
     });
     const missing = Object.entries({ code, purpose, expectedOutput }).filter(([, value]) => !String(value).trim()).map(([name]) => name);
     if (missing.length || validationErrors.length) {
-        return receipt(false, {}, { errorCode: 'jsapi_validation_failed',
+        return receipt(false, { executed: false }, { errorCode: 'jsapi_validation_failed',
             validationErrors: [...(missing.length ? [`Missing fields: ${missing.join(', ')}`] : []), ...validationErrors] });
     }
     try {
         const { result, missingReturn } = await executeJavaScriptApi(code, { ctx, st, signal, callbackCalls: analysis.callbackCalls });
-        if (missingReturn) return receipt(false, { note: 'The script ran but reached its end without returning a result. Earlier operations may have completed; inspect their outcome before retrying.' },
+        if (missingReturn) return receipt(false, { note: VERIFY_EFFECTS },
             { errorCode: 'jsapi_result_missing', errorMessage: 'The executed branch did not return a result.' });
         return receipt(true, normalizeJavaScriptApiOutput(result, requestKind));
     } catch (error) {
         const aborted = error?.code === JSAPI_ABORTED;
-        return receipt(false, { note: aborted ? JSAPI_CANCEL_NOTICE : '' }, { isAborted: aborted,
+        return receipt(false, { note: aborted ? JSAPI_CANCEL_NOTICE : ['effect', 'unknown'].includes(requestKind) ? VERIFY_EFFECTS : '' }, { isAborted: aborted,
             errorCode: aborted ? JSAPI_ABORTED : 'jsapi_execution_failed', errorMessage: error?.message || String(error),
             errorStack: error?.stack || '', error: errorDetails(error), abortReason: aborted ? JSAPI_CANCEL_NOTICE : '' });
     }

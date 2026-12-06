@@ -4,9 +4,10 @@ import {
     buildWorkspaceOpMeta,
     isWorkspaceMutationTool,
 } from '../../shared/workspace-protocol.js';
-import { applyWorkspaceObservations, buildWorkspacePreconditions } from '../../shared/workspace-preconditions.js';
+import { buildWorkspacePreconditions, observeRunWorkspace } from '../../shared/workspace-preconditions.js';
 import { INVALID_LOOKUP_SCOPE, LOOKUP_SCOPES, describeInvalidLookupScope } from '../../shared/lookup-scope.js';
 import { JSAPI_CANCEL_NOTICE } from '../../shared/jsapi-contract.js';
+import { hostToolErrorFacts } from '../../shared/host-tool-error.js';
 import { buildPatchFailureResult } from '../../../agent-core/tools/apply-patch-execution.js';
 import { DRAW_COPY } from '../../../draw/assistant/contract.js';
 import { TOOL_NAMES } from '../tooling.js';
@@ -49,12 +50,13 @@ export function createHostToolRequestController(deps) {
 
     function buildWorkspaceRequestMeta(name, args, options = {}) {
         const run = state.activeRun?.id === options.runId ? state.activeRun : null;
+        const preconditions = options.workspaceMeta?.preconditions ?? (isWorkspaceMutationTool(name)
+            ? buildWorkspacePreconditions(name, args, run ? run.workspaceBaseline : state.localSources, run?.workspaceReadLines)
+            : undefined);
         return buildWorkspaceOpMeta(options.workspaceMeta, {
             source: isWorkspaceMutationTool(name) ? WORKSPACE_SOURCES.TOOL : WORKSPACE_SOURCES.HYDRATE,
             baseVersion: Number(state.runtime?.workspace?.version) || 0,
-            preconditions: isWorkspaceMutationTool(name)
-                ? buildWorkspacePreconditions(name, args, run ? run.workspaceBaseline : state.localSources)
-                : undefined,
+            preconditions,
             path: typeof args?.path === 'string'
                 ? args.path
                 : (typeof args?.filePath === 'string'
@@ -118,7 +120,7 @@ export function createHostToolRequestController(deps) {
                 pendingToolCalls.delete(requestId);
                 cleanup();
                 try {
-                    if (run && observations.length) run.workspaceBaseline = applyWorkspaceObservations(run.workspaceBaseline, observations);
+                    observeRunWorkspace(run, observations);
                     options.onWorkspaceObserved?.(observations);
                     if (conflictSnapshot) options.onWorkspaceConflict?.(conflictSnapshot);
                     resolve(value);
@@ -177,7 +179,8 @@ export function createHostToolRequestController(deps) {
     function buildToolFailureResult(toolName, args, error) {
         if (toolName === TOOL_NAMES.APPLY_PATCH && error?.patchIssue) return buildPatchFailureResult(error);
         const raw = String(error?.message || error || 'tool_failed');
-        const [code] = raw.split(':');
+        const { code: hostCode, ...facts } = hostToolErrorFacts(error);
+        const code = hostCode || raw.split(':', 1)[0];
         return {
             ok: false,
             toolName,
@@ -185,6 +188,7 @@ export function createHostToolRequestController(deps) {
             error: code || 'tool_failed',
             raw,
             message: describeError(error),
+            ...facts,
             ...(toolName === TOOL_NAMES.DRAW_IMAGE && ['tool_timeout', 'tool_aborted'].includes(code) ? { message: DRAW_COPY.cancelled } : {}),
             ...(toolName === TOOL_NAMES.RUN_JAVASCRIPT_API && ['tool_timeout', 'tool_aborted'].includes(code)
                 ? { message: `${describeError(error)} ${JSAPI_CANCEL_NOTICE}` } : {}),

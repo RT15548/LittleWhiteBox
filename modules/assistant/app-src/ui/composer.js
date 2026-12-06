@@ -18,7 +18,7 @@ export function composerActionsMarkup() {
     </label>`;
 }
 
-export function bindComposerActions(root, { state, loadCard, compact, changePermission, confirm = text => window.confirm(text) }) {
+export function bindComposerActions(root, { state, loadCard, compact, changePermission, confirm }) {
     const toggle = root.querySelector('#xb-assistant-actions-toggle');
     const menu = root.querySelector('#xb-assistant-actions-menu');
     const close = () => { menu.hidden = true; toggle.setAttribute('aria-expanded', 'false'); };
@@ -32,7 +32,9 @@ export function bindComposerActions(root, { state, loadCard, compact, changePerm
     });
     for (const [selector, action] of [
         ['#xb-assistant-load-card', loadCard],
-        ['#xb-assistant-compact', () => { if (confirm(C.confirmCompact)) void compact(); }],
+        ['#xb-assistant-compact', async () => {
+            if (await confirm({ title: C.confirmCompact, confirm: C.confirmCompactAction })) void compact();
+        }],
     ]) root.querySelector(selector).addEventListener('click', () => {
         close();
         if (state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant) return;
@@ -54,37 +56,12 @@ export function renderComposerActions(root, state) {
     permission.value = state.permissionMode ?? DEFAULT_PERMISSION_MODE;
 }
 
-export function cardReloadDialogMarkup() {
-    return `<dialog id="xb-assistant-card-reload-dialog" class="xb-assistant-card-reload-dialog" aria-labelledby="xb-assistant-card-reload-title">
-        <h2 id="xb-assistant-card-reload-title"></h2>
-        <div data-reload-drafts hidden><p>${C.discardedDrafts}</p><ul></ul></div>
-        <form method="dialog">
-            <button type="submit" value="cancel" autofocus></button>
-            <button type="submit" value="reload"></button>
-        </form>
-    </dialog>`;
-}
-
-export function confirmCardReload(dialog, { name, loaded, drafts }, signal) {
-    signal.throwIfAborted();
-    dialog.querySelector('h2').textContent = loaded ? C.reloadTitle(name) : C.loadTitle(name);
-    const draftList = dialog.querySelector('[data-reload-drafts]');
-    draftList.hidden = !drafts.length;
-    draftList.querySelector('ul').replaceChildren(...drafts.map(file => {
-        const item = dialog.ownerDocument.createElement('li');
-        item.textContent = file.book ? `${file.book} · ${file.name}` : file.name;
-        return item;
-    }));
-    dialog.querySelector('[value="cancel"]').textContent = drafts.length ? C.keepDrafts : C.cancel;
-    dialog.querySelector('[value="reload"]').textContent = drafts.length ? C.confirmDiscard : loaded ? C.confirmReload : C.confirmLoad;
-    dialog.returnValue = '';
-    dialog.showModal();
-    return new Promise(resolve => {
-        const cancel = () => dialog.close();
-        signal.addEventListener('abort', cancel, { once: true });
-        dialog.addEventListener('close', () => {
-            signal.removeEventListener('abort', cancel);
-            resolve(dialog.returnValue === 'reload' && !signal.aborted);
-        }, { once: true });
-    });
+export function confirmCardReload(confirm, { name, loaded, drafts }, signal) {
+    return confirm({
+        title: loaded ? C.reloadTitle(name) : C.loadTitle(name),
+        listLabel: C.discardedDrafts,
+        items: drafts.map(file => file.book ? `${file.book} · ${file.name}` : file.name),
+        ...(drafts.length ? { cancel: C.keepDrafts } : {}),
+        confirm: drafts.length ? C.confirmDiscard : loaded ? C.confirmReload : C.confirmLoad,
+    }, signal);
 }

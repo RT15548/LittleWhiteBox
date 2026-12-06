@@ -25,19 +25,23 @@ async function runRound(adapter, retry, request) {
 
 for (const streaming of [false, true]) test(`relay format fallback shares four sends; a new round negotiates independently (stream=${streaming})`, async t => {
     const formats = [];
+    const progressAtSend = [];
+    let progress;
     let rejectModern = true;
     t.mock.method(globalThis, 'fetch', async (_url, init) => {
         const modern = !!JSON.parse(init.body).instructions;
         formats.push(modern ? 'modern' : 'legacy');
+        progressAtSend.push(progress && [progress.kind, progress.attempt, progress.limit]);
         const unsupported = modern && rejectModern;
         return Response.json({ error: { message: unsupported ? 'Unknown parameter: instructions' : 'server error' } },
             { status: unsupported ? 400 : 503 });
     });
     const adapter = new OpenAIResponsesAdapter({ apiKey: 'fixture', baseUrl: 'https://relay.invalid/v1', model: 'fixture' });
-    const retry = createModelRequestRetry({ wait: async () => {} });
+    const retry = createModelRequestRetry({ wait: async () => {}, onRetry: value => { progress = value; }, onReset: () => { progress = undefined; } });
     const request = { systemPrompt: 'fixture', messages: [{ role: 'user', content: 'test' }], ...(streaming ? { onStreamProgress() {} } : {}) };
     await assert.rejects(runRound(adapter, retry, request), { status: 503 });
     assert.deepEqual(formats, ['modern', 'legacy', 'legacy', 'legacy']);
+    assert.deepEqual(progressAtSend, [undefined, ['compatibility', 1, 3], ['transient', 2, 3], ['transient', 3, 3]]);
     formats.length = 0;
     retry.reset();
     rejectModern = false;

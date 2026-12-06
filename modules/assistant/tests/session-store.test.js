@@ -56,8 +56,9 @@ test('session reload preserves failure notices and interrupted prose', async () 
     await store.persistSession();
     const restored = createState();
     await createStore(restored).restoreSession();
-    assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').map(m => [m.content, !!m.error]),
-        [['real answer', false], ['partial', true], ['failure', true], ['partial', true], ['failure', true]]);
+    assert.deepEqual(restored.messages.filter(m => m.role !== 'user').map(m => [m.role, m.content, !!m.error]),
+        [['assistant', 'real answer', false], ['assistant', 'partial', true], ['notice', 'failure', false],
+            ['assistant', 'partial', true], ['notice', 'failure', false]]);
 });
 
 async function resetDb() {

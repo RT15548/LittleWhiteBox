@@ -114,9 +114,9 @@
     grid-column: 1 / -1;
 }
 
-.tavern-api-settings .xb-assistant-config-page > label:nth-of-type(2),
-.tavern-api-settings .xb-assistant-config-page > label:nth-of-type(3),
-.tavern-api-settings .xb-assistant-config-page > label:nth-of-type(5),
+.tavern-api-settings .xb-assistant-config-page > label:has(> input[id$="-base-url"]),
+.tavern-api-settings .xb-assistant-config-page > label:has(> .xb-assistant-inline-input > input[id$="-api-key"]),
+.tavern-api-settings .xb-assistant-config-page > label[id$="-model-list-auth-wrap"],
 .tavern-api-settings .xb-assistant-temperature-row label,
 .tavern-api-settings .xb-assistant-checkbox-row {
     grid-column: auto;

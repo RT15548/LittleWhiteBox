@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { upgradeAgentSettings } from '../settings-migration.js';
-import { loadSharedAgentSettings, saveSharedAgentSettings } from '../settings-repository.js';
+import { loadSharedAgentSettings, onSharedAgentSettingsSaved, saveSharedAgentSettings } from '../settings-repository.js';
 import { resolveActiveProviderConfig } from '../provider-resolution.js';
 import { AGENT_SETTINGS_CONFIG_VERSION } from '../config.js';
 import { loadAssistantPermission, saveAssistantPermission } from '../../assistant/shared/permission-settings.js';
@@ -31,6 +31,30 @@ function memoryStorage(initial) {
         setAndSave(key, value) { return this.updateAndSave(draft => { draft[key] = value; }); },
     };
 }
+
+// Wrong API use / overwritten credentials: merge one selection against durable
+// settings, and publish only successful saves, including to already-open consumers.
+test('quick selection uses the latest preset and only publishes durable changes', async t => {
+    const storage = memoryStorage({ settings: { configVersion: AGENT_SETTINGS_CONFIG_VERSION,
+        currentPresetName: 'A', presets: { A: { model: 'old', savedModels: ['new'] }, B: { model: 'other' } } } });
+    const options = { storage, source: 'test' };
+    const received = [];
+    t.after(onSharedAgentSettingsSaved((config, source) => received.push({ config, source })));
+    await storage.updateAndSave(record => { record.settings.presets.A.apiKey = 'updated-key'; });
+    const select = (presetName, value) => saveSharedAgentSettings({ presetSelection: { presetName, field: 'model', value } }, options);
+    storage.fail = true;
+    assert.equal((await select('A', 'new')).ok, false);
+    storage.fail = false;
+    assert.equal((await select('B', 'new')).ok, false);
+    assert.equal((await select('A', 'removed')).ok, false);
+    assert.deepEqual(received, []);
+    assert.equal((await select('A', 'new')).ok, true);
+    const saved = await loadSharedAgentSettings(options);
+    assert.deepEqual(received, [{ config: saved, source: 'test' }]);
+    assert.equal(saved.presets.A.apiKey, 'updated-key');
+    assert.equal(saved.presets.A.model, 'new');
+    assert.equal(saved.presets.B.model, 'other');
+});
 
 test('logistics credentials and compression choice survive independent saves without changing either chat API', async () => {
     const storage = memoryStorage({ settings: { configVersion: AGENT_SETTINGS_CONFIG_VERSION,

@@ -75,10 +75,20 @@ function uploadBlob(url) {
 // Occurrences, not unique files: sending the same image twice consumes the budget twice.
 function messageImageOccurrences(message) {
     const uploads = Array.isArray(message.content) ? message.content.filter(part => part?.type === 'image_url') : [];
+    const shot = screenshotReceipt(message);
     return [
         ...uploads.map(part => ({ part, key: part.image_url.url, name: part.name || 'image' })),
         ...messageImages(message).map(file => ({ file, key: `workspace:${file.blobId}`, name: file.path })),
+        ...(shot ? [{ shot, key: shot.id, name: shot.label }] : []),
     ];
+}
+
+function screenshotReceipt(message) {
+    if (message.role !== 'tool' || (message.toolName && message.toolName !== 'InspectPage')) return null;
+    try {
+        const result = JSON.parse(message.content);
+        return result?.action === 'screenshot' && typeof result.screenshot?.id === 'string' ? result.screenshot : null;
+    } catch { return null; }
 }
 
 // The caller supplies bytes asynchronously for dispatch, or just lengths for the meter.
@@ -136,7 +146,7 @@ export function createEncodedCopyCache() {
         },
     };
 }
-export function createRequestImageProjection({ readBlob, encode = encodeModelImage, measurements = createImageMeasurements(),
+export function createRequestImageProjection({ readBlob, readScreenshot, encode = encodeModelImage, measurements = createImageMeasurements(),
     copies = createEncodedCopyCache() } = {}) {
     // Only the current request is being assembled here. The shared LRU is the
     // sole owner that can reuse an encoded copy on a future request.
@@ -151,6 +161,12 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
                 const image = step.value;
                 signal?.throwIfAborted();
                 if (!enabled()) return;
+                if (image.shot) {
+                    const copy = readScreenshot?.(image.shot.id) ?? { unavailable: true };
+                    loaded.set(image.key, copy);
+                    step = selection.next(copy);
+                    continue;
+                }
                 if (!checked.has(image.key)) try {
                     // Check workspace deletion on every preparation; immutable uploads need no reread.
                     const copyKey = image.file ? image.key : uploadPartSources.get(image.part) ?? image.part.image_url;
@@ -188,7 +204,8 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
             while (!step.done) {
                 const image = step.value;
                 let copy = loaded.get(image.key);
-                if (estimate) {
+                if (estimate && image.shot) copy = readScreenshot?.(image.shot.id) ?? { unavailable: true };
+                else if (estimate) {
                     const rawLength = image.file ? 4 * Math.ceil(image.file.sizeBytes / 3) + `data:${image.file.mimeType};base64,`.length : image.key.length;
                     const measured = image.file ? measurements.files.get(image.file.blobId) : measurements.uploads.get(uploadPartSources.get(image.part) ?? image.part);
                     copy = image.file && available && !available.has(image.file.blobId) ? { unavailable: true }
@@ -201,7 +218,7 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
                 const prepared = selected.get(image);
                 if (prepared?.length) {
                     // MIME is derived from the normalized data URL, never the original GIF metadata.
-                    const part = { ...(image.part || { type: 'image_url', name: image.file.name }) };
+                    const part = { ...(image.part || { type: 'image_url', name: image.file?.name ?? image.name }) };
                     delete part.mimeType;
                     return { ...part, image_url: { ...part.image_url, url: estimate ? '' : prepared.url } };
                 }
@@ -217,7 +234,7 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
                 let uploadIndex = 0;
                 output.push(uploads.length ? { ...message, content: message.content.map(part =>
                     part?.type === 'image_url' ? projectedPart(uploads[uploadIndex++]) : part) } : message);
-                toolImages.push(...imagesByMessage[index].filter(image => image.file));
+                toolImages.push(...imagesByMessage[index].filter(image => image.file || image.shot));
                 // Native protocols require the whole batch of tool replies before another role.
                 if (messages[index + 1]?.role === 'tool' || !toolImages.length) continue;
                 const parts = [{ type: 'text', text: NOTES.header }];
@@ -242,8 +259,18 @@ export function createRequestImageProjection({ readBlob, encode = encodeModelIma
     };
 }
 export function hasImageToolMessages(messages) {
-    return messages.some(message => messageImages(message).length);
+    return messages.some(message => messageImages(message).length || screenshotReceipt(message));
 }
 export function hasImageParts(messages = []) {
     return messages.some(message => Array.isArray(message?.content) && message.content.some(part => part?.type === 'image_url'));
+}
+
+// Replay actual pixels or a new batch's missing-image note. An older unavailable
+// image is already described in the retained session.
+export function needsImageReplay(projected, responses) {
+    if (hasImageParts(projected)) return true;
+    const last = responses?.at(-1)?.id;
+    if (!last) return false;
+    const index = projected.findLastIndex(message => message.role === 'tool' && message.tool_call_id === last);
+    return index >= 0 && isToolResultContext(projected[index + 1]);
 }

@@ -5,7 +5,7 @@ import { TOOL_DEFINITIONS, TOOL_NAMES, getAssistantToolDefinitions } from '../ap
 import { CARD_SKILL, FRONTEND_SKILL } from '../../card-workspace/assistant-contract.js';
 import { LIVE_PAGE_SKILL } from '../../live-page-inspection/tool-contract.ts';
 import { STATE3_SKILL } from '../../variables/state3/skill/contract.ts';
-import { PLANNING_SKILL, SKILL_MANAGEMENT_SKILL } from '../skills/contract.js';
+import { SKILL_MANAGEMENT_SKILL } from '../skills/contract.js';
 import { readFile } from 'node:fs/promises';
 
 const names = tools => tools.map(tool => tool.function.name);
@@ -52,8 +52,13 @@ test('provider-style delegate receipts enable tools locally, while coordination 
     ];
     assert.deepEqual(loadedSkillIds(history), [LIVE_PAGE_SKILL.id]);
     assert.deepEqual(loadedSkillIds([]), []);
-    const enabled = names(filterSkillTools(TOOL_DEFINITIONS, [LIVE_PAGE_SKILL.id, PLANNING_SKILL.id, SKILL_MANAGEMENT_SKILL.id], { role: 'delegate' }));
-    for (const tool of PLANNING_SKILL.tools) assert.ok(!enabled.includes(tool));
+    const main = names(getAssistantToolDefinitions());
+    const enabled = names(filterSkillTools(TOOL_DEFINITIONS, [LIVE_PAGE_SKILL.id, SKILL_MANAGEMENT_SKILL.id], { role: 'delegate' }));
+    for (const tool of [TOOL_NAMES.PLAN_WRITE, TOOL_NAMES.DELEGATE_RUN]) {
+        assert.ok(main.includes(tool));
+        assert.ok(!enabled.includes(tool));
+    }
+    for (const tool of ['PlanCreate', 'PlanUpdate', 'PlanList', 'PlanGet']) assert.ok(!main.includes(tool));
     for (const tool of [...LIVE_PAGE_SKILL.tools, ...SKILL_MANAGEMENT_SKILL.tools]) assert.ok(enabled.includes(tool));
 });
 

@@ -48,6 +48,25 @@ export function createAssistantHostWindow(options) {
                 80% { opacity: 0; transform: translate(4px, -6px) scale(1.2); }
                 100% { opacity: 0; transform: translate(4px, -6px) scale(1.2); }
             }
+            .xb-assistant-window-action {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 28px;
+                height: 28px;
+                padding: 0;
+                border: 0;
+                border-radius: 7px;
+                background: transparent;
+                color: #6f675d;
+                cursor: pointer;
+                font: 700 14px/1 "Segoe UI Symbol", "Noto Sans Symbols 2", "Microsoft YaHei", sans-serif;
+                transition: background 0.16s ease, color 0.16s ease;
+            }
+            .xb-assistant-window-action[aria-pressed="true"] { color: #814733; }
+            .xb-assistant-window-action:hover { background: rgba(167, 95, 67, 0.10); }
+            .xb-assistant-window-action.is-close:hover { background: rgba(182, 90, 85, 0.12); }
+            .xb-assistant-window-action:focus-visible { outline: 2px solid #a75f43; outline-offset: 1px; }
             .xb-assistant-minimized-icon {
                 width: 36px;
                 height: 36px;
@@ -280,31 +299,10 @@ export function createAssistantHostWindow(options) {
         const createTitleActionButton = (label, title, isClose = false) => {
             const button = document.createElement('button');
             button.type = 'button';
+            button.className = isClose ? 'xb-assistant-window-action is-close' : 'xb-assistant-window-action';
             button.textContent = label;
             button.setAttribute('aria-label', title);
             button.title = title;
-            button.style.cssText = `
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 28px;
-                height: 28px;
-                padding: 0;
-                border: none;
-                border-radius: 999px;
-                background: transparent;
-                color: #6f675d;
-                cursor: pointer;
-                font: 700 12px/1 "Segoe UI Symbol", "Noto Sans Symbols 2", "Microsoft YaHei", sans-serif;
-                backdrop-filter: blur(8px);
-                transition: all 0.16s ease;
-            `;
-            button.addEventListener('mouseenter', () => {
-                button.style.background = isClose ? 'rgba(182, 90, 85, 0.12)' : 'rgba(167, 95, 67, 0.10)';
-            });
-            button.addEventListener('mouseleave', () => {
-                button.style.background = button.getAttribute('aria-pressed') === 'true' ? 'rgba(167, 95, 67, 0.10)' : 'transparent';
-            });
             return button;
         };
 
@@ -312,7 +310,6 @@ export function createAssistantHostWindow(options) {
         const sidebarLayoutButton = createTitleActionButton('⊟', ASSISTANT_WINDOW_COPY.sidebar);
         const fullscreenButton = createTitleActionButton('⛶', ASSISTANT_WINDOW_COPY.fullscreen(false));
         const closeButton = createTitleActionButton('✕', ASSISTANT_WINDOW_COPY.close, true);
-        closeButton.style.font = '600 14px/1 "Microsoft YaHei", sans-serif';
         closeButton.addEventListener('click', () => onCloseRequest?.());
         titleActions.append(minimizeButton, sidebarLayoutButton, fullscreenButton, closeButton);
 
@@ -550,10 +547,6 @@ function createWindowInteractionController(options) {
     const updateQuickLayoutButtons = () => {
         const setButtonState = (button, active) => {
             button.setAttribute('aria-pressed', active ? 'true' : 'false');
-            button.setAttribute('data-active', active ? 'true' : 'false');
-            button.style.background = active ? 'rgba(167, 95, 67, 0.10)' : 'transparent';
-            button.style.color = active ? '#814733' : '#6f675d';
-            button.style.transform = '';
         };
         setButtonState(fullscreenButton, isFullscreen());
         const fullscreenTitle = ASSISTANT_WINDOW_COPY.fullscreen(isFullscreen());

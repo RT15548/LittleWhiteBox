@@ -40,6 +40,7 @@
         "vue-tsc": "^3.3.2"
     },
     "dependencies": {
+        "@dmsnell/diff-match-patch": "1.1.0",
         "@anthropic-ai/sdk": "1.8.0",
         "@codemirror/autocomplete": "^6.20.1",
         "@codemirror/commands": "^6.10.3",

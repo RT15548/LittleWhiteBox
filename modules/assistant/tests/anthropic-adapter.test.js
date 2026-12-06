@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { getAssistantToolDefinitions, TOOL_DEFINITIONS, TOOL_NAMES } from '../app-src/tooling.js';
 
 import {
     AnthropicAdapter,
@@ -16,6 +17,26 @@ const readTool = {
         parameters: { type: 'object', properties: {} },
     },
 };
+
+// Protocol / paid retries: request early argument delivery only for Assistant file writes
+// on the streaming native Claude route, without mutating tool declarations used elsewhere.
+test('only Assistant file writers opt into native Claude streamed input', () => {
+    const config = { provider: 'anthropic', apiKey: 'fixture', model: 'fixture' };
+    const adapter = new AnthropicAdapter(config);
+    const task = { messages: [{ role: 'user', content: 'write' }], onStreamProgress() {} };
+    const flagged = tools => tools.filter(tool => Object.hasOwn(tool, 'eager_input_streaming'));
+    for (const role of ['main', 'delegate']) {
+        const tools = getAssistantToolDefinitions({ providerConfig: config, role });
+        const wire = adapter.buildRequestBody({ ...task, tools }).tools;
+        assert.deepEqual(Object.fromEntries(flagged(wire).map(tool => [tool.name, tool.eager_input_streaming])),
+            { [TOOL_NAMES.WRITE]: true, [TOOL_NAMES.APPLY_PATCH]: true });
+        assert.deepEqual(flagged(adapter.buildRequestBody({ messages: task.messages, tools }).tools), []);
+    }
+    for (const provider of ['openai-compatible', 'sillytavern-claude', 'google', 'google-vertex']) {
+        assert.deepEqual(flagged(getAssistantToolDefinitions({ providerConfig: { provider } })), []);
+    }
+    assert.deepEqual(flagged(adapter.buildRequestBody({ ...task, tools: TOOL_DEFINITIONS }).tools), []);
+});
 
 test('Anthropic adapter maps every shared tool choice mode', () => {
     assert.deepEqual(resolveAnthropicToolChoice('auto', [readTool]), { type: 'auto' });

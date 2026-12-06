@@ -76,7 +76,7 @@ description: 给角色卡做前端：正文排版、辅助面板或一体游玩�
 - **宿主衔接**：接入本卡使用的发送、重写、变量和图片操作；界面接管了哪部分体验，就保留那部分操作与反馈。保留输入草稿，显示生成中、失败与取消。
 - **数值**：显示实际提交后的结果，刷新页面不再次结算。见[变量刷新](<../references/xiaobaix-capabilities.md#state-panel-refresh>)。
 - **媒体**：服务失败时保留已有结果，不自动重复付费请求。
-- **检查**：按[交互验收](<../references/xiaobaix-capabilities.md#frontend-validation>)检查与本次改动有关的操作。一体界面还要在不退出的情况下完成一轮阅读、发送和结果查看；收起、重开、重绘后所用宿主功能仍可操作。报告实际检查到的范围。
+- **检查**：读 ReadSkill builtin-live-page，按用户指定的工作区预览或实际楼层选取目标和操作权限。用[交互验收](<../references/xiaobaix-capabilities.md#frontend-validation>)检查本次改动；一体界面的完整阅读、发送和结果查看流程用隔离测试聊天。报告在哪个页面看到了什么结果。
 
 ## 按需读示例
 

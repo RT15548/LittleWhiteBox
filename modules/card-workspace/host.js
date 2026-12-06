@@ -5,9 +5,9 @@ import { worldInfoCache, world_info, newWorldInfoEntryTemplate, originalWIDataKe
 import { saveCharacterTask } from '../scheduled-tasks/scheduled-tasks.js';
 import { allowScopedScripts } from '../../../../../extensions/regex/engine.js';
 import { COPY } from './copy.js';
-import { equalJson, equalText } from './comparison.js';
+import { assertUnchanged, equalJson, equalText } from './comparison.js';
 import { CARD_FIELDS, projectCard, projectItem, json } from './files.js';
-import { itemDocumentValue, ITEM_KINDS } from './item-document.js';
+import { itemDocumentValue } from './item-document.js';
 import { CARD_EXTENSION } from '../variables/state3/definition/format.js';
 import { projectVariableFiles } from '../variables/state3/definition/card-files.js';
 import { variableCardHost } from '../variables/state3/definition/card-host.js';
@@ -54,14 +54,6 @@ function parseSettings(content) {
     return value;
 }
 
-export function assertUnchanged(file, actual, settings = false) {
-    if (ITEM_KINDS[settings] && actual !== null && file.originalContent == null) throw new Error(COPY.conflict);
-    if (equalText(actual, file.content, settings)) return false;
-    if (actual === null) return true;
-    if (!equalText(actual, file.originalContent, settings)) throw new Error(COPY.conflict);
-    return true;
-}
-
 function publishCharacter(saved) {
     const ctx = getContext(), index = ctx.characters.findIndex(card => card.avatar === saved.avatar);
     if (index < 0) return;
@@ -96,15 +88,16 @@ export async function readTarget(target, signal) {
     return projectItem(target, list?.find(item => item.id === target.id));
 }
 
-export async function saveFile(target, file, signal, companions = []) {
+export async function saveFile(target, file, signal, companions = [], overwrite = false) {
     assertCard(target.avatar);
-    if (target.kind === 'design') return saveDesign(target, file, signal);
-    if (target.kind === 'world') return saveWorldFile(target, file, signal);
+    const needsWrite = overwrite ? (draft, actual, settings) => !equalText(actual, draft.content, settings) : assertUnchanged;
+    if (target.kind === 'design') return saveDesign(target, file, signal, needsWrite);
+    if (target.kind === 'world') return saveWorldFile(target, file, signal, needsWrite);
     if (target.kind === 'variables') return variableFiles.save(target, file, signal, companions);
     const card = (await readCharacter(target.avatar, signal)).data;
     if (['card', 'field', 'greeting'].includes(target.kind)) {
         const before = readValue(target, card);
-        if (!assertUnchanged(file, before, target.kind === 'card')) return { content: before, unchanged: true };
+        if (!needsWrite(file, before, target.kind === 'card')) return { content: before, unchanged: true };
         let patch;
         if (target.kind === 'card') {
             const value = parseSettings(file.content);
@@ -128,7 +121,7 @@ export async function saveFile(target, file, signal, companions = []) {
     const field = target.kind === 'regex' ? 'regex_scripts' : 'xiaobaix-tasks';
     const list = target.kind === 'regex' ? [...(card.extensions?.[field] || [])] : [...(card.extensions?.[field]?.tasks || [])];
     const index = list.findIndex(item => item.id === target.id), previous = list[index] || null;
-    if (!assertUnchanged(file, projectItem(target, previous), target.kind)) return { content: projectItem(target, previous), unchanged: true };
+    if (!needsWrite(file, projectItem(target, previous), target.kind)) return { content: projectItem(target, previous), unchanged: true };
     const edit = itemDocumentValue(target.kind, file.content);
     const defaults = target.kind === 'regex'
         ? { scriptName: target.id, findRegex: '', replaceString: '', trimStrings: [], placement: [2], disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null }
@@ -154,10 +147,10 @@ export async function saveFile(target, file, signal, companions = []) {
 
 // Missing and emptied designs have the same empty baseline. An old nonempty
 // baseline therefore conflicts with a remote deletion, just like any other edit.
-async function saveDesign(target, file, signal) {
+async function saveDesign(target, file, signal, needsWrite) {
     const before = await readDesign(target.avatar, signal) ?? '';
     const contentToSave = file.content.trim() ? file.content : '';
-    if (!assertUnchanged({ ...file, content: contentToSave, originalContent: file.originalContent ?? '' }, before)) return { content: before, unchanged: true };
+    if (!needsWrite({ ...file, content: contentToSave }, before, false, file.originalContent ?? '')) return { content: before, unchanged: true };
     await writeDesign(target.avatar, file.content, signal);
     const content = await readDesign(target.avatar, signal) ?? '';
     if (!equalText(content, file.content.trim() ? file.content : '')) throw new Error(COPY.unconfirmed);
@@ -187,10 +180,10 @@ function worldSaveReceipt(entry, target, unchanged = false) {
         ...(missingActivationConfig ? { missingActivationConfig } : {}) };
 }
 
-async function saveWorldFile(target, file, signal) {
+async function saveWorldFile(target, file, signal, needsWrite) {
     const existing = await readBook(target.book, signal), book = existing || { entries: {} };
     const previous = book.entries[target.id] || null;
-    if (!assertUnchanged(file, projectItem(target, previous), target.kind)) return worldSaveReceipt(previous, target, true);
+    if (!needsWrite(file, projectItem(target, previous), target.kind)) return worldSaveReceipt(previous, target, true);
     const edit = itemDocumentValue(target.kind, file.content);
     const next = { ...structuredClone(newWorldInfoEntryTemplate), ...previous, ...edit, uid: target.id };
     book.entries[target.id] = next;

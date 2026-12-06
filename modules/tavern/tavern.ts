@@ -5,6 +5,7 @@ import { createFirstPartyIframeOverlay, loadFirstPartyIframeCacheKey } from '../
 import { isTrustedMessage, postToIframe } from '../../core/iframe-messaging.js';
 import { replaceXbGetVarInString } from '../variables/var-commands.js';
 import { buildTavernFrameConfig, saveTavernAgentConfig } from './host/agent-config.js';
+import { onSharedAgentSettingsSaved } from '../agent-core/settings-repository.js';
 import {
     getTavernChatPresetBundle,
     listTavernChatPresetBundles,
@@ -1580,8 +1581,12 @@ function installMessageHandler(): void {
     messageHandlerInstalled = true;
 }
 
+let unsubscribeSettings: (() => void) | undefined;
 export async function initTavern(): Promise<void> {
     installMessageHandler();
+    unsubscribeSettings ??= onSharedAgentSettingsSaved((agentConfig, source) => {
+        if (frameReady && source !== 'tavern') {postToFrame('xb-tavern:agent-config', { agentConfig });}
+    });
     window.xiaobaixTavern = {
         open: openTavern,
         close: closeTavern,
@@ -1592,6 +1597,8 @@ export async function initTavern(): Promise<void> {
 }
 
 export function cleanupTavern(): void {
+    unsubscribeSettings?.();
+    unsubscribeSettings = undefined;
     closeTavern();
 }
 

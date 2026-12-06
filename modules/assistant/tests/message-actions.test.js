@@ -7,15 +7,16 @@ import { createChatUi } from '../app-src/ui/chat-ui.js';
 const user = content => ({ role: 'user', content });
 const answer = content => ({ role: 'assistant', content });
 
-// Acceptance: old turns cannot be deleted or rerolled through message actions (cost: losing conversation history).
+// Only the latest user input is editable; changing a native AI reply would desync its replay.
+// Old turns cannot be deleted or rerolled through message actions (cost: losing conversation history).
 test('only the last user and the final answer in its turn allow destructive actions', () => {
     const messages = [user('first'), answer('first answer'), user('last'), answer('last answer')];
     assert.deepEqual(getMessageActions(messages, 0), []);
-    assert.deepEqual(getMessageActions(messages, 1), ['copy', 'edit']);
+    assert.deepEqual(getMessageActions(messages, 1), ['copy']);
     assert.deepEqual(getMessageActions(messages, 2), ['copy', 'edit', 'reroll', 'delete']);
-    assert.deepEqual(getMessageActions(messages, 3), ['copy', 'edit', 'reroll', 'delete']);
+    assert.deepEqual(getMessageActions(messages, 3), ['copy', 'reroll', 'delete']);
     messages.pop();
-    assert.deepEqual(getMessageActions(messages, 1), ['copy', 'edit']);
+    assert.deepEqual(getMessageActions(messages, 1), ['copy']);
     messages.pop();
     assert.ok(getMessageActions(messages, 1).includes('delete'));
 });
@@ -37,6 +38,7 @@ test('user and assistant rerolls target the same user across tools, approvals an
     messages[6].streaming = true;
     assert.deepEqual(getMessageActions(messages, 6), []);
     assert.equal(getRerollUserIndex([answer('no user')], 0), -1);
+    assert.ok(!getMessageActions([answer('no user')], 0).includes('reroll'));
 });
 
 // Acceptance: cached bubbles revoke old destructive actions after a new turn and restore them after deletion (cost: deleting the wrong turn).
@@ -61,7 +63,7 @@ test('rendered action eligibility follows appended and removed turns instead of 
         state.messages.push(user('second'), answer('second answer'));
         ui.renderMessages(chat);
         assert.deepEqual(actions(0), []);
-        assert.deepEqual(actions(1), ['copy', 'edit']);
+        assert.deepEqual(actions(1), ['copy']);
         assert.ok(actions(2).includes('delete'));
         state.editingMessageIndex = 2;
         ui.renderMessages(chat);

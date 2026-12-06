@@ -9,6 +9,14 @@ export function textPage(text, value = 0, rangeError = 'tool_result_range_invali
     return { text: text.slice(value, end), offset: value, nextOffset: end < text.length ? end : null, totalChars: text.length };
 }
 
+// Manual actions have no live reader. Keep the same first page without promising a continuation.
+export function previewToolResult(result, full = JSON.stringify(result), reason = 'no_active_run') {
+    if (full.length <= TOOL_RESULT_PAGE_CHARS) return result;
+    const preview = textPage(full).text;
+    return { ok: result.ok, status: result.status, detailsUnavailable: reason, totalChars: full.length,
+        preview, omittedChars: full.length - preview.length };
+}
+
 /** One run owns the store. Continuations retain ranges, not serialized copies. */
 export function createToolResultPages({ budgetChars, serialize = JSON.stringify,
     expiredError = 'tool_result_expired', rangeError = 'tool_result_range_invalid' }) {
@@ -32,12 +40,17 @@ export function createToolResultPages({ budgetChars, serialize = JSON.stringify,
     }
     return {
         clear() { entries.clear(); chars = 0; },
-        project(id, result, { sourcePaged = false, boundedSource = false } = {}) {
+        project(id, result, { sourcePaged = false, boundedSource = false, onlyLarge = false } = {}) {
             const full = serialize(result);
+            if (onlyLarge && full.length <= TOOL_RESULT_PAGE_CHARS) return result;
             remove(id);
             // Transport-bounded sources may occupy the store alone, avoiding another paid read.
             const budget = boundedSource ? Math.max(budgetChars, full.length) : budgetChars;
-            if (full.length > budget) return { ok: result.ok, status: result.status, detailsUnavailable: 'result_exceeds_evidence_budget', totalChars: full.length };
+            if (full.length > budget) {
+                const reason = 'result_exceeds_evidence_budget';
+                return onlyLarge ? previewToolResult(result, full, reason)
+                    : { ok: result.ok, status: result.status, detailsUnavailable: reason, totalChars: full.length };
+            }
             while (chars + full.length > budget) remove(entries.keys().next().value);
             entries.set(id, full);
             chars += full.length;

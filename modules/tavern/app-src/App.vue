@@ -2372,7 +2372,10 @@ function handleConfigHostMessage(data: TavernHostMessageData) {
         return true;
     }
     if (data.type === 'xb-tavern:agent-config') {
-        applyHostPayload(hostMessagePayload(data));
+        const config = hostMessagePayload(data).agentConfig as Record<string, unknown>;
+        agentConfig.value = config;
+        agentConfigLoadError.value = '';
+        syncApiSettingsConfigFromAgentConfig(true);
         return true;
     }
     if (data.type === 'xb-tavern:config-saved') {

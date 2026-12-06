@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { installSelectValue } from './helpers/select-value.js';
 import { mergeSharedAgentSettings } from '../settings-repository.js';
@@ -21,7 +22,7 @@ const preset = name => ({
     vertex: { authMode: 'relay', projectId: 'saved-project', location: 'us-central1', serviceAccountJson: 'saved-json', streamFunctionCallArguments: false },
 });
 
-function fixture(t, overrides = {}, savedOk = true, markupOptions = {}) {
+function fixture(t, overrides = {}, savedOk = true, markupOptions = {}, pullModels) {
     const { document, window } = parseHTML(`<html><body>${buildAgentSettingsPanelMarkup(markupOptions)}</body></html>`);
     installSelectValue(t, window);
     const globals = { document: globalThis.document, window: globalThis.window };
@@ -31,17 +32,18 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}) {
     }, delegateConfigured: true, delegateConfig: { ...preset('delegate'), ...overrides } });
     const original = structuredClone(stored);
     const state = { config: stored };
-    let submitted;
-    const panel = createAgentSettingsPanel({ state, render: () => panel.syncConfigToForm(document.body),
+    let submitted, allowed = savedOk;
+    const panel = createAgentSettingsPanel({ state, pullModels, render: () => panel.syncConfigToForm(document.body),
         saveConfig: ({ payload }) => {
             submitted = structuredClone(payload);
-            if (savedOk) stored = normalizeAgentConfig(mergeSharedAgentSettings(stored, JSON.parse(JSON.stringify(payload))));
-            return { ok: savedOk, config: stored };
+            if (allowed) stored = normalizeAgentConfig(mergeSharedAgentSettings(stored, JSON.parse(JSON.stringify(payload))));
+            return { ok: allowed, config: stored };
         } });
     panel.syncConfigToForm(document.body); panel.bindSettingsPanelEvents(document.body);
     t.after(() => { panel.destroy(); Object.assign(globalThis, globals); });
     const field = (scope, name) => document.getElementById(`xb-assistant-${scope === 'main' ? '' : `${scope}-`}${name}`);
     return { state, original, panel, stored: () => stored, submitted: () => submitted,
+        allowSave: value => { allowed = value; },
         edit(scope, name, value) {
             const input = field(scope, name); input.value = value;
             input.dispatchEvent(new window.Event(input.tagName === 'SELECT' ? 'change' : 'input'));
@@ -55,6 +57,72 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}) {
         field,
     };
 }
+
+// Wrong-model requests / lost settings: the picker writes only the selected field
+// to the active saved preset; a failed save must never publish the settings draft.
+test('picker and settings use one confirmed preset while retaining unrelated drafts', t => {
+    const h = fixture(t, { savedModels: ['new-model'] }, false);
+    h.edit('main', 'base-url', 'https://draft.invalid');
+    h.edit('main', 'model', 'unsaved-model');
+    h.save('main');
+    assert.deepEqual(h.panel.getSavedConfig(), h.original);
+    h.panel.saveModelSelection('model', 'new-model');
+    assert.deepEqual(h.panel.getSavedConfig(), h.original);
+    assert.equal(h.field('main', 'model').value, 'unsaved-model');
+    h.allowSave(true);
+    h.panel.saveModelSelection('model', 'new-model');
+    assert.deepEqual(h.submitted(), { presetSelection: { presetName: 'A', field: 'model', value: 'new-model' } });
+    assert.deepEqual(h.stored().presets, { ...h.original.presets, A: { ...h.original.presets.A, model: 'new-model' } });
+    assert.equal(h.panel.getSavedConfig().presets.A.model, 'new-model');
+    assert.equal(h.field('main', 'model').value, 'new-model');
+    assert.equal(h.field('main', 'base-url').value, 'https://draft.invalid');
+    h.edit('main', 'preset-select', 'B');
+    h.edit('main', 'model', 'draft-B');
+    h.panel.saveModelSelection('provider', 'anthropic');
+    assert.deepEqual(h.stored().presets.A, { ...h.original.presets.A, model: 'new-model', provider: 'anthropic' });
+    assert.deepEqual(h.stored().presets.B, h.original.presets.B);
+    assert.deepEqual(h.stored().delegateConfig, h.original.delegateConfig);
+    assert.equal(h.field('main', 'preset-select').value, 'B');
+    assert.equal(h.field('main', 'model').value, 'draft-B');
+    assert.equal(h.panel.getSavedConfig().currentPresetName, 'A');
+    h.save('main');
+    assert.equal(h.panel.getSavedConfig().currentPresetName, 'B');
+    assert.equal(h.panel.getSavedConfig().presets.B.model, 'draft-B');
+});
+
+test('another surface receives the saved combination without discarding unfinished edits', t => {
+    const h = fixture(t);
+    h.edit('main', 'api-key', 'draft-key');
+    const config = mergeSharedAgentSettings(h.stored(), { presetSelection: { presetName: 'A', field: 'provider', value: 'anthropic' } });
+    h.panel.acceptSavedConfig(config);
+    assert.equal(h.field('main', 'provider').value, 'anthropic');
+    assert.equal(h.field('main', 'api-key').value, 'draft-key');
+    const next = resolveActiveProviderConfig(h.panel.getSavedConfig());
+    assert.equal(next.provider, 'anthropic');
+    assert.equal(next.apiKey, h.original.presets.A.apiKey);
+});
+
+// Wrong-model requests: catalog edits belong to just one preset, only after saving;
+// a late or failed pull must not replace another endpoint's usable list.
+test('saved catalog survives reopen, prune and failed pull; late results cannot cross presets', async t => {
+    let finish, fail;
+    const f = fixture(t, { savedModels: ['old'] }, true, {}, () => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+    const clickPull = () => f.field('main', 'pull-models').click();
+    clickPull();
+    f.edit('main', 'preset-select', 'B');
+    finish(['only-in-A']); await setImmediate();
+    assert.deepEqual(f.state.configDraft.savedModels, []);
+    f.edit('main', 'preset-select', 'A');
+    clickPull(); finish(['one', 'two', 'three']); await setImmediate();
+    assert.deepEqual(f.state.configDraft.savedModels, ['one', 'two', 'three']);
+    assert.deepEqual(f.stored().presets.A.savedModels, ['old']);
+    f.edit('main', 'saved-models', 'one\nthree');
+    f.save('main'); f.reload();
+    clickPull(); fail(new Error('offline')); await setImmediate();
+    assert.deepEqual(f.state.configDraft.savedModels, ['one', 'three']);
+    assert.deepEqual(f.stored().presets.B.savedModels, []);
+    assert.equal(f.stored().presets.A.model, 'a-alias');
+});
 
 // Image input belongs to each preset: the Assistant edits it per role, and surfaces
 // without the control must keep whatever the preset already stores.
