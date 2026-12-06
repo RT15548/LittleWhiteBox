@@ -4362,7 +4362,7 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     const { chat, chatId } = context;
     preparedChatId = chatId || null;
     const chatLen = Array.isArray(chat) ? chat.length : 0;
-    const reuse = recallReuse.prepare(context, type);
+    const reuse = recallReuse.prepare(context, type, getPublishedSummaryStore()?.json ?? null);
     reuseTicket = reuse.ticket;
     if (reuse.memory) {
         diagnostics.stage = 'reuse';
