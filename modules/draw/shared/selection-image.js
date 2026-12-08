@@ -7,8 +7,9 @@ const BUSY_TIMEOUT_MS = 10 * 60 * 1000;
 
 let initialized = false;
 let busyUntil = 0;
-// 按钮点击时浏览器会先清空文字选区，触发目标必须在 mouseup 阶段缓存
+// 按钮点击时浏览器会先清空文字选区，触发目标必须在选区阶段缓存
 let pendingTarget = null;
+let selectionTimer = 0;
 
 function ensureStyle() {
     if (document.getElementById(`${BUTTON_ID}-style`)) return;
@@ -125,6 +126,21 @@ function handleMouseUp(event) {
     placeButton(target);
 }
 
+// iOS/iPadOS 触屏选词只触发 selectionchange/touchend，不会触发 mouseup，需在此兜底
+function handleSelectionChange() {
+    clearTimeout(selectionTimer);
+    selectionTimer = window.setTimeout(() => {
+        if (busyUntil && Date.now() < busyUntil) return;
+        const target = resolveSelectionTarget(window.getSelection());
+        if (!target) { hideButton(); return; }
+        ensureStyle();
+        const button = getButton();
+        if (!button || button.classList.contains('busy')) return;
+        pendingTarget = target;
+        placeButton(target);
+    }, 200);
+}
+
 function ensureButton() {
     if (getButton()) return;
     ensureStyle();
@@ -150,6 +166,8 @@ export function initSelectionImage() {
     initialized = true;
     ensureButton();
     document.addEventListener('mouseup', handleMouseUp);
+    document.addEventListener('selectionchange', handleSelectionChange);
+    document.addEventListener('touchend', handleSelectionChange);
 }
 
 export function cleanupSelectionImage() {
@@ -157,7 +175,10 @@ export function cleanupSelectionImage() {
     initialized = false;
     busyUntil = 0;
     pendingTarget = null;
+    clearTimeout(selectionTimer);
     document.removeEventListener('mouseup', handleMouseUp);
+    document.removeEventListener('selectionchange', handleSelectionChange);
+    document.removeEventListener('touchend', handleSelectionChange);
     document.removeEventListener('scroll', hideButton, true);
     window.removeEventListener('resize', hideButton);
     getButton()?.remove();
