@@ -33,8 +33,9 @@ export function createMessageSourceTracker() {
     // confirms an empty chat; background observations cannot make that decision.
     function isLoaded(context) {
         if (getChatIdentity(context) !== owner) return false;
-        if (context.chat.length) emptyLoaded = false;
-        return context.chat.length > 0 || emptyLoaded;
+        if (!Array.isArray(context.chat) || context.chat.length === 0) return false;
+        emptyLoaded = false;
+        return true;
     }
     const capture = context => ({ owner: getChatIdentity(context), generation, sources: context.chat.map(read) });
     const isCurrent = (snapshot, context) => snapshot?.owner === owner && getChatIdentity(context) === owner
@@ -185,6 +186,10 @@ export function createMessageSourceTracker() {
         },
         switchChat(context) {
             const reloaded = owner !== null && getChatIdentity(context) === owner;
+            if (reloaded && emptyLoaded && sources.length === 0 && context.chat.length > 0 && !pending.has(owner)) {
+                reset(context);
+                return false;
+            }
             if (!reloaded) reset(context);
             else if (bindLoadedSources(context.chat)) generation++;
             emptyLoaded = context.chat.length === 0;
