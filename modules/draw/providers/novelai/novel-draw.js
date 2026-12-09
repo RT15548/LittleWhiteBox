@@ -16,6 +16,7 @@ import { extensionFolderPath } from "../../../../core/constants.js";
 import { exportGalleryZipPart } from '../../shared/gallery-batch.js';
 import { GALLERY_JPEG_COPY } from '../../shared/gallery-image-codec.js';
 import { DRAW_LAYERS } from '../../shared/draw-visuals.js';
+import { bindSelectionPlacement } from '../../shared/selection-locate.js';
 import { bindImageCardEvents } from '../../shared/image-card-events.js';
 import {
     applyContinuityEdits,
@@ -2910,6 +2911,7 @@ async function buildNovelScenePlannerOptions({
     onStateChange,
     continuityText = '',
     continuityRecords = null,
+    maxImagesOverride = null,
 }) {
     let worldbookEntries = null;
     const customPrompts = getActivePromptPreset(settings) || DEFAULT_PROMPT_CONFIG;
@@ -2945,7 +2947,9 @@ async function buildNovelScenePlannerOptions({
         promptDefaults: DEFAULT_PROMPT_CONFIG,
         worldbookEntries,
         // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
-        maxImages: resolveEffectiveMaxImages(settings, preset),
+        maxImages: Number.isInteger(maxImagesOverride) && maxImagesOverride > 0
+            ? maxImagesOverride
+            : resolveEffectiveMaxImages(settings, preset),
         maxCharactersPerImage: preset.maxCharactersPerImage || 0,
         absoluteMaxCharactersPerImage: capability.maxCharactersPerImage,
         modelGuide: getEffectiveNovelModelGuide(model, customPrompts),
@@ -3203,6 +3207,7 @@ async function generateAndInsertImages({
     messageId,
     onStateChange,
     automatic = false,
+    selection = null,
 }) {
 
     const job = createGenerationJob(messageId);
@@ -3224,7 +3229,7 @@ async function generateAndInsertImages({
             ? settings.messageFilterRules
             : DEFAULT_MESSAGE_FILTER_RULES;
         const sceneSource = createSceneSource(
-            normalizeMessageSceneSourceText(message.mes),
+            selection ? selection.analysisText : normalizeMessageSceneSourceText(message.mes),
             { filterRules },
         );
         if (!sceneSource.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
@@ -3232,7 +3237,9 @@ async function generateAndInsertImages({
         const presentCharacters = detectNovelPresentCharacters(sceneSource.content, settings);
 
         // 手动模式只落槽位，点击生图时才读取当时的参考图。
-        const manualSlots = getSharedDrawSettings().autoGenerateImages === false;
+        const manualSlots = typeof selection?.manual === 'boolean'
+            ? selection.manual
+            : getSharedDrawSettings().autoGenerateImages === false;
         if (!manualSlots) releaseReferences = holdNovelPlanningReferences(settings, preset, presentCharacters);
 
         // 上镜锚点：从图片记录重建——只取本聊天、目标楼层之前、当前分支上成功生成的图，
@@ -3242,6 +3249,7 @@ async function generateAndInsertImages({
             : applyContinuityEdits(await getContinuityImageRecords({
                 chat: ctx.chat,
                 beforeMessageId: messageId,
+                beforeSourceOffset: selection ? selection.selectionStart : null,
                 maxFloors: settings.continuityMaxFloors,
             }), readContinuityEdits(ctx), { beforeMessageId: messageId });
         const continuityText = settings.continuityEnabled === false
@@ -3253,7 +3261,7 @@ async function generateAndInsertImages({
                 maxEntries: settings.continuityMaxEntries,
             });
 
-        if (!manualSlots && isNovelImageBackendJobEnabled(settings)) {
+        if (!selection && !manualSlots && isNovelImageBackendJobEnabled(settings)) {
             job.phase = 'submitting';
             // 只携带用户已手动取得的 Vibe 编码；生成任务不自动发起收费编码。
             const vibeReferences = await ensurePresetVibeReady(settings, preset, { signal });
@@ -3315,12 +3323,14 @@ async function generateAndInsertImages({
                 if (retryNumber) {
                     // 换了楼层/分支就不再重试：这里会抛出原有的“原文或分支已变化”。
                     resolveFloorImageJobTarget(job, getContext());
-                    const refreshed = createSceneSource(normalizeMessageSceneSourceText(message.mes), { filterRules });
-                    if (!refreshed.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
-                    source = {
-                        sceneSource: refreshed,
-                        presentCharacters: detectNovelPresentCharacters(refreshed.content, settings),
-                    };
+                    if (!selection) {
+                        const refreshed = createSceneSource(normalizeMessageSceneSourceText(message.mes), { filterRules });
+                        if (!refreshed.content) throw new NovelDrawError('消息内容为空（可能被过滤规则清空）', ErrorType.PARSE);
+                        source = {
+                            sceneSource: refreshed,
+                            presentCharacters: detectNovelPresentCharacters(refreshed.content, settings),
+                        };
+                    }
                 }
                 job.phase = 'llm';
                 // 补没写的衣着、去重都在共用的规划执行函数里做（见 refine），这里拿到的已经是收尾后的计划。
@@ -3332,10 +3342,13 @@ async function generateAndInsertImages({
                     onStateChange,
                     continuityText,
                     continuityRecords,
+                    maxImagesOverride: selection ? selection.maxImages : null,
                 }));
                 if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
                 await maybeAutoLearnFromTasks(planned, settings);
-                return bindScenePlanSource(planned, source.sceneSource, normalizeMessageSceneSourceText(message.mes));
+                return selection
+                    ? bindSelectionPlacement(planned, selection)
+                    : bindScenePlanSource(planned, source.sceneSource, normalizeMessageSceneSourceText(message.mes));
             }, { maxRetries: settings.plannerMaxRetries, signal, onStateChange });
         } catch (e) {
             console.error('[NovelDraw] 场景分析原始错误:', e);

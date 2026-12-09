@@ -12,6 +12,7 @@ import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw
 import { stripDrawImageSlots } from '../../shared/image-marker-syntax.js';
 import { normalizeMessageSceneSourceText } from '../../shared/scene-source.js';
 import { bindScenePlanSource } from '../../shared/scene-placement.js';
+import { bindSelectionPlacement } from '../../shared/selection-locate.js';
 import { retryScenePlanning } from '../../shared/planner-retry.js';
 import { requestDrawChatSave } from '../../shared/draw-chat-save.js';
 import { DRAW_SLOT_COPY, DRAW_SLOT_ERRORS } from '../../shared/image-record.js';
@@ -171,7 +172,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
     }
 
     async function generateAndInsertImages(input = {}) {
-        const { promptOverride, negativePromptOverride, automatic = false, onStateChange } = input;
+        const { promptOverride, negativePromptOverride, automatic = false, onStateChange, selection = null } = input;
         const messageId = input.messageId == null ? findLastAIMessageId() : Number(input.messageId);
         const job = createJob(messageId);
         const signal = job.controller.signal;
@@ -183,12 +184,14 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             signal.throwIfAborted();
             const { ctx, message, messageId: liveId } = resolveFloorImageJobTarget(job, getContext());
             if (message.is_user) throw new Error(DRAW_SLOT_COPY.sourceChanged);
-            const manual = sharedSettings.autoGenerateImages === false;
+            const manual = typeof selection?.manual === 'boolean'
+                ? selection.manual
+                : sharedSettings.autoGenerateImages === false;
             const backend = config.sendMode === 'backend';
             const recipe = manual ? createGenerationRecipe(provider, config, input) : recipeFor(config, input);
             const planOptions = () => buildPlannerOptions(provider, { message, settings: config,
                 sharedSettings, signal, onStateChange: report, negativePrompt: negativePromptOverride,
-                referenceImages: recipe.referenceImages });
+                referenceImages: recipe.referenceImages, selection });
             const preparedInput = sourceText => ({ ctx, message, messageId: liveId, sourceText, job, onStateChange: report,
                 swipeIndex: job.swipeIndex, manual, onPlacement: () => requestDrawChatSave(ctx) });
             if (promptOverride?.trim()) {
@@ -198,7 +201,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
                     { signal, onStateChange: report, negativePrompt: negativePromptOverride, referenceImages: recipe.referenceImages });
                 return await submitPrepared(preparedInput(sourceText), [task], recipe, monitorGeneration, backend);
             }
-            if (!backend || manual) {
+            if (selection || !backend || manual) {
                 job.phase = 'llm';
                 report('llm', toScenePlannerProgress());
                 const { sourceText, tasks } = await retryScenePlanning(async () => {
@@ -208,9 +211,11 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
                     signal.throwIfAborted();
                     resolveFloorImageJobTarget(job, getContext());
                     return { sourceText: message.mes,
-                        tasks: bindScenePlanSource(planned, sceneSource, normalizeMessageSceneSourceText(message.mes)) };
+                        tasks: selection
+                            ? bindSelectionPlacement(planned, selection)
+                            : bindScenePlanSource(planned, sceneSource, normalizeMessageSceneSourceText(message.mes)) };
                 }, { maxRetries: sharedSettings.plannerMaxRetries, signal, onStateChange: report });
-                return await submitPrepared(preparedInput(sourceText), tasks, recipe, monitorGeneration, false);
+                return await submitPrepared(preparedInput(sourceText), tasks, recipe, monitorGeneration, Boolean(backend && !manual));
             }
             job.phase = 'submitting';
             return await submitProviderDrawRun({ ctx, message, messageId: liveId, provider, signal, automatic,

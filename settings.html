@@ -106,6 +106,13 @@
               <small>画图设置</small>
             </button>
           </div>
+          <div class="flex-container littlewhitebox-setting-row">
+            <input type="checkbox" id="xiaobaix_selection_draw_enabled" />
+            <label for="xiaobaix_selection_draw_enabled" class="has-tooltip"
+                   data-tooltip="在 AI 消息中划选正文片段，弹出紧凑浮条一键针对选区补画插图或仅写入 TAG（支持全部画图后端）。">
+              启用划词补图
+            </label>
+          </div>
           <div class="section-divider">豆包 语音
             <hr class="sysHR" />
           </div>
@@ -645,9 +652,10 @@
       if (el) { el.checked = !!enabled; try { triggerChange(el); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); } }
     }
     function captureStates() {
-      const out = { modules: {}, drawProvider: 'disabled', useBlob: false, renderEnabled: true };
+      const out = { modules: {}, drawProvider: 'disabled', selectionDrawEnabled: true, useBlob: false, renderEnabled: true };
       try { MODULE_KEYS.forEach(k => { out.modules[k] = !!(extension_settings[EXT_ID][k] && extension_settings[EXT_ID][k].enabled); }); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { out.drawProvider = normalizeDrawProvider(extension_settings[EXT_ID].drawProvider); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
+      try { out.selectionDrawEnabled = extension_settings[EXT_ID].selectionDrawEnabled !== false; } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { out.useBlob = !!extension_settings[EXT_ID].useBlob; } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { out.renderEnabled = extension_settings[EXT_ID].renderEnabled !== false; } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       return out;
@@ -662,6 +670,14 @@
         const el = $id('xiaobaix_draw_provider');
         if (el) { el.value = nextProvider; if (window.isXiaobaixEnabled) try { triggerChange(el); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); } }
         else { extension_settings[EXT_ID].drawProvider = nextProvider; }
+      } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
+      try {
+        const nextSelectionDraw = st.selectionDrawEnabled === undefined
+          ? extension_settings[EXT_ID].selectionDrawEnabled !== false
+          : st.selectionDrawEnabled !== false;
+        extension_settings[EXT_ID].selectionDrawEnabled = nextSelectionDraw;
+        const el = $id('xiaobaix_selection_draw_enabled');
+        if (el) { el.checked = nextSelectionDraw; if (window.isXiaobaixEnabled) try { triggerChange(el); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); } }
       } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try {
         extension_settings[EXT_ID].useBlob = !!st.useBlob;

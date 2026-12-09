@@ -28,6 +28,7 @@ import { getRenderedSceneSlotIds, replaceSceneSlotElements } from './scene-slot-
 import { getPendingImageJobSlots, PendingJobState } from './pending-image-jobs.js';
 import { findImageJobDeliverySlot } from './image-job-delivery-target.js';
 import { createDrawImageSlotRegex } from './image-marker-syntax.js';
+import { extractSlotsWithCleanOffsets } from './selection-locate.js';
 import { hasPreviewImage, PreviewStatus, DRAW_SLOT_COPY, DRAW_SLOT_ERRORS } from './image-record.js';
 import { getSlotActivity } from './slot-activity.js';
 import { buildFailedActionsHtml, buildUngeneratedActionsHtml, installImageCardMenu } from './image-card-menu.js';
@@ -782,7 +783,7 @@ async function resolveRenderPreviewForSlot(message, messageId, slotId) {
 // Use the same selected/saved version as rendering, on each floor's active branch.
 // Only the last `maxFloors` floors before the target are read (a character not drawn in that window counts as new);
 // `stats`, when given, is filled with what was read and how long it took.
-export async function getContinuityImageRecords({ chat, beforeMessageId, maxFloors = Infinity, stats = null }) {
+export async function getContinuityImageRecords({ chat, beforeMessageId, beforeSourceOffset = null, maxFloors = Infinity, stats = null }) {
     const startedAt = Date.now();
     const target = chat[beforeMessageId];
     const end = Math.min(Math.max(0, beforeMessageId), chat.length);
@@ -790,7 +791,15 @@ export async function getContinuityImageRecords({ chat, beforeMessageId, maxFloo
     const sources = [];
     for (let messageId = first; messageId < end; messageId += 1) {
         const message = chat[messageId];
-        for (const slotId of extractSlotIds(message.mes)) sources.push({ message, text: message.mes, slotId, messageId });
+        for (const slotId of extractSlotIds(message.mes)) sources.push({ message, text: message.mes, slotId, messageId, sameFloor: false });
+    }
+    const includeSameFloor = Number.isInteger(beforeSourceOffset) && beforeSourceOffset >= 0 && target && typeof target.mes === 'string';
+    if (includeSameFloor) {
+        for (const { slotId, cleanOffset } of extractSlotsWithCleanOffsets(target.mes)) {
+            if (cleanOffset <= beforeSourceOffset) {
+                sources.push({ message: target, text: target.mes, slotId, messageId: beforeMessageId, sameFloor: true });
+            }
+        }
     }
     const records = [];
     // Retain snapshots only; loading every image payload in parallel would pin
@@ -803,10 +812,11 @@ export async function getContinuityImageRecords({ chat, beforeMessageId, maxFloo
     // A target past the end of the chat (the whole chat is wanted) excludes nothing.
     const targetIndex = target === undefined ? Infinity : chat.indexOf(target);
     return records.flatMap((continuityChars, index) => {
-        const { message, text, slotId } = sources[index];
+        const { message, text, slotId, sameFloor } = sources[index];
         // The floor can move or vanish while images load: the cheap check first, a lookup only when it did move.
         const messageId = chat[sources[index].messageId] === message ? sources[index].messageId : chat.indexOf(message);
-        if (messageId < 0 || messageId >= targetIndex || message.mes !== text
+        const withinRange = sameFloor ? messageId === targetIndex : messageId < targetIndex;
+        if (messageId < 0 || !withinRange || message.mes !== text
             || !continuityChars?.length) return [];
         return [{ slotId, messageId, timestamp: index, continuityChars }];
     });

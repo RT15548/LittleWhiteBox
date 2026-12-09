@@ -28,6 +28,7 @@ import { createModuleEvents, event_types } from "../../../../core/event-manager.
 import { ComfyDrawStorage } from "../../../../core/server-storage.js";
 import { generateAndParseScenePlan, prepareScenePlannerInput } from "../../shared/scene-planner.js";
 import { createSceneSource, normalizeMessageSceneSourceText } from "../../shared/scene-source.js";
+import { bindSelectionPlacement } from "../../shared/selection-locate.js";
 import { stripDrawImageSlots } from "../../shared/image-marker-syntax.js";
 import { bindScenePlanSource } from "../../shared/scene-placement.js";
 import { retryScenePlanning } from "../../shared/planner-retry.js";
@@ -4058,14 +4059,17 @@ async function buildComfyScenePlannerOptions({
     onStateChange,
     providerSettings,
     sharedSettings,
+    selection = null,
 }) {
     await loadSharedDrawSettings();
 
     const sharedDrawSettings = sharedSettings || getSharedDrawSettings();
     const comfySettings = providerSettings || getSettings();
-    const sourceText = stripImageMarkers
-        ? normalizeMessageSceneSourceText(message.mes)
-        : String(message.mes || '');
+    const sourceText = selection
+        ? selection.analysisText
+        : (stripImageMarkers
+            ? normalizeMessageSceneSourceText(message.mes)
+            : String(message.mes || ''));
     const filterRules = sharedDrawSettings.messageFilterRules?.length
         ? sharedDrawSettings.messageFilterRules
         : DEFAULT_MESSAGE_FILTER_RULES;
@@ -4098,7 +4102,7 @@ async function buildComfyScenePlannerOptions({
             promptDefaults: DEFAULT_PROMPT_CONFIG,
             worldbookEntries,
             // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
-            maxImages: resolveEffectiveMaxImages(comfySettings, preset),
+            maxImages: selection?.maxImages || resolveEffectiveMaxImages(comfySettings, preset),
             maxCharactersPerImage: preset.maxCharactersPerImage || 0,
             plannerProfile: COMFY_PLANNER_PROFILE,
             plannerRetry: { maxRetries: sharedDrawSettings.plannerMaxRetries },
@@ -4108,7 +4112,7 @@ async function buildComfyScenePlannerOptions({
     };
 }
 
-async function buildTasksFromMessage({ message, messageId, signal, promptOverride = '', useWorldbook = true, stripImageMarkers = true, onStateChange }) {
+async function buildTasksFromMessage({ message, messageId, signal, promptOverride = '', useWorldbook = true, stripImageMarkers = true, onStateChange, selection = null }) {
     if (promptOverride.trim()) {
         return {
             tasks: [{ scene: promptOverride.trim(), chars: [], characterPrompts: [], placement: { mode: 'tail' } }],
@@ -4122,6 +4126,7 @@ async function buildTasksFromMessage({ message, messageId, signal, promptOverrid
         useWorldbook,
         stripImageMarkers,
         onStateChange,
+        selection,
     });
     const tasks = await generateAndParseScenePlan(plannerOptions);
 
@@ -4689,6 +4694,7 @@ async function runPreparedComfySlots(input) {
             ctx, message, messageId, sourceText, tasks, metadata, swipeIndex: input.swipeIndex,
             nativeMessage: input.nativeMessage, onPrepared: input.onPrepared, placementSource: input.placementSource, filePrefix: imageFilePrefix("comfyui"),
             backend: settings.useImageBackendJobs === true,
+            manual: input.manual === true,
             signal: job.controller.signal, onStateChange, onPlacement: input.onPlacement,
             run: handlers => runComfyImageBatch({
                 ...handlers, requests, compiledBatch, generationConfig: settings,
@@ -4707,6 +4713,7 @@ export async function generateAndInsertImages({
     paramsOverride = {},
     onStateChange,
     automatic = false,
+    selection = null,
 } = {}) {
     let resolvedMessageId = Number.isFinite(Number(messageId)) ? Number(messageId) : findLastAIMessageId();
     if (resolvedMessageId < 0) throw new Error('未找到可出图的 AI 消息');
@@ -4726,7 +4733,7 @@ export async function generateAndInsertImages({
 
         const comfySettings = cloneSettingsObject(getSettings());
         const sharedSettingsSnapshot = cloneSettingsObject(getSharedDrawSettings());
-        if (comfySettings.useImageBackendJobs === true && !promptOverride.trim()) {
+        if (!selection && comfySettings.useImageBackendJobs === true && !promptOverride.trim()) {
             job.phase = 'submitting';
             return await submitProviderDrawRun({
                 ctx,
@@ -4768,14 +4775,20 @@ export async function generateAndInsertImages({
             // 换了楼层/分支就不再重试：这里会抛出原有的“原文或分支已变化”。
             if (retryNumber) resolveFloorImageJobTarget(job, getContext());
             const built = await buildTasksFromMessage({
-                message, messageId: resolvedMessageId, signal, promptOverride, negativePromptOverride, onStateChange,
+                message, messageId: resolvedMessageId, signal, promptOverride, negativePromptOverride, onStateChange, selection,
             });
             if (signal.aborted) throw new Error('已取消');
-            return { ...built, tasks: bindScenePlanSource(built.tasks, built.sceneSource, normalizeMessageSceneSourceText(message.mes)) };
+            return {
+                ...built,
+                tasks: selection
+                    ? bindSelectionPlacement(built.tasks, selection)
+                    : bindScenePlanSource(built.tasks, built.sceneSource, normalizeMessageSceneSourceText(message.mes)),
+            };
         }, { maxRetries: sharedSettingsSnapshot.plannerMaxRetries, signal, onStateChange });
         return await runPreparedComfySlots({ ctx, message, messageId: resolvedMessageId,
             sourceText: message.mes, tasks, settings: comfySettings,
-            paramsOverride, promptOverride, negativePromptOverride, job, onStateChange });
+            paramsOverride, promptOverride, negativePromptOverride, job, onStateChange,
+            manual: selection?.manual === true });
     } catch (error) {
         failFloorImageJob(job, error);
         throw error;

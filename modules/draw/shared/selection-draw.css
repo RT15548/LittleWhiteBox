@@ -1,0 +1,101 @@
+/* Native selection-draw floating capsule */
+
+.xb-sel-draw-bar {
+    position: fixed;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: 30px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(20, 22, 28, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #f3f5f8;
+    font-size: 12px;
+    line-height: 1;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+    opacity: 0;
+    transform: translateY(3px) scale(0.97);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    pointer-events: none;
+}
+
+.xb-sel-draw-bar.is-visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+}
+
+.xb-sel-draw-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.xb-sel-draw-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.xb-sel-draw-btn:active {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.xb-sel-draw-btn-primary {
+    background: rgba(124, 156, 255, 0.22);
+    color: #dbe6ff;
+}
+
+.xb-sel-draw-btn-primary:hover {
+    background: rgba(124, 156, 255, 0.34);
+    color: #ffffff;
+}
+
+.xb-sel-draw-btn-close {
+    width: 22px;
+    padding: 0;
+    opacity: 0.72;
+}
+
+.xb-sel-draw-btn-close:hover {
+    opacity: 1;
+}
+
+.xb-sel-draw-sep {
+    width: 1px;
+    height: 13px;
+    background: rgba(255, 255, 255, 0.16);
+    flex: 0 0 auto;
+}
+
+.xb-sel-draw-bar.is-touch {
+    height: 32px;
+    padding: 0 6px;
+}
+
+.xb-sel-draw-bar.is-touch .xb-sel-draw-btn {
+    height: 24px;
+    padding: 0 9px;
+}
+
+.xb-sel-draw-bar.is-touch .xb-sel-draw-btn-close {
+    width: 24px;
+    padding: 0;
+}

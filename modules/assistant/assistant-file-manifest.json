@@ -3639,7 +3639,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/providers/comfyui/comfy-draw.js",
       "relativePath": "modules/draw/providers/comfyui/comfy-draw.js",
       "extension": ".js",
-      "sizeBytes": 221210
+      "sizeBytes": 221715
     },
     {
       "source": "littlewhitebox",
@@ -3688,7 +3688,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/providers/multimodal/chat-runtime.js",
       "relativePath": "modules/draw/providers/multimodal/chat-runtime.js",
       "extension": ".js",
-      "sizeBytes": 24377
+      "sizeBytes": 24721
     },
     {
       "source": "littlewhitebox",
@@ -3758,7 +3758,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/providers/multimodal/planning.js",
       "relativePath": "modules/draw/providers/multimodal/planning.js",
       "extension": ".js",
-      "sizeBytes": 4568
+      "sizeBytes": 4665
     },
     {
       "source": "littlewhitebox",
@@ -3996,7 +3996,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/providers/novelai/novel-draw.js",
       "relativePath": "modules/draw/providers/novelai/novel-draw.js",
       "extension": ".js",
-      "sizeBytes": 259655
+      "sizeBytes": 260365
     },
     {
       "source": "littlewhitebox",
@@ -4262,7 +4262,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/providers/sd-webui/sd-draw.js",
       "relativePath": "modules/draw/providers/sd-webui/sd-draw.js",
       "extension": ".js",
-      "sizeBytes": 148726
+      "sizeBytes": 149247
     },
     {
       "source": "littlewhitebox",
@@ -4843,7 +4843,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/draw-common.js",
       "relativePath": "modules/draw/shared/draw-common.js",
       "extension": ".js",
-      "sizeBytes": 67626
+      "sizeBytes": 68294
     },
     {
       "source": "littlewhitebox",
@@ -5743,6 +5743,27 @@
     },
     {
       "source": "littlewhitebox",
+      "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/selection-draw.css",
+      "relativePath": "modules/draw/shared/selection-draw.css",
+      "extension": ".css",
+      "sizeBytes": 2076
+    },
+    {
+      "source": "littlewhitebox",
+      "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/selection-draw.js",
+      "relativePath": "modules/draw/shared/selection-draw.js",
+      "extension": ".js",
+      "sizeBytes": 18790
+    },
+    {
+      "source": "littlewhitebox",
+      "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/selection-locate.js",
+      "relativePath": "modules/draw/shared/selection-locate.js",
+      "extension": ".js",
+      "sizeBytes": 16996
+    },
+    {
+      "source": "littlewhitebox",
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/sequential-image-batch.js",
       "relativePath": "modules/draw/shared/sequential-image-batch.js",
       "extension": ".js",
@@ -6580,6 +6601,13 @@
       "relativePath": "modules/draw/shared/tests/scene-source-retry.test.js",
       "extension": ".js",
       "sizeBytes": 5162
+    },
+    {
+      "source": "littlewhitebox",
+      "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/draw/shared/tests/selection-locate.test.js",
+      "relativePath": "modules/draw/shared/tests/selection-locate.test.js",
+      "extension": ".js",
+      "sizeBytes": 6748
     },
     {
       "source": "littlewhitebox",
@@ -22364,7 +22392,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/plugin-entry.js",
       "relativePath": "plugin-entry.js",
       "extension": ".js",
-      "sizeBytes": 61398
+      "sizeBytes": 63076
     },
     {
       "source": "littlewhitebox",
@@ -23015,7 +23043,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/settings.html",
       "relativePath": "settings.html",
       "extension": ".html",
-      "sizeBytes": 37204
+      "sizeBytes": 38440
     },
     {
       "source": "littlewhitebox",

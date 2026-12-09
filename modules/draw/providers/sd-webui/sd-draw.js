@@ -27,6 +27,7 @@ import { generateAndParseScenePlan, prepareScenePlannerInput } from "../../share
 import { createSceneSource, normalizeMessageSceneSourceText } from "../../shared/scene-source.js";
 import { stripDrawImageSlots } from "../../shared/image-marker-syntax.js";
 import { bindScenePlanSource } from "../../shared/scene-placement.js";
+import { bindSelectionPlacement } from "../../shared/selection-locate.js";
 import { retryScenePlanning } from "../../shared/planner-retry.js";
 import { WorldbookProcessor } from "../../shared/worldbook-processor.js";
 import {
@@ -2447,14 +2448,17 @@ async function buildSdScenePlannerOptions({
     onStateChange,
     providerSettings,
     sharedSettings,
+    selection = null,
 }) {
     await loadSharedDrawSettings();
 
     const sharedDrawSettings = sharedSettings || getSharedDrawSettings();
     const sdSettings = providerSettings || getSettings();
-    const sourceText = stripImageMarkers
-        ? normalizeMessageSceneSourceText(message.mes)
-        : String(message.mes || '');
+    const sourceText = selection
+        ? selection.analysisText
+        : (stripImageMarkers
+            ? normalizeMessageSceneSourceText(message.mes)
+            : String(message.mes || ''));
     const filterRules = sharedDrawSettings.messageFilterRules?.length
         ? sharedDrawSettings.messageFilterRules
         : DEFAULT_MESSAGE_FILTER_RULES;
@@ -2487,7 +2491,7 @@ async function buildSdScenePlannerOptions({
             promptDefaults: DEFAULT_PROMPT_CONFIG,
             worldbookEntries,
             // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
-            maxImages: resolveEffectiveMaxImages(sdSettings, preset),
+            maxImages: selection?.maxImages || resolveEffectiveMaxImages(sdSettings, preset),
             maxCharactersPerImage: preset.maxCharactersPerImage || 0,
             plannerProfile: SD_PLANNER_PROFILE,
             plannerRetry: { maxRetries: sharedDrawSettings.plannerMaxRetries },
@@ -2497,7 +2501,7 @@ async function buildSdScenePlannerOptions({
     };
 }
 
-async function buildTasksFromMessage({ message, messageId, signal, promptOverride = '', useWorldbook = true, stripImageMarkers = true, onStateChange }) {
+async function buildTasksFromMessage({ message, messageId, signal, promptOverride = '', useWorldbook = true, stripImageMarkers = true, onStateChange, selection = null }) {
     if (promptOverride.trim()) {
         return {
             tasks: [{
@@ -2516,6 +2520,7 @@ async function buildTasksFromMessage({ message, messageId, signal, promptOverrid
         useWorldbook,
         stripImageMarkers,
         onStateChange,
+        selection,
     });
     const tasks = await generateAndParseScenePlan(plannerOptions);
 
@@ -3120,6 +3125,7 @@ async function runPreparedSdSlots(input) {
             ctx, message, messageId, sourceText, tasks, metadata, swipeIndex: input.swipeIndex,
             nativeMessage: input.nativeMessage, onPrepared: input.onPrepared, placementSource: input.placementSource, filePrefix: imageFilePrefix("sd-webui"),
             backend: settings.useImageBackendJobs === true,
+            manual: input.manual === true,
             signal: job.controller.signal, onStateChange, onPlacement: input.onPlacement,
             run: handlers => runSdImageBatch({
                 ...handlers, requests, compiledBatch, generationConfig: settings,
@@ -3138,6 +3144,7 @@ export async function generateAndInsertImages({
     paramsOverride = {},
     onStateChange,
     automatic = false,
+    selection = null,
 } = {}) {
     let resolvedMessageId = Number.isFinite(Number(messageId)) ? Number(messageId) : findLastAIMessageId();
     if (resolvedMessageId < 0) throw new Error('未找到可出图的 AI 消息');
@@ -3157,7 +3164,7 @@ export async function generateAndInsertImages({
 
         const sdSettings = cloneSettingsObject(getSettings());
         const sharedSettingsSnapshot = cloneSettingsObject(getSharedDrawSettings());
-        if (sdSettings.useImageBackendJobs === true && !promptOverride.trim()) {
+        if (!selection && sdSettings.useImageBackendJobs === true && !promptOverride.trim()) {
             job.phase = 'submitting';
             return await submitProviderDrawRun({
                 ctx,
@@ -3204,13 +3211,20 @@ export async function generateAndInsertImages({
                 promptOverride,
                 negativePromptOverride,
                 onStateChange,
+                selection,
             });
             if (signal.aborted) throw new Error('已取消');
-            return { ...built, tasks: bindScenePlanSource(built.tasks, built.sceneSource, normalizeMessageSceneSourceText(message.mes)) };
+            return {
+                ...built,
+                tasks: selection
+                    ? bindSelectionPlacement(built.tasks, selection)
+                    : bindScenePlanSource(built.tasks, built.sceneSource, normalizeMessageSceneSourceText(message.mes)),
+            };
         }, { maxRetries: sharedSettingsSnapshot.plannerMaxRetries, signal, onStateChange });
         return await runPreparedSdSlots({ ctx, message, messageId: resolvedMessageId,
             sourceText: message.mes, tasks, settings: sdSettings,
-            paramsOverride, promptOverride, negativePromptOverride, job, onStateChange });
+            paramsOverride, promptOverride, negativePromptOverride, job, onStateChange,
+            manual: selection?.manual === true });
     } catch (error) {
         failFloorImageJob(job, error);
         throw error;

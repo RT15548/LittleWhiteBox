@@ -15,9 +15,11 @@ import { createSandboxToolHost } from '../../shared/custom-tool-sandbox.js';
 const plannerRetry = shared => ({ maxRetries: shared.plannerMaxRetries });
 
 export async function buildPlannerOptions(provider, { message, settings, sharedSettings, signal, onStateChange,
-    useWorldbook = true, stripImageMarkers = true, ...input }) {
+    useWorldbook = true, stripImageMarkers = true, selection = null, ...input }) {
     const shared = sharedSettings || await loadSharedDrawSettings();
-    const text = stripImageMarkers ? normalizeMessageSceneSourceText(message.mes) : String(message.mes || '');
+    const text = selection
+        ? selection.analysisText
+        : (stripImageMarkers ? normalizeMessageSceneSourceText(message.mes) : String(message.mes || ''));
     const sceneSource = createSceneSource(text, { filterRules: shared.messageFilterRules?.length ? shared.messageFilterRules : DEFAULT_MESSAGE_FILTER_RULES });
     const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(shared));
     const worldbookEntries = useWorldbook && shared.worldbooks?.enabled && shared.worldbooks.uploadedBooks?.length
@@ -29,7 +31,7 @@ export async function buildPlannerOptions(provider, { message, settings, sharedS
     return { sceneSource, plannerOptions: {
         ...naturalPlannerOptions(provider, settings, input), sceneSource, presentCharacters, worldbookEntries,
         useWorldInfo: useWorldbook && shared.useWorldInfo,
-        maxImages: resolveEffectiveMaxImages(settings, getActiveParamsPreset(settings)),
+        maxImages: selection?.maxImages || resolveEffectiveMaxImages(settings, getActiveParamsPreset(settings)),
         timeout: settings.timeout, plannerRetry: plannerRetry(shared), signal,
         onDiagnosticUpdate: diagnostic => onStateChange?.('llm', toScenePlannerProgress(diagnostic)),
     } };

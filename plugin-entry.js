@@ -62,6 +62,7 @@ import { createDrawPublicApi } from './modules/draw/shared/public-api.js';
 import { capturePublicGallery } from './modules/draw/shared/public-gallery.js';
 import { setupDrawGenerateInterceptor } from "./modules/draw/shared/draw-common.js";
 import { startGroupPresetWatcher, stopGroupPresetWatcher } from "./modules/draw/shared/character-group-presets-runtime.js";
+import { initSelectionDraw, cleanupSelectionDraw } from "./modules/draw/shared/selection-draw.js";
 import { startImageJobRecovery, stopImageJobRecovery } from "./modules/draw/shared/image-job-recovery-runtime.js";
 import {
     checkGeneratedImageCache as checkGeneratedImageCacheRuntime,
@@ -111,6 +112,7 @@ extension_settings[EXT_ID] = extension_settings[EXT_ID] || {
     storySummary: { enabled: true },
     storyOutline: { enabled: false },
     drawProvider: 'disabled',
+    selectionDrawEnabled: true,
     novelDraw: { enabled: false },
     tts: { enabled: false },
     enaPlanner: { enabled: false },
@@ -238,11 +240,36 @@ function migrateDrawProviderSettings(targetSettings) {
     return changed;
 }
 
+function isSelectionDrawFeatureEnabled() {
+    return isXiaobaixEnabled
+        && normalizeDrawProvider(settings.drawProvider) !== 'disabled'
+        && settings.selectionDrawEnabled !== false;
+}
+
+function syncSelectionDrawLifecycle() {
+    if (!isSelectionDrawFeatureEnabled()) {
+        cleanupSelectionDraw();
+        return;
+    }
+    initSelectionDraw({
+        isEnabled: isSelectionDrawFeatureEnabled,
+        runSelectionDraw: async ({ messageId, selection }) => {
+            const provider = normalizeDrawProvider(settings.drawProvider);
+            const facade = getDrawProviderFacade(provider);
+            if (!facade?.generateAndInsertImages) {
+                throw new Error('当前画图后端尚未就绪，请稍后重试');
+            }
+            return facade.generateAndInsertImages({ messageId, selection });
+        },
+    });
+}
+
 async function cleanupDrawProvider(provider = settings.drawProvider) {
     if (!isXiaobaixEnabled || normalizeDrawProvider(settings.drawProvider) === 'disabled') publicDrawApi.cancelAll();
     clearSharedImageRequestsRuntime();
     // 分组预设的聊天监听是三个画图 provider 共享的，只在这里统一停；切换 provider 时 init 会重新启动。
     try { stopGroupPresetWatcher(); } catch (e) { console.warn({ source: import.meta.url, operation: "cleanupDrawProvider" }, e); }
+    try { cleanupSelectionDraw(); } catch (e) { console.warn({ source: import.meta.url, operation: "cleanupDrawProvider" }, e); }
     const normalized = normalizeDrawProvider(provider);
     if (normalized === 'novelai') {
         try { await cleanupNovelDraw(); } catch (e) { console.warn({ source: import.meta.url, operation: "cleanupDrawProvider" }, e); }
@@ -273,6 +300,7 @@ async function initActiveDrawProvider() {
         // 分组预设不依赖画图设置页能否初始化；切换完成后只为当前后端监听。
         if (isXiaobaixEnabled && provider === settings.drawProvider && provider !== 'disabled') {
             try { startGroupPresetWatcher(); } catch (e) { console.error('[LittleWhiteBox] 启动分组预设监听失败:', e); }
+            try { syncSelectionDrawLifecycle(); } catch (e) { console.error('[LittleWhiteBox] 启动划词补图失败:', e); }
         }
     }
 }
@@ -951,6 +979,15 @@ async function setupSettings() {
                 syncFeatureActionButtons();
                 syncTauriTavernEnabledState();
             }, { source: import.meta.url, operation: "callback" }));
+
+        $("#xiaobaix_selection_draw_enabled")
+            .prop("checked", settings.selectionDrawEnabled !== false)
+            .on("change", function () {
+                settings.selectionDrawEnabled = $(this).prop("checked");
+                extension_settings[EXT_ID].selectionDrawEnabled = settings.selectionDrawEnabled;
+                saveSettingsDebounced();
+                syncSelectionDrawLifecycle();
+            });
         syncFeatureActionButtons();
 
         // variables mode selector
