@@ -135,6 +135,7 @@ function evidenceItem(row, evidenceLane, temporal) {
 export async function selectL1Evidence(parents, data, options = {}) {
     const query = unitVector(options.queryVector);
     const lexical = new Map((options.lexicalScores || []).map(item => [item.chunkId, Number(item.score) || 0]));
+    const blockedFloors = new Set(options.blockedFloors);
     const rowsByFloor = new Map();
     const selectedIds = new Set();
     const parentIds = new Set();
@@ -173,6 +174,7 @@ export async function selectL1Evidence(parents, data, options = {}) {
     let scanned = 0;
     for (const [floor, chunks] of data.chunksByFloor) {
         await checkpoint();
+        if (floor >= (options.blockedFromFloor ?? Infinity) || blockedFloors.has(floor)) continue;
         if (Number.isInteger(options.hiddenThrough) && floor > options.hiddenThrough) continue;
         if (!sourceFloors.has(floor) && !ranges.some(range => floor >= range.start && floor <= range.end)) continue;
         const rows = [];

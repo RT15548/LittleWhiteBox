@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "kind": "exchange",
+      "id": "sample:exchange",
+      "at": 1796962542283,
+      "coins": 100
+    },
+    {
+      "kind": "transfer",
+      "id": "sample:transfer",
+      "at": 1796962542285,
+      "quantity": "5000000000"
+    },
+    {
+      "kind": "order",
+      "id": "sample:buy",
+      "at": 1000,
+      "order": {
+        "id": "sample:buy",
+        "at": 1000,
+        "market": "spot",
+        "side": "buy",
+        "intent": "open",
+        "type": "market",
+        "price": "5000000000000",
+        "quantity": "10000",
+        "leverage": 5
+      }
+    },
+    {
+      "kind": "fill",
+      "id": "sample:buy:fill:1",
+      "at": 1000,
+      "orderId": "sample:buy",
+      "quantity": "10000",
+      "price": "5000000000000",
+      "maker": false
+    }
+  ]
+}

@@ -7,14 +7,14 @@ const ACTIONS = Object.freeze({ ...UPDATE_BUTTONS, details: UPDATE_BUTTONS.resul
 export const COPY = Object.freeze({
     ...ACTIONS,
     title: '变量 2.0', resultTitle: '变量更新结果',
-    close: '关闭', source: '更新模型', pluginUpdate: '插件更新', auto: '回复后自动更新',
-    sources: { main: '小白助手 · 主助手 API', delegate: '小白助手 · 分身 API' },
+    close: '关闭', source: AGENT_API_COPY.execution, pluginUpdate: '插件更新', auto: '回复后自动更新',
+    sources: AGENT_API_LABELS,
     noChat: '请先进入角色卡', noReply: '请先生成一条 AI 回复',
     enable: '请在变量控制中启用变量管理，并选择 2.0',
     unavailable: '请先启用并配置 Agent API',
     ...CONTEXT_COPY,
     help: [
-        ['插件更新', `回复完成后，插件另请一个模型读这段回复并更新变量。不勾选自动时，点 AI 回复下方的「${ACTIONS.update}」。模型的 API 在「扩展程序 → 小白X → 数据互动 → 小白助手」的齿轮中配置。`],
+        ['插件更新', `回复完成后，插件另请一个模型读这段回复并更新变量。不勾选自动时，点 AI 回复下方的「${ACTIONS.update}」。`],
         ['正文顺带更新', '有的卡让写正文的 AI 在回复末尾写 <state>，变量随回复一起更新。这样的楼层插件不会再更新一遍。'],
     ],
     authorTitle: '做卡',
@@ -31,3 +31,4 @@ export const COPY = Object.freeze({
     failedSave: '变量状态保存失败，请重试保存，不要重复更新',
     saveUnconfirmed: '未能确认这次变量更新已保存到酒馆', initialValue: '初始值',
 });
+import { AGENT_API_LABELS, AGENT_API_COPY } from '../../agent-core/api-roles.js';

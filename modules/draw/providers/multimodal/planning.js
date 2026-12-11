@@ -1,5 +1,6 @@
 import { buildScenePlannerTask, generateAndParseScenePlan } from '../../shared/scene-planner.js';
 import { createSceneSource, normalizeMessageSceneSourceText } from '../../shared/scene-source.js';
+import { prepareChatSceneSelection } from '../../shared/scene-selection.js';
 import { detectPresentCharacters, DEFAULT_MESSAGE_FILTER_RULES, toScenePlannerProgress } from '../../shared/draw-common.js';
 import { characterLibraryFromSettings } from '../../shared/character-library.js';
 import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw-settings.js';
@@ -15,10 +16,12 @@ import { createSandboxToolHost } from '../../shared/custom-tool-sandbox.js';
 const plannerRetry = shared => ({ maxRetries: shared.plannerMaxRetries });
 
 export async function buildPlannerOptions(provider, { message, settings, sharedSettings, signal, onStateChange,
-    useWorldbook = true, stripImageMarkers = true, ...input }) {
+    useWorldbook = true, stripImageMarkers = true, selection, ...input }) {
     const shared = sharedSettings || await loadSharedDrawSettings();
+    const filterRules = shared.messageFilterRules?.length ? shared.messageFilterRules : DEFAULT_MESSAGE_FILTER_RULES;
+    const selected = selection && prepareChatSceneSelection(message.mes, selection, filterRules);
     const text = stripImageMarkers ? normalizeMessageSceneSourceText(message.mes) : String(message.mes || '');
-    const sceneSource = createSceneSource(text, { filterRules: shared.messageFilterRules?.length ? shared.messageFilterRules : DEFAULT_MESSAGE_FILTER_RULES });
+    const sceneSource = selected ? selected.fullSource : createSceneSource(text, { filterRules });
     const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(shared));
     const worldbookEntries = useWorldbook && shared.worldbooks?.enabled && shared.worldbooks.uploadedBooks?.length
         ? new WorldbookProcessor().processFromEntries({
@@ -26,7 +29,7 @@ export async function buildPlannerOptions(provider, { message, settings, sharedS
             contextText: `${sceneSource.content} ${presentCharacters.map(character => character.name).join(' ')}`,
             keywordFilterMode: shared.worldbooks.keywordFilterMode || 'auto',
         }) : null;
-    return { sceneSource, plannerOptions: {
+    return { sceneSource, selected, plannerOptions: {
         ...naturalPlannerOptions(provider, settings, input), sceneSource, presentCharacters, worldbookEntries,
         useWorldInfo: useWorldbook && shared.useWorldInfo,
         maxImages: resolveEffectiveMaxImages(settings, getActiveParamsPreset(settings)),

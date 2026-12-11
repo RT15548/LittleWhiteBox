@@ -8,7 +8,7 @@ export { analyzeJavaScriptApiRequest } from './jsapi-analysis.js';
 
 const VERIFY_EFFECTS = 'Earlier operations may have completed; inspect their outcome before retrying.';
 
-export async function runJavaScriptApi({ code = '', purpose = '', expectedOutput = '', manifest = {}, ctx = {}, st = {}, signal } = {}) {
+export async function runJavaScriptApi({ code = '', purpose = '', manifest = {}, ctx = {}, st = {}, signal } = {}) {
     code = String(code).trim();
     const analysis = analyzeJavaScriptApiRequest({ code, manifest });
     const { requestKind, usedApis, calledApis, calledApiSemantics, validationErrors } = analysis;
@@ -17,7 +17,7 @@ export async function runJavaScriptApi({ code = '', purpose = '', expectedOutput
         execution: { isError: !ok, errorCode: '', errorMessage: '', isAborted: false, abortReason: '',
             unavailableApis: [], validationErrors: [], ...execution }, ...fields,
     });
-    const missing = Object.entries({ code, purpose, expectedOutput }).filter(([, value]) => !String(value).trim()).map(([name]) => name);
+    const missing = Object.entries({ code, purpose }).filter(([, value]) => !String(value).trim()).map(([name]) => name);
     if (missing.length || validationErrors.length) {
         return receipt(false, { executed: false }, { errorCode: 'jsapi_validation_failed',
             validationErrors: [...(missing.length ? [`Missing fields: ${missing.join(', ')}`] : []), ...validationErrors] });

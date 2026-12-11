@@ -8,26 +8,26 @@ import { runJavaScriptApi } from '../runtime-src/jsapi-runtime.js';
 
 const manifest = JSON.parse(await readFile(new URL('../st-jsapi-manifest.json', import.meta.url), 'utf8'));
 const tool = (name, args) => ({ text: '', toolCalls: [{ id: name, name, arguments: JSON.stringify(args) }] });
-const js = code => tool(TOOL_NAMES.RUN_JAVASCRIPT_API, { code, purpose: 'Isolated permission check', expectedOutput: 'Fixture result' });
+const js = code => tool(TOOL_NAMES.RUN_JAVASCRIPT_API, { code, purpose: 'Isolated permission check' });
 const done = { text: 'Finished.', toolCalls: [] };
 const operations = () => [
     tool(TOOL_NAMES.RUN_SLASH_COMMAND, { command: '/echo fixture' }),
-    js('return ctx.chatMetadata.count;'),
-    js('ctx.chatMetadata.count += 1; return ctx.chatMetadata.count;'),
+    js('const ctx = getContext(); return ctx.chatMetadata.count;'),
+    js('const ctx = getContext(); ctx.chatMetadata.count += 1; return await ctx.saveMetadata();'),
     js('return globalThis.Math.max(1, 2);'),
     done,
 ];
 
-function harness(t, { mode, role = 'main', approve = true, nextMode }) {
+function harness(t, { mode, role = 'main', approve = true, nextMode, steps = operations() }) {
     t.mock.method(console, 'info', () => {});
     t.mock.method(globalThis, 'fetch', async () => Response.json(manifest));
     const run = { id: 'permissions', controller: new AbortController(), toolRequestIds: new Set(), workspaceBaseline: [] };
     const state = { permissionMode: mode, activeRun: run, messages: [{ role: 'user', content: 'Inspect the isolated fixture.' }], archivedTurnCount: 0,
     };
     const approvals = [], dispatched = [], requests = [], pendingApprovals = new Map(), pendingToolCalls = new Map();
-    const ctx = { chatMetadata: { count: 0 } };
-    const queues = { main: role === 'main' ? operations() : [tool(TOOL_NAMES.DELEGATE_RUN, { task: 'Inspect fixture' }), done],
-        delegate: role === 'delegate' ? operations() : [] };
+    const ctx = { chatMetadata: { count: 0 }, saveMetadata: t.mock.fn(() => 'saved') };
+    const queues = { main: role === 'main' ? steps : [tool(TOOL_NAMES.DELEGATE_RUN, { task: 'Inspect fixture' }), done],
+        delegate: role === 'delegate' ? steps : [] };
     let sequence = 0;
     const runtime = createAssistantRuntime({
         state, TOOL_NAMES, pendingApprovals, pendingToolCalls,
@@ -69,6 +69,24 @@ function harness(t, { mode, role = 'main', approve = true, nextMode }) {
     return { state, approvals, dispatched, requests, ctx, start: () => runtime.runAssistantLoop(run) };
 }
 
+// 无目的的保存请求必须退回模型，不打断用户或执行保存（错误确认、数据被改）。
+test('missing and whitespace-only purposes are rejected before approval or dispatch', async t => {
+    const code = 'return await getContext().saveMetadata();';
+    const h = harness(t, { mode: 'default', steps: [
+        tool(TOOL_NAMES.RUN_JAVASCRIPT_API, { code }),
+        tool(TOOL_NAMES.RUN_JAVASCRIPT_API, { code, purpose: ' \t\u3000' }), done,
+    ] });
+    await h.start();
+    assert.equal(h.approvals.length, 0);
+    assert.equal(h.dispatched.length, 0);
+    const receipts = h.requests.at(-1).messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
+    assert.equal(receipts.length, 2);
+    for (const receipt of receipts) {
+        assert.equal(receipt.executed, false);
+        assert.equal(receipt.issues[0].path, 'purpose');
+    }
+});
+
 // 验收：默认权限确认修改和未知调用，完全权限直接执行；代价：越权执行或审批风暴。
 test('execution mode governs slash and JS for main and delegate', async t => {
     for (const role of ['main', 'delegate']) for (const mode of ['default', 'full']) {
@@ -90,8 +108,10 @@ test('decline prevents dispatch and switching to default requires confirmation o
     await declined.start();
     assert.equal(declined.dispatched.length, 1); // Only the recognized read.
     assert.equal(declined.ctx.chatMetadata.count, 0);
+    assert.equal(declined.ctx.saveMetadata.mock.callCount(), 0);
     const switched = harness(t, { mode: 'full', nextMode: 'default' });
     await switched.start();
     assert.equal(switched.approvals.length, 2); // Effect and unresolved call after switching.
     assert.equal(switched.ctx.chatMetadata.count, 1);
+    assert.equal(switched.ctx.saveMetadata.mock.callCount(), 1);
 });

@@ -21,6 +21,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const host = globalThis.__maintenanceChatLifecycleTest = {};
 const shims = {
     'extensions.js': 'export const getContext=()=>globalThis.__maintenanceChatLifecycleTest.context;',
+    'memory-context.js': 'export const getContext=()=>globalThis.__maintenanceChatLifecycleTest.context;',
     'script.js': 'export let chat_metadata=globalThis.__maintenanceChatLifecycleTest.metadata; export function reload(){chat_metadata=globalThis.__maintenanceChatLifecycleTest.metadata;} export const getRequestHeaders=()=>({});',
     'modules/story-summary/data/store.js': 'export const getSummaryStore=()=>globalThis.__maintenanceChatLifecycleTest.metadata.extensions.LittleWhiteBox.storySummary;',
     'modules/story-summary/data/config.js': 'export const getSummaryPanelConfig=()=>globalThis.__maintenanceChatLifecycleTest.config;',

@@ -5,7 +5,7 @@ import { compileDefinition } from '../definition/compile.js';
 import { equipmentExample } from '../definition/example.js';
 import { initialize, settle } from '../engine/settle.js';
 import { buildDescriptionView, buildUpdateView } from '../model/views.js';
-import { getInputSchema, getTools } from '../model/tools.js';
+import { getInputSchema, getTools, writeExample } from '../model/tools.js';
 import { buildUpdateTask } from '../model/prompts.js';
 import { APPROVAL, GUIDE_RESULT, HANDOFF, MANUSCRIPT_RESULT, REQUIREMENTS_RESULT, WORK_REQUIREMENTS } from '../../updater/handoff.js';
 import { correctionTask } from '../../updater/correction.js';
@@ -65,6 +65,57 @@ test('K9: V5 exchanges are sendable to DeepSeek with provider-default thinking',
     const replayed = bodies[0].messages.filter(message => message.tool_calls);
     assert.equal(replayed.length, 4);
     for (const message of replayed) {assert.ok(message.reasoning_content?.trim());}
+});
+
+test('the simplified wire example submits a real operation and settlement survives reload', async t => {
+    const bundle = equipmentExample(), host = fixture(), compiled = compileDefinition(bundle);
+    accepted(await host.service.enable(bundle));
+    const state = host.saved().state;
+    const task = buildUpdateTask(compiled, state, { messages: [] }, 'after', { example: await writeExample(compiled, state, 'after') });
+    const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: {
+        provider: 'openai-compatible', model: 'fixture', apiKey: 'offline-fixture',
+        baseUrl: 'https://offline.invalid', toolMode: 'native-simple', maxTokens: 128,
+    } } });
+    const { api } = createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => agentCore });
+    const preview = (await api.previewWireTools!(task))!;
+    let requests = 0;
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+        const request = new Request(input, init);
+        assert.equal(new URL(request.url).hostname, 'offline.invalid');
+        requests++;
+        const body = await request.json();
+        assert.deepEqual(body.tools, preview);
+        const declaration = body.tools.find((tool: { function: { name: string } }) => tool.function.name === 'write');
+        const example = JSON.parse(declaration.function.description.split('\n').at(-1));
+        return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
+            tool_calls: [{ id: 'example', type: 'function', function: { name: 'write', arguments: JSON.stringify(example) } }],
+        } }] });
+    });
+    const session = await api.openSession();
+    t.after(() => session.dispose());
+    const result = await session.chat(task);
+    assert.equal(result.completion, 'complete');
+    assert.deepEqual(result.toolCalls.map(call => call.name), ['write']);
+    const { state: batch } = JSON.parse(result.toolCalls[0].arguments);
+    const saves = host.counts().saves;
+    accepted(await host.service.apply(batch));
+    assert.equal(requests, 1);
+    assert.equal(host.counts().saves, saves + 1);
+    const saved = host.saved();
+    const restored = fixture();
+    restored.load(saved);
+    assert.equal((restored.saved().state as { hero: { health: number } }).hero.health, 79);
+});
+
+// A model-visible example must settle on this card, including its current
+// limits. An unusable example must not invite an unnecessary correction call.
+test('a legal starting state at its lower bound gets no invalid damage example', async () => {
+    const bundle = equipmentExample();
+    const hero = (bundle.definition.schema as { properties: { hero: { properties: { health: { minimum: number } } } } }).properties.hero;
+    hero.properties.health.minimum = 1;
+    (bundle.definition.initial.hero as JsonObject).health = 1;
+    const compiled = compileDefinition(bundle), state = accepted(await initialize(compiled)).state;
+    assert.equal(await writeExample(compiled, state, 'after'), undefined);
 });
 
 // K2/K9: provider-compatible paths retain their shape; forbidden writes publish nothing

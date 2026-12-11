@@ -1,3 +1,5 @@
+import { DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
+
 export const EVENT_MEMORY_ROLES = Object.freeze([
     '状态变化',
     '约定承诺',
@@ -6,7 +8,7 @@ export const EVENT_MEMORY_ROLES = Object.freeze([
     '具体经历',
 ]);
 
-const EVENT_FIELDS = ['id', 'title', 'timeLabel', 'summary', 'participants', 'causedBy', '_addedAt'];
+const EVENT_FIELDS = ['id', 'title', 'timeLabel', 'summary', 'participants', 'causedBy', '_addedAt', DREAM_EVENT_SOURCE_KEY];
 
 /** Canonical participants/cause lists at both write and stored-data boundaries. */
 export function normalizeEventStringArray(value) {

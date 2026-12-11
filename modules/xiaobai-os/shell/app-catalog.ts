@@ -44,6 +44,7 @@ const importers: Readonly<Record<string, () => Promise<ComponentModule>>> = Obje
     wallet: () => import('../apps/wallet/ui/WalletApp.vue'),
     shop: () => import('../apps/shop/ui/ShopApp.vue'),
     bank: () => import('../apps/bank/ui/BankApp.vue'),
+    'crypto-trading': () => import('../apps/crypto-trading/ui/TradingApp.vue'),
     game: () => import('../apps/game/ui/GameApp.vue'),
     map: () => import('../apps/map/ui/MapApp.vue'),
     messages: () => import('../apps/messages/ui/MessagesApp.vue'),

@@ -15,6 +15,10 @@ function buildDisplayMetadata(artifact = {}) {
     if (artifact.providerMetadata && typeof artifact.providerMetadata === 'object') {
         metadata.providerMetadata = cloneJson(artifact.providerMetadata);
     }
+    if (artifact.easterEgg === true) {
+        metadata.easterEgg = true;
+        metadata.title = String(artifact.task?.title || '');
+    }
     return metadata;
 }
 

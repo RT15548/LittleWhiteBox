@@ -40,8 +40,7 @@ function effortCapability(profileId, modes, values, defaultValue, options = {}) 
             values,
             defaultValue,
         },
-        outputModes: options.outputModes,
-        temperatureOmitModes: options.temperatureOmitModes,
+        ...options,
     });
 }
 
@@ -104,8 +103,62 @@ const ANTHROPIC_LATEST = effortCapability(
     ['inherit', 'on', 'off'],
     ['low', 'medium', 'high', 'xhigh', 'max'],
     'high',
-    { temperatureOmitModes: OMIT_TEMPERATURE_ALWAYS },
+    { temperatureOmitModes: OMIT_TEMPERATURE_ALWAYS, thinkingOffType: 'disabled' },
 );
+const ANTHROPIC_4_6 = effortCapability(
+    ANTHROPIC_LATEST.profileId, ANTHROPIC_LATEST.modes,
+    ANTHROPIC_LATEST.intensity.values.filter(value => value !== 'xhigh'), ANTHROPIC_LATEST.intensity.defaultValue,
+    { temperatureOmitModes: OMIT_TEMPERATURE_WHEN_REASONING, thinkingOffType: ANTHROPIC_LATEST.thinkingOffType },
+);
+const ANTHROPIC_MIN_BUDGET = 1024;
+const ANTHROPIC_MANUAL = freezeCapability({
+    profileId: 'anthropic-manual',
+    modes: ANTHROPIC_LATEST.modes,
+    intensity: { kind: 'budget', defaultValue: ANTHROPIC_MIN_BUDGET, min: ANTHROPIC_MIN_BUDGET, max: '' },
+    temperatureOmitModes: OMIT_TEMPERATURE_WHEN_REASONING,
+    thinkingOffType: ANTHROPIC_LATEST.thinkingOffType,
+});
+const ANTHROPIC_ALWAYS_THINKS = freezeCapability({
+    ...ANTHROPIC_LATEST, modes: ['inherit', 'on'], thinkingOffType: undefined,
+});
+const ANTHROPIC_SONNET_5_5 = freezeCapability({
+    ...ANTHROPIC_LATEST, thinkingOffType: 'between_tools',
+});
+const ANTHROPIC_HAIKU_5_5 = freezeCapability({
+    ...ANTHROPIC_LATEST, intensity: { ...ANTHROPIC_LATEST.intensity, defaultValue: 'medium' },
+});
+const ANTHROPIC_OPUS_5_5 = freezeCapability({
+    ...ANTHROPIC_ALWAYS_THINKS, intensity: ANTHROPIC_HAIKU_5_5.intensity,
+});
+const ANTHROPIC_PRE_THINKING = freezeCapability({
+    ...INHERIT_ONLY, outputModes: ANTHROPIC_LATEST.outputModes,
+    unsupportedReason: '当前 Claude 型号不支持思考。请选择“跟随模型默认”。',
+});
+
+// Native Messages only. Use the model ID for capabilities, without rewriting the
+// model sent to the endpoint (including relay prefixes and Bedrock suffixes).
+function resolveAnthropicCapability(model) {
+    // https://platform.claude.com/docs/en/build-with-claude/thinking#configuring-thinking
+    const modern = model.match(/\bclaude-(opus|sonnet|haiku|fable|mythos)-(preview|\d+)(?:[.-](\d{1,2}))?(?=$|[-:/@])/);
+    const legacy = model.match(/\bclaude-(\d+)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku)(?=$|[-:/@])/);
+    if (!modern && !legacy) return ANTHROPIC_LATEST;
+    const [family, majorText, minorText] = modern ? modern.slice(1) : [legacy[3], legacy[1], legacy[2]];
+    if (family === 'fable' || family === 'mythos') return ANTHROPIC_ALWAYS_THINKS;
+    if (majorText === 'preview') return ANTHROPIC_LATEST;
+    const major = Number(majorText);
+    const minor = Number(minorText ?? 0);
+    if (major < 4) {
+        return major === 3 && minor === 7 && family === 'sonnet' ? ANTHROPIC_MANUAL : ANTHROPIC_PRE_THINKING;
+    }
+    if (major === 4 && minor <= 6) return minor === 6 ? ANTHROPIC_4_6 : ANTHROPIC_MANUAL;
+    if (major === 5 && minor === 5) {
+        if (family === 'sonnet') return ANTHROPIC_SONNET_5_5;
+        if (family === 'haiku') return ANTHROPIC_HAIKU_5_5;
+        return ANTHROPIC_OPUS_5_5;
+    }
+    return ANTHROPIC_LATEST;
+}
+
 const HOST_ANTHROPIC_LATEST = effortCapability(
     'sillytavern-claude-adaptive',
     ['inherit', 'on', 'off'],
@@ -163,7 +216,7 @@ export function resolveReasoningCapability(context = {}) {
         case 'sillytavern-openai-compatible':
             return resolveOpenAICompatibleCapability(model);
         case 'anthropic':
-            return ANTHROPIC_LATEST;
+            return resolveAnthropicCapability(model);
         case 'sillytavern-claude':
             return HOST_ANTHROPIC_LATEST;
         case 'google-vertex':
@@ -182,7 +235,7 @@ export function getReasoningModeOptions(capability = INHERIT_ONLY) {
     return [
         { value: 'inherit', label: '跟随模型默认', disabled: false },
         { value: 'on', label: '开启', disabled: !supportedModes.has('on') },
-        { value: 'off', label: '关闭', disabled: !supportedModes.has('off') },
+        { value: 'off', label: capability.thinkingOffType === 'between_tools' ? '关闭开头思考' : '关闭', disabled: !supportedModes.has('off') },
     ];
 }
 

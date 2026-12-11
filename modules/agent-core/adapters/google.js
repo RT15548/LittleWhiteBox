@@ -99,25 +99,6 @@ function normalizeGoogleContentValue(content, fallbackRole = 'model') {
     return cloned;
 }
 
-function hasThoughtSignaturePart(content) {
-    return !!content?.parts?.some((part) => typeof part?.thoughtSignature === 'string' && part.thoughtSignature);
-}
-
-function hasFunctionCallPart(content) {
-    return !!content?.parts?.some((part) => part?.functionCall?.name);
-}
-
-function getFunctionCallPartKey(part, partIndex, contentIndex = 0) {
-    if (!part?.functionCall?.name) return '';
-    const id = String(part.functionCall.id || '').trim();
-    if (id) return `id:${id}`;
-    return [
-        String(contentIndex),
-        String(part.functionCall.name || ''),
-        String(partIndex),
-    ].join('\u0000');
-}
-
 function mergeGoogleFunctionCallPart(currentPart, incomingPart) {
     const currentCall = currentPart?.functionCall || {};
     const incomingCall = incomingPart?.functionCall || {};
@@ -141,68 +122,24 @@ function mergeGoogleFunctionCallPart(currentPart, incomingPart) {
     };
 }
 
-function buildRepairedStreamedContent(contents = [], streamedText = '') {
-    const normalizedContents = contents
-        .map((content) => normalizeGoogleContentValue(content, 'model'))
-        .filter(Boolean);
-    if (!normalizedContents.length) return null;
-
-    const latestSignedContent = [...normalizedContents]
-        .reverse()
-        .find((content) => hasThoughtSignaturePart(content)) || null;
-    const latestFunctionCallContent = [...normalizedContents]
-        .reverse()
-        .find((content) => hasFunctionCallPart(content)) || null;
-    const baseSourceContent = latestSignedContent || latestFunctionCallContent || normalizedContents[normalizedContents.length - 1];
-    const baseContentIndex = normalizedContents.indexOf(baseSourceContent);
-    const baseContent = cloneJson(baseSourceContent);
-    if (!baseContent?.parts?.length) {
-        return normalizedContents[normalizedContents.length - 1];
+function buildStreamedContentInOrder(contents) {
+    const parts = [];
+    const callPositions = new Map();
+    // SDK history is preferred. If it's missing, replay the stream in order and
+    // merge updates to the same identified call at its first position.
+    for (const content of contents) {
+        for (const part of normalizeGoogleContentValue(content)?.parts || []) {
+            const id = part?.functionCall?.id;
+            if (id && callPositions.has(id)) {
+                const index = callPositions.get(id);
+                parts[index] = mergeGoogleFunctionCallPart(parts[index], part);
+            } else {
+                if (id) callPositions.set(id, parts.length);
+                parts.push(part);
+            }
+        }
     }
-
-    if (latestFunctionCallContent) {
-        const bestFunctionCallParts = new Map();
-        const orderedFunctionCallKeys = [];
-        normalizedContents.forEach((content, contentIndex) => {
-            content.parts.forEach((part, index) => {
-                const key = getFunctionCallPartKey(part, index, contentIndex);
-                if (!key) return;
-                if (!bestFunctionCallParts.has(key)) {
-                    orderedFunctionCallKeys.push(key);
-                }
-                const currentBest = bestFunctionCallParts.get(key);
-                if (!currentBest) {
-                    bestFunctionCallParts.set(key, cloneJson(part));
-                } else {
-                    bestFunctionCallParts.set(key, mergeGoogleFunctionCallPart(currentBest, part));
-                }
-            });
-        });
-
-        const existingKeys = new Set();
-        baseContent.parts = baseContent.parts.map((part, index) => {
-            const key = getFunctionCallPartKey(part, index, baseContentIndex);
-            if (!key) return part;
-            existingKeys.add(key);
-            return bestFunctionCallParts.get(key) || part;
-        });
-
-        orderedFunctionCallKeys.forEach((key) => {
-            if (existingKeys.has(key)) return;
-            baseContent.parts.push(bestFunctionCallParts.get(key));
-            existingKeys.add(key);
-        });
-    }
-
-    const nextText = String(streamedText || '');
-    const preservedNonVisibleParts = baseContent.parts.filter((part) => !(typeof part?.text === 'string' && !part?.thought));
-    baseContent.parts = nextText
-        ? [{ text: nextText }, ...preservedNonVisibleParts]
-        : preservedNonVisibleParts;
-
-    return baseContent.parts.length
-        ? baseContent
-        : normalizedContents[normalizedContents.length - 1];
+    return parts.length ? { role: 'model', parts } : null;
 }
 
 function extractVisibleText(response) {
@@ -410,10 +347,6 @@ function buildProviderPayload(response) {
     return buildProviderPayloadFromContents(content ? [content] : []);
 }
 
-function buildProviderPayloadFromContent(content) {
-    return buildProviderPayloadFromContents(content ? [content] : []);
-}
-
 function getChatHistory(chat) {
     try {
         if (typeof chat?.getHistory === 'function') {
@@ -427,8 +360,7 @@ function getChatHistory(chat) {
         : [];
 }
 
-function getNewModelContentsFromHistory(chat, beforeLength = 0) {
-    const history = getChatHistory(chat);
+function getNewModelContentsFromHistory(history, beforeLength) {
     return history
         .slice(Math.max(0, beforeLength))
         .filter((content) => content?.role === 'model')
@@ -747,7 +679,8 @@ export class GoogleAdapter {
         const internalIdPrefix = `google-tool-${++this.toolCallResponseSequence}`;
         const streamFunctionCalls = this.createStreamAccumulator?.(internalIdPrefix)
             || createStreamFunctionCallAccumulator(internalIdPrefix);
-        let streamedGoogleContent = null;
+        let assembledContent = null;
+        const streamedContents = [];
         const prepared = await this.prepareRequest?.(task.signal);
         const requestConfig = task.signal || prepared || task.fetch
             ? {
@@ -774,8 +707,6 @@ export class GoogleAdapter {
             const thoughtMap = new Map();
             let streamedText = '';
             let lastChunk = null;
-            const streamedContents = [];
-
             for await (const chunk of stream) {
                 lastChunk = chunk;
                 if (chunk?.candidates?.[0]?.finishReason) { finishReason = chunk.candidates[0].finishReason; }
@@ -812,10 +743,10 @@ export class GoogleAdapter {
                 functionCalls: finalFunctionCalls,
             };
             const assembled = streamFunctionCalls.finish?.();
-            if (assembled) finalFunctionCalls = assembled.toolCalls;
-            streamedGoogleContent = assembled?.content || buildRepairedStreamedContent(streamedContents, streamedText)
-                || response?.candidates?.[0]?.content
-                || null;
+            if (assembled) {
+                finalFunctionCalls = assembled.toolCalls;
+                assembledContent = normalizeGoogleContentValue(assembled.content);
+            }
             thoughts = Array.from(thoughtMap.values())
                 .filter(Boolean)
                 .map((value, index) => ({
@@ -833,22 +764,22 @@ export class GoogleAdapter {
         const normalizedToolCalls = shouldUseStreaming
             ? finalFunctionCalls
             : extractFunctionCalls(response, internalIdPrefix);
-        let historyModelContents = getNewModelContentsFromHistory(chat, historyLengthBeforeSend);
-        const assembledContent = shouldUseStreaming && streamFunctionCalls.finish
-            ? normalizeGoogleContentValue(streamedGoogleContent) : null;
         const history = getChatHistory(chat);
-        if (assembledContent || history.some(content => content.role === 'model' && content.parts?.some(isEmptyTextPart))) {
-            // Both live sessions and saved replay use the same cleaned model
-            // contents. Vertex additionally replaces partialArgs with its assembly.
-            if (assembledContent) historyModelContents = [assembledContent];
+        const sdkModelContents = getNewModelContentsFromHistory(history, historyLengthBeforeSend);
+        // A finish-only chunk can make the SDK discard this whole model turn.
+        // Use the same recovered turn for saved replay and a pending tool response.
+        const recovered = assembledContent || (sdkModelContents.length ? null : buildStreamedContentInOrder(streamedContents));
+        const historyModelContents = recovered ? [recovered] : sdkModelContents;
+        const restoreToolTurn = recovered && normalizedToolCalls.length > 0;
+        if (assembledContent || restoreToolTurn || history.some(content => content.role === 'model' && content.parts?.some(isEmptyTextPart))) {
             const previousHistory = history.slice(0, historyLengthBeforeSend)
                 .map(content => content.role === 'model' ? normalizeGoogleContentValue(content) : content)
                 .filter(Boolean);
-            const inputContents = history.slice(historyLengthBeforeSend).filter(content => content.role === 'user');
+            const input = Array.isArray(sendPayload.message) ? { role: 'user', parts: sendPayload.message } : sendPayload.message;
             this.activeChat = this.client.chats.create({
                 model: this.requestModel,
                 config: this.sessionConfig,
-                history: [...previousHistory, ...inputContents, ...historyModelContents],
+                history: [...previousHistory, input, ...historyModelContents],
             });
         }
 
@@ -862,7 +793,6 @@ export class GoogleAdapter {
             provider: this.provider,
             ...(response?.usageMetadata ? { usage: response.usageMetadata } : {}),
             providerPayload: buildProviderPayloadFromContents(historyModelContents)
-                || buildProviderPayloadFromContent(streamedGoogleContent)
                 || buildProviderPayload(response),
         };
     }

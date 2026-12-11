@@ -2,10 +2,11 @@
 import { isUserHidden } from '../../data/message-visibility.js';
 export const L0_FLOOR_MAX_ATTEMPTS = 3;
 
-export function summarizeL0Floors(chat, byFloor) {
+export function summarizeL0Floors(chat, byFloor, endFloor = chat.length - 1) {
     let total = 0, ok = 0, empty = 0, terminalFail = 0;
     const failedFloors = [];
     for (const [floor, message] of (chat || []).entries()) {
+        if (floor > endFloor) break;
         if (message?.is_user || isUserHidden(message)) continue;
         total++;
         const status = byFloor?.[floor];

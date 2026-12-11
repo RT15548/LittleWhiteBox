@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 import { createTestModuleUrl } from './helpers/bundle-module.js';
 import { createSessionStorage } from './helpers/session-storage.js';
 import { createEmbeddingAttempts } from '../vector/runtime/embedding-attempts.js';
+import { inputDigest } from '../vector/utils/vector-input-digest.js';
 import {
     createEmbeddingFailureError,
     getEmbeddingFailureDetails,
@@ -49,6 +50,26 @@ const persisted = storage => createEmbeddingAttempts({ getStorage: () => storage
 const uncertainResult = error => error.embeddingFailure?.kind === 'unknown_outcome' && error.embeddingFailure?.uncertain === true;
 const unknownFailure = error => error.embeddingFailure?.kind === 'unknown';
 
+test('rename and reload keep old and new paid attempts attached to only the original inputs', async () => {
+    const storage = createSessionStorage(), before = persisted(storage);
+    const service = JSON.stringify(Object.values(config.embeddingApi));
+    // Exact v1 disk format written by the previous release; no plaintext inputs.
+    const old = 'LittleWhiteBox.embedding-attempt.v1:' + inputDigest('embedding-chat', owner.chatId) + ':'
+        + inputDigest('embedding-attempt', JSON.stringify([owner.chatId, service, 'legacy']));
+    storage.setItem(old, '1');
+    before.reserve(owner.chatId, service, ['new-format']);
+    const renamed = { chatId: 'renamed-chat' };
+    assert.equal(before.hasOriginalV1(owner.chatId), true);
+    before.rename(owner.chatId, renamed.chatId, [owner.chatId]);
+    const calls = [];
+    const fresh = createEmbeddingReceipts({ attempts: persisted(storage), loadFormerOwners: async () => [owner.chatId],
+        embed: async texts => { calls.push(...texts); return vectorsFor(texts); } });
+    for (const text of ['legacy', 'new-format']) await assert.rejects(fresh.embedForStorage([text], config, renamed), uncertainResult);
+    await fresh.embedForStorage(['unrelated'], config, renamed);
+    await fresh.embedForStorage(['legacy'], config, owner);
+    assert.deepEqual(calls, ['unrelated', 'legacy']);
+});
+
 test('a fresh receipt owner cannot rebuy an unacknowledged response after reload', async () => {
     const storage = createSessionStorage();
     const first = fixture(vectorsFor, persisted(storage));
@@ -61,7 +82,7 @@ test('a fresh receipt owner cannot rebuy an unacknowledged response after reload
     const key = storage.key(0);
     // Persisted security boundary: only an opaque chat digest, request digest
     // and a fixed pending flag may leave memory, never source/API credentials.
-    assert.match(key, /^LittleWhiteBox\.embedding-attempt\.v1:[a-f0-9]{64}:[a-f0-9]{64}$/u);
+    assert.match(key, /^LittleWhiteBox\.embedding-attempt\.v1:[a-f0-9]{64}:i:[a-f0-9]{64}$/u);
     assert.equal(storage.getItem(key), '1');
     for (const secret of [owner.chatId, config.embeddingApi.key, config.embeddingApi.url, 'private source text']) {
         assert.equal(key.includes(secret), false);

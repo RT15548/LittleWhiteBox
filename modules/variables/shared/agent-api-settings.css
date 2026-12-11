@@ -1,0 +1,33 @@
+.xb-variable-api-settings {
+    --bg-primary: var(--SmartThemeBlurTintColor, #202634);
+    --bg-secondary: var(--bg-primary);
+    --bg-tertiary: color-mix(in srgb, var(--bg-primary), var(--SmartThemeBodyColor, #edf2f7) 7%);
+    --bg-input: var(--bg-primary);
+    --text-primary: var(--SmartThemeBodyColor, #edf2f7);
+    --text-secondary: var(--text-primary);
+    --text-muted: color-mix(in srgb, var(--text-primary), transparent 25%);
+    --border: var(--SmartThemeBorderColor, #718096);
+    --accent: var(--SmartThemeQuoteColor, #58b6f2);
+    --accent-soft: color-mix(in srgb, var(--accent), transparent 90%);
+    --border-focus: var(--accent);
+    --success: #38976b;
+    --danger: #d95761;
+    --warning: var(--accent);
+    margin: 12px 0 20px;
+}
+
+.xb-variable-api-settings .xb-assistant-config label {
+    min-width: 0;
+}
+
+.xb-variable-api-settings .xb-assistant-runtime,
+.xb-variable-api-settings [role="status"],
+.xb-variable-api-settings .xb-assistant-toast {
+    overflow-wrap: anywhere;
+}
+
+.xb-variable-api-settings [hidden],
+.xb-variable-api-settings [role="status"]:empty,
+.xb-variable-api-settings .xb-assistant-toast:empty {
+    display: none !important;
+}

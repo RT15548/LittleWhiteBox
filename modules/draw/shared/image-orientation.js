@@ -2,9 +2,10 @@ import { createPreviewUrlScope } from './preview-image-url.js';
 import { DRAW_SLOT_COPY, hasPreviewImage } from './image-record.js';
 
 export async function resolveImageTaskOrientations(tasks, overrideSize, signal) {
+    const sizeForTask = typeof overrideSize === 'function' ? overrideSize : () => overrideSize;
     return Promise.all(tasks.map(async ({ sourceImage, ...task }) => ({
         ...task,
-        orientation: task.orientation ?? (overrideSize === 'auto' ? await resolveImageOrientation(sourceImage, signal) : null),
+        orientation: task.orientation ?? (sizeForTask(task) === 'auto' ? await resolveImageOrientation(sourceImage, signal) : null),
     })));
 }
 

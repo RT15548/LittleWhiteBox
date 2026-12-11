@@ -12,9 +12,11 @@ function settings(overrides = {}) {
     return normalizeAgentSettings({
         currentPresetName: 'main',
         presets: { main: { provider: 'openai-compatible', model: 'fixture-main', apiKey: '', temperature: 0.37, maxTokens: 4321,
-            toolMode: 'native', reasoning: { mode: 'off', output: 'hide' } } },
-        delegateConfigured: true,
-        delegateConfig: { provider: 'google', model: 'gemini-2.5-pro', apiKey: 'delegate-secret-fixture' },
+            toolMode: 'native', reasoning: { mode: 'off', output: 'hide' } },
+        delegate: { provider: 'google', model: 'gemini-2.5-pro', apiKey: 'delegate-secret-fixture' },
+        logistics: { provider: 'anthropic', baseUrl: 'https://logistics.invalid', model: 'budget', apiKey: 'logistics-secret-fixture' } },
+        delegatePresetName: 'delegate',
+        logisticsPresetName: 'logistics',
         tavilyApiKey: 'tavily-secret-fixture', exaApiKey: 'exa-secret-fixture',
         ...overrides,
     });
@@ -82,8 +84,8 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     const session = await h.api.openSession();
     assert.equal(h.settingsReads(), 1);
     assert.equal(h.coreLoads(), 0);
-    saved.presets.main.model = 'changed-after-open';
-    saved.presets.main.reasoning.output = 'show';
+    saved.mainConfig.model = 'changed-after-open';
+    saved.mainConfig.reasoning.output = 'show';
     await session.chat(input());
     await session.chat(input());
     assert.equal(h.settingsReads(), 1);
@@ -100,15 +102,25 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     assert.equal(h.configs[1].provider, 'google');
     assert.equal(h.configs[1].model, 'gemini-2.5-pro');
     assert.equal(h.coreLoads(), 1);
-    session.dispose(); delegate.dispose();
+    const logistics = await h.api.openSession({ api: 'logistics' });
+    saved.logisticsConfig = saved.mainConfig;
+    await logistics.chat(input());
+    assert.equal(h.configs[2].baseUrl, 'https://logistics.invalid');
+    assert.equal(h.configs[2].apiKey, 'logistics-secret-fixture');
+    assert.equal(h.configs[2].model, 'budget');
+    session.dispose(); delegate.dispose(); logistics.dispose();
 });
 
-test('delegateConfigured must be exactly true; explicit delegate never silently inherits main', async () => {
-    for (const flag of [false, undefined, 'true', 1]) {
+test('an unconfigured form never uses another API', async () => {
+    for (const [role, key, code] of [
+        ['delegate', 'delegateConfig', 'AGENT_DELEGATE_NOT_CONFIGURED'],
+        ['logistics', 'logisticsConfig', 'AGENT_LOGISTICS_NOT_CONFIGURED'],
+    ]) {
         const saved = settings();
-        saved.delegateConfigured = flag;
+        saved[key] = null;
         const h = harness({ settings: saved });
-        await rejectsCode(h.api.openSession({ api: 'delegate' }), 'AGENT_DELEGATE_NOT_CONFIGURED');
+        await rejectsCode(h.api.openSession({ api: role }), code);
+        await rejectsCode(h.api.previewWireTools(input(), { api: role }), code);
         assert.equal(h.coreLoads(), 0);
         const main = await h.api.openSession({ api: 'main' });
         main.dispose();
@@ -117,7 +129,7 @@ test('delegateConfigured must be exactly true; explicit delegate never silently 
 
 test('inherited sendTemperature false suppresses temperature and caller model settings are rejected', async () => {
     const saved = settings();
-    saved.presets.main.sendTemperature = false;
+    saved.mainConfig.sendTemperature = false;
     const h = harness({ settings: saved });
     const session = await h.api.openSession();
     await session.chat(input());
@@ -389,7 +401,7 @@ test('session lifetime signals close sessions and request signal listeners are r
 
 test('public errors retain useful diagnostics/status but only expose code/message/status and scrub every configured key', async () => {
     const saved = settings();
-    saved.presets.main.apiKey = 'selected-secret-fixture';
+    saved.mainConfig.apiKey = 'selected-secret-fixture';
     const raw = Object.assign(new Error('Quota exceeded for selected-secret-fixture, delegate-secret-fixture, tavily-secret-fixture and exa-secret-fixture; request fixture-123'), {
         code: 'provider_quota', status: 429, cause: { config: saved }, config: saved, requestInspection: { config: saved },
     });
@@ -417,6 +429,7 @@ test('status is a sanitized settings-only projection without provider probes or 
         enabled: true,
         main: { configured: true, provider: 'openai-compatible', model: 'fixture-main' },
         delegate: { configured: true, provider: 'google', model: 'gemini-2.5-pro' },
+        logistics: { configured: true, provider: 'anthropic', model: 'budget' },
         web: { configured: true, provider: 'tavily' },
     });
     assert.equal(h.coreLoads(), 0);

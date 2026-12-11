@@ -45,7 +45,7 @@ test('quiet and dry-run events preserve the foreground source IDs; disabled gene
     const context = { chatId: 'chat', chat: [{ mes: 'same' }] };
     let enabled = true;
     const host = entry(['handleGenerationAfterCommands'], {
-        requestFloors: tracker, getContext: () => context, getRecallPrefetchStartAction,
+        requestFloors: tracker, messageSources: { beginGeneration() {} }, getContext: () => context, getRecallPrefetchStartAction,
         cancelActiveRecall: () => tracker.clear(), recallSourceSignal: null,
         isStorySummaryEnabledForCurrentChat: () => enabled, getVectorConfig: () => ({ enabled: false }),
     });

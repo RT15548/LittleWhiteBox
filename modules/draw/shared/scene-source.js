@@ -309,3 +309,16 @@ export function createSceneSource(sourceText, options = {}) {
         points: internalPoints.map(({ number, offset }) => ({ number, offset })),
     };
 }
+
+// The planner sees the selected manuscript; its single point is already in
+// the full floor's coordinates, so the normal Draw Run handoff can place it.
+export function anchorSceneSelection(fullSource, content, offset) {
+    const point = { number: 1, offset };
+    return {
+        sourceText: fullSource.sourceText,
+        sourceHash: fullSource.sourceHash,
+        content,
+        numberedContent: buildNumberedContent(content, [{ ...point, contentOffset: content.length }]),
+        points: [point],
+    };
+}

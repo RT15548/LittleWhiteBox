@@ -70,6 +70,7 @@ function registerGenerateRoute(router, path) {
                 payload,
                 insecure: body.insecure === true,
                 signal: scope.signal,
+                retryDelayMs: parseTimeout(body.retryDelayMs),
             });
 
             if (!result.ok) {
@@ -181,6 +182,7 @@ function registerTransportRoutes(router) {
                 payload,
                 insecure: body.insecure === true,
                 signal: scope.signal,
+                retryDelayMs: parseTimeout(body.retryDelayMs),
             });
             if (!result.ok) {
                 return res.status(result.status || 502).type('text/plain').send(result.error || 'NovelAI V5 request failed');

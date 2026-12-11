@@ -14,7 +14,8 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const host = globalThis.__maintenanceIndexCancellationTest = {};
 const shims = {
     'extensions.js': 'export const getContext=()=>({chatId:"chat"});',
-    'modules/story-summary/data/config.js': 'export const getVectorConfig=()=>({enabled:true,embeddingApi:{}});',
+    'memory-context.js': 'export const getContext=()=>({chatId:"chat",chat:Array(24).fill({})});',
+    'modules/story-summary/data/config.js': 'export const getVectorConfig=()=>({enabled:true,embeddingApi:{}}); export const getSummaryPanelConfig=()=>({trigger:{delayFloors:0}});',
     'modules/story-summary/data/store.js': 'export const getSummaryStore=()=>globalThis.__maintenanceIndexCancellationTest.store;',
     'modules/story-summary/data/memory-commit.js': 'export const assertMemoryWritable=()=>{}; export const waitForMemoryCommit=async()=>{};',
     'modules/story-summary/vector/storage/state-store.js': 'export const getStateAtoms=()=>globalThis.__maintenanceIndexCancellationTest.atoms; export const getStateVectorDescriptors=async()=>[]; export const saveStateVectors=(...args)=>globalThis.__maintenanceIndexCancellationTest.saveStates(...args); export const deleteStateVectorsByIds=async()=>{};',

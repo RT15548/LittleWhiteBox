@@ -1,0 +1,1 @@
+var e=Object.freeze({chapterReward:50,challengeFee:50,challengePrize:100,challengeWinsPerTier:3,challengeMinimumPeak:6,candidateLimit:8192}),a=[{id:"hard",maxRandomWin:1e-4,minTrapRatio:.4},{id:"expert",maxRandomWin:1e-6,minTrapRatio:.45},{id:"extreme",maxRandomWin:1e-7,minTrapRatio:.5}];export{e as n,a as t};

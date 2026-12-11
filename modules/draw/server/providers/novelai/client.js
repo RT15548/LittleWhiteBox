@@ -4,9 +4,11 @@ const http = require('node:http');
 const https = require('node:https');
 const zlib = require('node:zlib');
 const { randomBytes } = require('node:crypto');
+const { setTimeout: wait } = require('node:timers/promises');
 const { name: pluginName } = require('../../../../../server-plugin/littlewhitebox-server/manifest.json');
 const { readNovelV5FinalImage } = require('./v5-stream.js');
 const { splitMultipartCharacterReference } = require('../../../providers/novelai/character-reference-contract.cjs');
+const { getRetryDelay } = require('../../../providers/novelai/novel-image-retry-policy.cjs');
 
 const NOVELAI_DEFAULT_BASE_URL = 'https://image.novelai.net';
 const MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
@@ -106,6 +108,17 @@ async function openUpstreamResponse({ url, key, payload, rawBody, contentType, i
         }
         response.destroy();
         target = nextTarget;
+    }
+}
+
+async function openImageResponse(options, retryDelayMs) {
+    for (let attempt = 0; ; attempt++) {
+        options.signal?.throwIfAborted();
+        const response = await openUpstreamResponse(options);
+        const delay = retryDelayMs > 0 ? getRetryDelay(responseStatus(response), attempt, retryDelayMs) : null;
+        if (delay === null) return response;
+        response.destroy(); // Only upstream error headers may authorize another image POST.
+        if (delay > 0) await wait(delay, undefined, { signal: options.signal });
     }
 }
 
@@ -332,15 +345,15 @@ function extractImageBase64(buffer) {
     return { base64: image.toString('base64'), mime };
 }
 
-async function generateImage({ url, baseUrl, key, payload, insecure, signal }) {
-    const response = await openUpstreamResponse({
+async function generateImage({ url, baseUrl, key, payload, insecure, signal, retryDelayMs }) {
+    const response = await openImageResponse({
         url: url ?? resolveLegacyImageApi(baseUrl),
         key,
         payload,
         insecure,
         signal,
         accept: 'application/zip, application/octet-stream, image/*, */*',
-    });
+    }, retryDelayMs);
     if (!responseIsSuccessful(response)) {
         return {
             ok: false,
@@ -365,9 +378,9 @@ async function encodeVibe({ url, key, payload, insecure, signal }) {
     return { ok: true, encoding: buffer.toString('base64') };
 }
 
-async function openImageStream({ url, key, payload, insecure, signal }) {
+async function openImageStream({ url, key, payload, insecure, signal, retryDelayMs }) {
     const multipart = createMultipartRequest(payload);
-    const response = await openUpstreamResponse({
+    const response = await openImageResponse({
         url,
         key,
         rawBody: multipart.body,
@@ -375,7 +388,7 @@ async function openImageStream({ url, key, payload, insecure, signal }) {
         insecure,
         signal,
         accept: 'application/octet-stream, */*',
-    });
+    }, retryDelayMs);
     if (!responseIsSuccessful(response)) {
         return {
             ok: false,

@@ -16,7 +16,7 @@ CardFiles refresh replaces workspace files with saved content. It does not reloa
 
 ## Rebuild through the existing JavaScript tool
 
-RunJavaScriptApi exposes these existing APIs:
+In RunJavaScriptApi, start with `const ctx = getContext();` to access the target message and its display methods:
 
 - ctx.updateMessageBlock(messageId, message, {rerenderMessage: true}) re-renders that message using the current host formatting and regex settings. Pass the existing ctx.chat[messageId] unchanged.
 - st.iframeRenderer.processMessageById(messageId, forceFinal = true) processes that floor's rendered HTML code blocks with the LittleWhiteBox renderer. Call it after updateMessageBlock. Under TauriTavern, updateMessageBlock already recreates the iframes and this call leaves them as they are.

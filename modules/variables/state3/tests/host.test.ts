@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { mergeAbortSignals } from '../../../../shared/common/abort-utils.js';
+import { isAgentApiRole } from '../../../agent-core/api-roles.js';
 import { createSettlementService } from '../runtime/service.js';
 import { createSaveQueue } from '../runtime/persistence.js';
 import { migrateHistoryV2 } from '../runtime/history-format.js';
@@ -64,7 +65,7 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
     const selector = { value: initialMode };
     const preferences = { LittleWhiteBox: { variablesMode: initialMode, state3Updater: { auto: false, source: 'main' } } };
     const settings = runInNewContext(source('runtime/settings.ts') + '\n({readSettings,saveSettings,state3Selected,selectState3})', {
-        extension_settings: preferences, reject, saveSettingsDebounced() {}, structuredClone,
+        extension_settings: preferences, isAgentApiRole, reject, saveSettingsDebounced() {}, structuredClone,
         document: { getElementById: () => selector },
     });
     let finish!: (value: unknown) => void, fail!: (error: Error) => void, requested!: () => void, disposed = false, lateControls = 0, lateMacros = 0, controls = false, requests = 0;

@@ -1,6 +1,7 @@
 import { createSummaryBaseline } from './summary-history.js';
 import { assignImportedFactIds } from './fact-identity.js';
 import { MEMORY_DATA_COPY } from './memory-copy.js';
+import { DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
 
 export const SUMMARY_MEMORY_PACKAGE = Object.freeze({ type: 'LittleWhiteBoxStorySummaryMemory', version: 1 });
 
@@ -69,6 +70,7 @@ export function prepareImportedSummary(previous, json, boundary) {
     const store = next.storySummary;
     delete store.removedGraphPeople;
     store.json = structuredClone(json);
+    for (const event of store.json.events || []) delete event[DREAM_EVENT_SOURCE_KEY];
     store.json.facts = assignImportedFactIds(store.json.facts);
     delete store.summaryInvalid;
     delete store.sourceInvalidFromFloor;

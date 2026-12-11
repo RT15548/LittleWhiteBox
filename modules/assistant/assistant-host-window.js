@@ -1,5 +1,6 @@
 import { getSafeViewportStyles, observeViewport } from '../../shared/common/viewport.js';
 import { observeBackgroundTask } from '../../shared/common/async-errors.js';
+import { MASCOT_MARK_URL } from '../xiaobai-os/brand/mascot/assets.js';
 import { ASSISTANT_HEADER_HEIGHT, ASSISTANT_WINDOW_CONTROLS_WIDTH, ASSISTANT_WINDOW_MODE_PARAM, ASSISTANT_WINDOW_COPY, isAssistantMobileDevice } from './shared/window-layout.js';
 
 const ASSISTANT_OVERLAY_Z_INDEX = 10000100;
@@ -24,29 +25,6 @@ export function createAssistantHostWindow(options) {
             @keyframes xbAssistantGlowPulse {
                 0%, 100% { box-shadow: 0 4px 12px rgba(56, 189, 248, 0.30), inset 0 0 10px rgba(255, 255, 255, 0.10); }
                 50% { box-shadow: 0 4px 20px rgba(56, 189, 248, 0.58), 0 0 0 3px rgba(56, 189, 248, 0.18), inset 0 0 15px rgba(255, 255, 255, 0.18); }
-            }
-            @keyframes xbAssistantHoverFloat {
-                0%, 100% { transform: translateY(0); }
-                50% { transform: translateY(-3px); }
-            }
-            @keyframes xbAssistantFlamePulse {
-                0%, 100% { transform: scaleY(1); opacity: 0.6; }
-                50% { transform: scaleY(1.5); opacity: 1; }
-            }
-            @keyframes xbAssistantBlink {
-                0%, 94%, 100% { transform: scaleY(1); }
-                97% { transform: scaleY(0.1); }
-            }
-            @keyframes xbAssistantWaveFast {
-                0%, 100% { transform: rotate(0deg); }
-                25% { transform: rotate(-30deg); }
-                75% { transform: rotate(30deg); }
-            }
-            @keyframes xbAssistantZzzFloat {
-                0% { opacity: 0; transform: translate(0, 0) scale(0.5); }
-                40% { opacity: 1; transform: translate(2px, -3px) scale(1); }
-                80% { opacity: 0; transform: translate(4px, -6px) scale(1.2); }
-                100% { opacity: 0; transform: translate(4px, -6px) scale(1.2); }
             }
             .xb-assistant-window-action {
                 display: inline-flex;
@@ -84,69 +62,20 @@ export function createAssistantHostWindow(options) {
                 animation: xbAssistantGlowPulse 3s ease-in-out infinite;
                 pointer-events: auto;
             }
-            .xb-assistant-minimized-icon svg {
+            .xb-assistant-minimized-icon img {
                 display: block;
-                overflow: visible;
-                width: 64%;
-                height: 64%;
+                width: 80%;
+                height: 80%;
+                object-fit: contain;
             }
             .xb-assistant-minimized-icon.is-visible {
                 display: inline-flex;
-            }
-            .xb-assistant-minimized-icon .xb-bot-group { transform-origin: center; }
-            .xb-assistant-minimized-icon .xb-flame {
-                transform-origin: center top;
-                opacity: 0;
-            }
-            .xb-assistant-minimized-icon .xb-eyes-normal {
-                transform-origin: center;
-                animation: xbAssistantBlink 4s infinite;
-            }
-            .xb-assistant-minimized-icon .xb-eyes-happy {
-                opacity: 0;
-                transition: opacity 0.2s;
-            }
-            .xb-assistant-minimized-icon .xb-arm-left {
-                transform-origin: 7px 11px;
-                transition: transform 0.2s;
-            }
-            .xb-assistant-minimized-icon .xb-zz1 {
-                animation: xbAssistantZzzFloat 2.5s linear infinite;
-            }
-            .xb-assistant-minimized-icon .xb-zz2 {
-                animation: xbAssistantZzzFloat 2.5s linear infinite 1.25s;
-            }
-            .xb-assistant-minimized-icon .xb-antenna-bulb {
-                transition: fill 0.3s ease, filter 0.3s ease;
             }
             .xb-assistant-minimized-icon:hover {
                 transform: scale(1.12) rotate(-5deg);
                 border-color: #38bdf8;
                 background: linear-gradient(135deg, #1b3758, #1e40af);
                 box-shadow: 0 8px 25px rgba(56, 189, 248, 0.48);
-            }
-            .xb-assistant-minimized-icon:hover .xb-zz1,
-            .xb-assistant-minimized-icon:hover .xb-zz2 {
-                display: none;
-            }
-            .xb-assistant-minimized-icon:hover .xb-eyes-normal {
-                opacity: 0;
-                animation: none;
-            }
-            .xb-assistant-minimized-icon:hover .xb-eyes-happy {
-                opacity: 1;
-            }
-            .xb-assistant-minimized-icon:hover .xb-arm-left {
-                animation: xbAssistantWaveFast 0.5s ease-in-out infinite;
-            }
-            .xb-assistant-minimized-icon:hover .xb-antenna-bulb {
-                fill: #38bdf8;
-                filter: drop-shadow(0 0 2px #38bdf8);
-            }
-            .xb-assistant-minimized-icon:hover .xb-flame {
-                animation-duration: 0.3s;
-                transform: scaleY(2);
-                fill: #60a5fa;
             }
         `;
         document.head.appendChild(style);
@@ -257,33 +186,10 @@ export function createAssistantHostWindow(options) {
         minimizedIcon.setAttribute('aria-label', '恢复小白助手');
         minimizedIcon.title = '唤醒小白助手';
         minimizedIcon.style.cssText = 'position: absolute; z-index: 10001;';
-        minimizedIcon.innerHTML = `
-            <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
-                <g class="xb-bot-group">
-                    <path class="xb-flame" d="M10 18 L12 23 L14 18 Z" fill="#38bdf8" />
-                    <path d="M6.5 13 C6.5 17 8 19 12 19 C16 19 17.5 17 17.5 13 Z" fill="#94a3b8"/>
-                    <path d="M6 12 C6 17 7.5 18 12 18 C16.5 18 18 17 18 12 Z" fill="#f8fafc"/>
-                    <rect class="xb-arm-left" x="3" y="10" width="3.5" height="7" rx="1.75" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.5"/>
-                    <rect x="17.5" y="10" width="3.5" height="7" rx="1.75" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.5"/>
-                    <rect x="4" y="4" width="16" height="11" rx="3.5" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.5"/>
-                    <rect x="5.5" y="5.5" width="13" height="7" rx="2" fill="#0f172a"/>
-                    <g class="xb-eyes-normal">
-                        <circle cx="9" cy="9" r="1.5" fill="#38bdf8"/>
-                        <circle cx="15" cy="9" r="1.5" fill="#38bdf8"/>
-                    </g>
-                    <g class="xb-eyes-happy">
-                        <path d="M7.5 9.5 Q9 7 10.5 9.5" stroke="#38bdf8" stroke-width="1.2" stroke-linecap="round" fill="none"/>
-                        <path d="M13.5 9.5 Q15 7 16.5 9.5" stroke="#38bdf8" stroke-width="1.2" stroke-linecap="round" fill="none"/>
-                    </g>
-                    <line x1="12" y1="4" x2="12" y2="1.5" stroke="#94a3b8" stroke-width="1.2" stroke-linecap="round"/>
-                    <circle class="xb-antenna-bulb" cx="12" cy="1" r="1.5" fill="#facc15"/>
-                </g>
-                <g class="xb-zzz-group">
-                    <text x="17" y="5" font-family="Arial" font-size="4" font-weight="bold" fill="#94a3b8" class="xb-zz1">z</text>
-                    <text x="19" y="3" font-family="Arial" font-size="5" font-weight="bold" fill="#cbd5e1" class="xb-zz2">Z</text>
-                </g>
-            </svg>
-        `;
+        const mascot = document.createElement('img');
+        mascot.src = MASCOT_MARK_URL;
+        mascot.alt = '';
+        minimizedIcon.appendChild(mascot);
 
         const titleActions = document.createElement('div');
         titleActions.style.cssText = `

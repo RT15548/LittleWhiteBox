@@ -8,11 +8,13 @@ const yieldToMain = () => new Promise(resolve => setTimeout(resolve, 0));
 function createSlicedVisitor(isCurrent) {
     let sliceStart = performance.now();
     return async (items, visit) => {
+        // A chat switch can run only when this synchronous slice yields.
+        if (!isCurrent()) return;
         for (const item of items) {
-            if (!isCurrent()) return;
             visit(item);
             if (performance.now() - sliceStart >= WORK_SLICE_MS) {
                 await yieldToMain();
+                if (!isCurrent()) return;
                 sliceStart = performance.now();
             }
         }
@@ -23,7 +25,9 @@ function* orderedMutations(updates) {
     for (let order = 0; order < updates.length; order++) {
         const update = updates[order];
         if (update.clearChunks) yield { clearChunks: true, order };
-        else if (update.floor !== undefined) yield { floor: update.floor, order };
+        else if (update.floor !== undefined) {
+            for (const floor of Array.isArray(update.floor) ? update.floor : [update.floor]) yield { floor, order };
+        }
         else if (update.fromFloor !== undefined) yield { fromFloor: update.fromFloor, order };
         if (update.clearEvents) yield { clearEvents: true, order };
         // Within one update, removals precede additions (floor replacement).
@@ -133,9 +137,9 @@ export class LexicalCorpus {
             if (change.doc?.type === 'event' && clearEventsAt > change.order) change.doc = null;
         });
         if (!isCurrent()) return;
-        const floors = clearChunksAt >= 0 ? this.chunkIdsByFloor.keys()
-            : new Set([...clearedFloors.keys(), ...[...this.chunkIdsByFloor.keys()]
-                .filter(floor => clearedSuffixes.some(clear => floor >= clear.fromFloor))]);
+        const floors = clearChunksAt >= 0 ? this.chunkIdsByFloor.keys() : clearedSuffixes.length
+            ? new Set([...clearedFloors.keys(), ...[...this.chunkIdsByFloor.keys()]
+                .filter(floor => clearedSuffixes.some(clear => floor >= clear.fromFloor))]) : clearedFloors.keys();
         await visitInSlices(chunkIdsAcrossFloors(this.chunkIdsByFloor, floors), id => {
             // An explicit final version takes precedence over clearing its old
             // floor. This also covers a chunk becoming an event or moving floors.

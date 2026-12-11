@@ -1,611 +1,98 @@
-<div class="inline-drawer">
+<div class="inline-drawer littlewhitebox">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>小白X</b>
-    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    <b id="lwb-settings-title">小白X</b>
+    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down" aria-labelledby="lwb-settings-title" aria-controls="lwb-settings-body" aria-expanded="false"></div>
   </div>
-  <div class="inline-drawer-content">
-    <div class="littlewhitebox settings-grid">
-      <div class="settings-menu-vertical">
-        <div class="menu-tab active" data-target="js-memory"><span class="vertical-text">渲染交互</span></div>
-        <div class="menu-tab" data-target="task"><span class="vertical-text">循环任务</span></div>
-        <div class="menu-tab" data-target="template"><span class="vertical-text">数据互动</span></div>
-        <div class="menu-tab" data-target="wallhaven"><span class="vertical-text">辅助工具</span></div>
-      </div>
-      <div class="settings-content">
-        <div class="js-memory settings-section" style="display:block;">
-          <div class="section-divider littlewhitebox-section-divider-top">总开关</div>
-          <hr class="sysHR" />
-          <div class="flex-container alignItemsCenter littlewhitebox-setting-row littlewhitebox-wrap-row">
-            <input type="checkbox" id="xiaobaix_enabled" />
-            <label for="xiaobaix_enabled" class="has-tooltip" data-tooltip="控制小白X全部功能的启用与停用">启用小白X</label>
-          </div>
-          <div class="section-divider">渲染模式
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container alignItemsCenter littlewhitebox-setting-row littlewhitebox-wrap-row littlewhitebox-render-row">
-            <input type="checkbox" id="xiaobaix_render_enabled" />
-            <label for="xiaobaix_render_enabled" class="has-tooltip" data-tooltip="控制代码块转换为iframe渲染的功能
-关闭后将清理所有已渲染的iframe">渲染开关</label>
-            <label for="xiaobaix_max_rendered" class="littlewhitebox-inline-label">渲染楼层</label>
-            <input id="xiaobaix_max_rendered"
-                   type="number"
-                   class="text_pole dark-number-input littlewhitebox-render-count-input"
-                   min="1" max="9999" step="1" />
-          </div>
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_use_blob" />
-            <label for="xiaobaix_use_blob" class="has-tooltip" data-tooltip="大型html适用">启用Blob渲染</label>
-          </div>
-          <br>
-          <div class="section-divider">流式，非基础的渲染
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_template_enabled" />
-            <label for="xiaobaix_template_enabled" class="has-tooltip" data-tooltip="流式多楼层动态渲染">启用沉浸式模板</label>
-          </div>
-          <div id="current_template_settings">
-            <div class="template-replacer-header">
-              <div class="template-replacer-title">当前角色模板设置</div>
-              <div class="template-replacer-controls">
-                <button id="open_template_editor" class="menu_button menu_button_icon">
-                  <i class="fa-solid fa-pen-to-square"></i>
-                  <small>编辑模板</small>
-                </button>
-              </div>
-            </div>
-            <div class="template-replacer-status" id="template_character_status">
-              请选择一个角色
-            </div>
-          </div>
-          <div class="section-divider">功能说明
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container alignItemsCenter littlewhitebox-setting-row littlewhitebox-wrap-row">
-            <div><a id="xiaobaix_docs_link" class="download-link" target="_blank" rel="noopener noreferrer">功能文档</a></div>
-            <button id="xiaobaix_reset_btn" class="menu_button menu_button_icon" type="button" title="把小白X的功能按钮重置回默认功能设定">
-              <small>默认开关</small>
-            </button>
-            <button id="xiaobaix_xposition_btn" class="menu_button menu_button_icon" type="button" title="切换X按钮的位置，仅两种">
-              <small>X按钮:右</small>
-            </button>
-          </div>
-        </div>
-        <div class="wallhaven settings-section" style="display:none;">
-          <div class="section-divider">消息日志与拦截
-            <hr class="sysHR">
-          </div>
-          <div class="flex-container alignItemsCenter littlewhitebox-log-toggle-row">
-            <input type="checkbox" id="xiaobaix_recorded_enabled" />
-            <label for="xiaobaix_recorded_enabled" class="has-tooltip" data-tooltip="每条消息添加图标，点击可看到发送给时AI的记录">Log记录</label>
-            <input type="checkbox" id="xiaobaix_preview_enabled" />
-            <label for="xiaobaix_preview_enabled" class="has-tooltip" data-tooltip="在聊天框显示图标，点击可拦截将发送给AI的消息并显示">Log拦截</label>
-          </div>
-          <div class="section-divider">视觉增强
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container">
-            <input type="checkbox" id="xiaobaix_immersive_enabled" />
-            <label for="xiaobaix_immersive_enabled" class="has-tooltip" data-tooltip="重构界面布局与细节优化">沉浸布局显示(边框窄化)</label>
-          </div>
-          <div class="section-divider">AI 画图
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container alignItemsCenter littlewhitebox-setting-row littlewhitebox-select-row">
-            <label for="xiaobaix_draw_provider" class="has-tooltip" data-tooltip="选择小白X使用的画图渠道。使用 SD WebUI 时，请在小白X设置里填写连接地址。">画图后端</label>
-            <select id="xiaobaix_draw_provider" class="text_pole littlewhitebox-compact-select">
-              <option value="disabled">关闭</option>
-              <option value="novelai">NovelAI</option>
-              <option value="sdwebui">SD WebUI</option>
-              <option value="comfyui">ComfyUI</option>
-              <option value="gemini">Gemini</option>
-              <option value="openai">GPT Image</option>
-            </select>
-            <button id="xiaobaix_draw_open_settings" class="menu_button menu_button_icon littlewhitebox-row-action" type="button" title="打开画图详细设置">
-              <i class="fa-solid fa-palette"></i>
-              <small>画图设置</small>
-            </button>
-          </div>
-          <div class="section-divider">豆包 语音
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_tts_enabled" />
-            <label for="xiaobaix_tts_enabled" class="has-tooltip"
-                   data-tooltip="AI 回复渲染后自动朗读。首次使用前，请先在 config.yaml 开启 enableCorsProxy: true 并重启酒馆。">
-              启用 TTS 语音
-            </label>
-            <button id="xiaobaix_tts_open_settings" class="menu_button menu_button_icon littlewhitebox-row-action"
-                    type="button"
-                    title="打开 TTS 设置（音色/复刻/跳过规则）">
-              <i class="fa-solid fa-microphone-lines"></i>
-              <small>语音设置</small>
-            </button>
-          </div>
-        </div>
-        <div class="task settings-section" style="display:none;">
-          <div class="section-divider">循环任务
-            <hr class="sysHR" />
-          </div>
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="scheduled_tasks_enabled" />
-            <label for="scheduled_tasks_enabled" class="has-tooltip" data-tooltip="自动执行设定好的斜杠命令
-                        输入/xbqte {{任务名称}}可以手动激活任务
-                        导出/入角色卡时, 角色任务会随角色卡一起导出/入">启用循环任务</label>
-            <div id="toggle_task_bar" class="menu_button menu_button_icon littlewhitebox-row-action" title="显示/隐藏按钮栏">
-              <small>按钮栏</small>
-            </div>
-          </div>
-          <hr class="sysHR" />
-          <div class="flex-container task-tab-bar">
-            <div class="task-tab active" data-target="global_tasks_block">全局任务<span class="task-count" id="global_task_count"></span></div>
-            <div class="task-tab" data-target="character_tasks_block">角色任务<span class="task-count" id="character_task_count"></span></div>
-            <div class="task-tab" data-target="preset_tasks_block">预设任务<span class="task-count" id="preset_task_count"></span></div>
-          </div>
-          <div class="flex-container littlewhitebox-task-actions">
-            <div id="add_global_task" class="menu_button menu_button_icon" title="添加全局任务">
-              <small>+全局</small>
-            </div>
-            <div id="add_character_task" class="menu_button menu_button_icon" title="添加角色任务">
-              <small>+角色</small>
-            </div>
-            <div id="add_preset_task" class="menu_button menu_button_icon" title="添加预设任务">
-              <small>+预设</small>
-            </div>
-            <div id="cloud_tasks_button" class="menu_button menu_button_icon" title="从云端获取任务脚本">
-              <i class="fa-solid fa-cloud-arrow-down"></i>
-              <small>任务下载</small>
-            </div>
-            <div id="import_global_tasks" class="menu_button menu_button_icon" title="导入任务">
-              <i class="fa-solid fa-download"></i>
-              <small>导入</small>
-            </div>
-          </div>
-          <hr class="sysHR">
-          <div class="task-panel-group">
-            <div id="global_tasks_block" class="padding5 task-panel" data-panel="global_tasks_block">
-              <small>这些任务在所有角色中的聊天都会执行</small>
-              <div id="global_tasks_list" class="flex-container task-container flexFlowColumn"></div>
-            </div>
-            <div id="character_tasks_block" class="padding5 task-panel" data-panel="character_tasks_block" style="display:none;">
-              <small>这些任务只在当前角色的聊天中执行</small>
-              <div id="character_tasks_list" class="flex-container task-container flexFlowColumn"></div>
-            </div>
-            <div id="preset_tasks_block" class="padding5 task-panel" data-panel="preset_tasks_block" style="display:none;">
-              <small>这些任务会在使用<small id="preset_tasks_hint" class="preset-task-hint">未选择</small>预设时执行</small>
-              <div id="preset_tasks_list" class="flex-container task-container flexFlowColumn"></div>
-            </div>
-          </div>
-          <input type="file" id="import_tasks_file" accept=".json" style="display:none;" />
-        </div>
-        <div class="template settings-section" style="display:none;">
-          <div class="section-divider">小白agent</div>
-          <hr class="sysHR" />
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_os_enabled" />
-            <label for="xiaobaix_os_enabled" class="has-tooltip" data-tooltip="在普通聊天发送栏启用小白 OS 入口">小白 OS</label>
-          </div>
-          <div class="flex-container littlewhitebox-agent-actions">
-            <button id="xiaobaix_assistant_open_settings" class="menu_button menu_button_icon littlewhitebox-agent-action-button" type="button" title="打开小白助手">
-              <span>小白助手</span>
-            </button>
-            <button id="xiaobaix_ebook_open_settings" class="menu_button menu_button_icon littlewhitebox-agent-action-button" type="button" title="打开小白电纸书">
-              <span>电纸书</span>
-            </button>
-            <button id="xiaobaix_tavern_open_settings" class="menu_button menu_button_icon littlewhitebox-agent-action-button" type="button" title="打开小白酒馆">
-              <span>小白酒馆</span>
-            </button>
-          </div>
-          <br>
-          <div class="section-divider">剧情管理</div>
-          <hr class="sysHR" />
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_story_summary_enabled" />
-            <label for="xiaobaix_story_summary_enabled" class="has-tooltip" data-tooltip="启用剧情总结模块；可在剧情总结面板中对当前聊天单独开关">剧情总结</label>
-          </div>
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_story_outline_enabled" />
-            <label for="xiaobaix_story_outline_enabled" class="has-tooltip" data-tooltip="在X按钮区域添加地图图标，点击可打开可视化剧情地图编辑器">小白板</label>
-          </div>
-          <div class="flex-container littlewhitebox-setting-row littlewhitebox-toggle-row">
-            <input type="checkbox" id="xiaobaix_ena_planner_enabled" />
-            <label for="xiaobaix_ena_planner_enabled" class="has-tooltip littlewhitebox-toggle-label" data-tooltip="发送前剧情规划，自动注入 plot/note">剧情规划</label>
-            <button id="xiaobaix_ena_planner_open_settings" class="menu_button menu_button_icon littlewhitebox-toggle-action" type="button" title="打开剧情规划设置">
-              <i class="fa-solid fa-compass-drafting"></i>
-              <small>规划设置</small>
-            </button>
-          </div>
-          <br>
-          <div class="section-divider">变量控制</div>
-          <hr class="sysHR" />
-          <div class="flex-container littlewhitebox-setting-row littlewhitebox-select-row littlewhitebox-variables-row">
-            <input type="checkbox" id="xiaobaix_variables_core_enabled" />
-            <label for="xiaobaix_variables_core_enabled">变量管理</label>
-
-            <select id="xiaobaix_variables_mode" class="text_pole littlewhitebox-compact-select">
-              <option value="1.0">1.0 (plot-log)</option>
-              <option value="2.0">2.0 (state)</option>
-              <option value="3.0">3.0 · 卡规则与结算</option>
-            </select>
-            <button id="xiaobaix_variables_open_settings" class="menu_button menu_button_icon littlewhitebox-toggle-action" type="button">
-              <i class="fa-solid fa-sliders"></i><small>变量更新</small>
-            </button>
-          </div>
-
-          <div class="flex-container littlewhitebox-setting-row">
-            <input type="checkbox" id="xiaobaix_variables_panel_enabled" />
-            <label for="xiaobaix_variables_panel_enabled">变量面板</label>
-          </div>
-        </div>
-      </div>
+  <div class="inline-drawer-content" id="lwb-settings-body">
+    <div class="lwb-actions lwb-master-row">
+      <label class="lwb-check"><input id="xiaobaix_enabled" type="checkbox" role="switch">启用小白X</label>
+      <button id="xiaobaix-debug-btn" class="lwb-link lwb-end" type="button"><span class="dbg-light"></span>监控</button>
     </div>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>渲染与模板</summary>
+      <div class="lwb-body">
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="xiaobaix_render_enabled">代码块渲染</label><label class="lwb-end lwb-check">渲染楼层 <input id="xiaobaix_max_rendered" type="number" class="text_pole" min="1" max="9999" step="1"></label></div>
+        <div class="lwb-row"><label class="lwb-check" title="适用于大型 HTML"><input type="checkbox" id="xiaobaix_use_blob">Blob 渲染</label></div>
+        <div class="lwb-row lwb-divider"><label class="lwb-check" title="流式多楼层动态渲染"><input type="checkbox" id="xiaobaix_template_enabled">沉浸式模板</label><button type="button" class="lwb-link lwb-end" id="open_template_editor">编辑模板</button></div>
+        <p class="lwb-note" id="template_character_status" aria-live="polite"></p>
+      </div>
+    </details>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>剧情与变量</summary>
+      <div class="lwb-body">
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="xiaobaix_story_summary_enabled">剧情总结</label></div>
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="xiaobaix_story_outline_enabled">小白板</label></div>
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="xiaobaix_ena_planner_enabled">剧情规划</label><button type="button" class="lwb-link lwb-end" id="xiaobaix_ena_planner_open_settings">规划设置</button></div>
+        <div class="lwb-row lwb-divider"><label class="lwb-check"><input type="checkbox" id="xiaobaix_variables_core_enabled">变量管理</label><select id="xiaobaix_variables_mode" class="text_pole" aria-label="变量版本"><option value="1.0">1.0</option><option value="2.0">2.0</option><option value="3.0">3.0</option></select><button type="button" class="lwb-link lwb-end" id="xiaobaix_variables_open_settings">变量更新</button></div>
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="xiaobaix_variables_panel_enabled">变量面板</label></div>
+      </div>
+    </details>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>循环任务</summary>
+      <div class="lwb-body">
+        <div class="lwb-row"><label class="lwb-check"><input type="checkbox" id="scheduled_tasks_enabled">启用循环任务</label></div>
+        <fieldset class="lwb-task-work" aria-label="任务管理">
+          <div class="lwb-scopes" role="group" aria-label="任务归属">
+            <button type="button" data-scope="global" aria-controls="global_tasks_block" aria-pressed="true">全局 <span id="global_task_count">0</span></button>
+            <button type="button" data-scope="character" aria-controls="character_tasks_block" aria-pressed="false">角色 <span id="character_task_count">0</span></button>
+            <button type="button" data-scope="preset" aria-controls="preset_tasks_block" aria-pressed="false">预设 <span id="preset_task_count">0</span></button>
+          </div>
+          <div class="lwb-actions">
+            <button type="button" class="menu_button" id="add_scoped_task">＋ 新建</button>
+            <button type="button" class="lwb-link" id="cloud_tasks_button">任务下载</button>
+            <button type="button" class="lwb-link" id="import_global_tasks">导入</button>
+          </div>
+          <div id="global_tasks_block" class="task-panel">
+            <p class="lwb-note">在所有聊天中执行</p>
+            <div id="global_tasks_list" class="task-container"></div>
+          </div>
+          <div id="character_tasks_block" class="task-panel" hidden>
+            <p class="lwb-note" id="character_tasks_hint"></p>
+            <div id="character_tasks_list" class="task-container"></div>
+          </div>
+          <div id="preset_tasks_block" class="task-panel" hidden>
+            <p class="lwb-note"><span id="preset_tasks_hint"></span></p>
+            <div id="preset_tasks_list" class="task-container"></div>
+          </div>
+          <input type="file" id="import_tasks_file" accept=".json" hidden>
+        </fieldset>
+      </div>
+    </details>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>画图与语音</summary>
+      <div class="lwb-body">
+        <div class="lwb-row"><label for="xiaobaix_draw_provider">画图后端</label><select id="xiaobaix_draw_provider" class="text_pole"><option value="disabled">关闭</option><option value="novelai">NovelAI</option><option value="sdwebui">SD WebUI</option><option value="comfyui">ComfyUI</option><option value="gemini">Gemini</option><option value="openai">GPT Image</option></select><button type="button" class="lwb-link lwb-end" id="xiaobaix_draw_open_settings">画图设置</button></div>
+        <div class="lwb-row"><label for="xiaobaix_tts_provider">语音后端</label><select id="xiaobaix_tts_provider" class="text_pole"></select><button type="button" class="lwb-link lwb-end" id="xiaobaix_tts_open_settings">语音设置</button></div>
+      </div>
+    </details>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>消息日志与界面</summary>
+      <div class="lwb-body">
+        <div class="lwb-row littlewhitebox-log-toggle-row"><label class="lwb-check" title="查看已发送给 AI 的消息"><input type="checkbox" id="xiaobaix_recorded_enabled">Log 记录</label><label class="lwb-check" title="在发送给 AI 前查看消息"><input type="checkbox" id="xiaobaix_preview_enabled">Log 拦截</label></div>
+        <div class="lwb-row lwb-divider"><label class="lwb-check"><input type="checkbox" id="xiaobaix_immersive_enabled">沉浸布局（窄边框）</label></div>
+        <div class="lwb-row"><label for="xiaobaix_xposition_btn">楼层 X 按钮位置</label><select id="xiaobaix_xposition_btn" class="text_pole"><option value="edit-right">左</option><option value="name-left">右</option></select></div>
+      </div>
+    </details>
+    <details class="lwb-group" name="littlewhitebox-settings">
+      <summary>小白 Agent</summary>
+      <div class="lwb-body">
+        <div class="lwb-apps" role="group" aria-label="打开应用">
+          <button type="button" class="menu_button" id="xiaobaix_assistant_open_settings">小白助手</button>
+          <button type="button" class="menu_button" id="xiaobaix_ebook_open_settings">电纸书</button>
+          <button type="button" class="menu_button" id="xiaobaix_tavern_open_settings">小白酒馆</button>
+        </div>
+        <label class="lwb-check"><input type="checkbox" role="switch" id="xiaobaix_os_enabled">启用小白OS</label>
+      </div>
+    </details>
+    <footer class="lwb-foot"><a id="xiaobaix_docs_link" target="_blank" rel="noopener noreferrer">功能文档</a><button type="button" class="lwb-link" id="xiaobaix_reset_btn">恢复默认开关</button></footer>
   </div>
 </div>
-
-<style>
-  .littlewhitebox,
-  .littlewhitebox * {
-    font-family: sans-serif !important
-  }
-  .littlewhitebox i,
-  .littlewhitebox .fa,
-  .littlewhitebox .fa-solid,
-  .littlewhitebox .fa-regular,
-  .littlewhitebox .fa-brands {
-    font-family: 'Font Awesome 6 Free', 'FontAwesome', 'Font Awesome 5 Free', 'Font Awesome 5 Brands', sans-serif !important;
-    font-weight: 900 !important
-  }
-  .littlewhitebox {
-    display: flex;
-    gap: 1px
-  }
-  .littlewhitebox .settings-menu-vertical {
-    display: flex;
-    flex-direction: column;
-    flex: .5
-  }
-  .littlewhitebox .settings-content {
-    flex: 19;
-    margin-left: 1%;
-    width: 89%
-  }
-  .littlewhitebox .menu-tab {
-    flex: none;
-    padding: 8px 6px;
-    text-align: center;
-    cursor: pointer;
-    color: #696969;
-    border: none;
-    border-bottom: 1px solid #303030;
-    border-left: 2px solid transparent;
-    transition: color .2s;
-    font-weight: 500;
-    writing-mode: vertical-rl;
-    text-orientation: mixed
-  }
-  .littlewhitebox .menu-tab:hover {
-    color: #fff
-  }
-  .littlewhitebox .menu-tab.active {
-    color: #e9e9e9;
-    border-left: 2px solid #e9e9e9
-  }
-  .littlewhitebox .settings-section {
-    padding: 1% 2%
-  }
-  .littlewhitebox .template-replacer-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 8px
-  }
-  .littlewhitebox .template-replacer-title {
-    font-weight: bold;
-    color: #cacaca
-  }
-  .littlewhitebox .template-replacer-controls {
-    display: flex;
-    align-items: center;
-    gap: 15px
-  }
-  .littlewhitebox .template-replacer-status {
-    padding: 5px 10px;
-    background: #2a2a2a;
-    border-radius: 4px;
-    margin-bottom: 10px;
-    font-size: .9em
-  }
-  .littlewhitebox .template-replacer-status.has-settings {
-    background: #1a4a1a;
-    color: #90ee90
-  }
-  .littlewhitebox .template-replacer-status.no-character {
-    background: #4a1a1a;
-    color: #ffb3b3
-  }
-  .littlewhitebox .dark-number-input {
-    background-color: rgba(0, 0, 0, .3) !important;
-    color: var(--SmartThemeText) !important;
-    border-color: var(--SmartThemeBorderColor) !important
-  }
-  .littlewhitebox label {
-    margin-top: 0
-  }
-  .littlewhitebox input[type="checkbox"] {
-    width: 1.2rem;
-    height: 1.2rem;
-    background: var(--black30a);
-    border-radius: .25em;
-    position: relative;
-    flex: 0 0 auto;
-    margin: 0
-  }
-  .littlewhitebox input[type="checkbox"]:checked::after {
-    content: "";
-    display: block;
-    position: absolute;
-    top: 18%;
-    left: 18%;
-    width: 64%;
-    height: 64%;
-    background: #999;
-    border-radius: .13em
-  }
-  .littlewhitebox input[type="checkbox"]+label {
-    display: inline-flex;
-    align-items: center;
-    min-height: 1.2rem;
-    margin-top: 0;
-    line-height: 1.2;
-    color: #888;
-    transition: color .2s
-  }
-  .littlewhitebox input[type="checkbox"]:checked+label {
-    color: #dbdbdb
-  }
-  .littlewhitebox .flex-container:has(> input[type="checkbox"]) {
-    align-items: center;
-    gap: 8px;
-  }
-  .littlewhitebox-log-toggle-row {
-    gap: 8px;
-    flex-wrap: wrap
-  }
-  .littlewhitebox .section-divider {
-    font-size: .75em;
-    color: #8f8f8f;
-    margin: .5em 0 .2em;
-    padding-left: 0;
-    letter-spacing: .05em;
-    font-weight: 400;
-    text-align: left;
-    user-select: none
-  }
-  .littlewhitebox-section-divider-top {
-    margin-top: 0;
-    margin-bottom: 0
-  }
-  .littlewhitebox .preset-task-hint {
-    color: #888;
-  }
-  .littlewhitebox .preset-task-hint.no-preset {
-    color: #a66;
-  }
-  .littlewhitebox .task-tab-bar {
-    gap: 12px;
-    flex-wrap: nowrap;
-    margin-top: 6px;
-    align-items: center;
-    justify-content: space-between;
-  }
-  .littlewhitebox .task-tab {
-    padding: 2px 0;
-    border-bottom: 2px solid transparent;
-    cursor: pointer;
-    color: #9c9c9c;
-    white-space: nowrap;
-    flex: 1 1 0;
-    text-align: center;
-  }
-  .littlewhitebox .task-tab:hover {
-    color: var(--SmartThemeBodyColor, #e9e9e9);
-  }
-  .littlewhitebox .task-tab.active {
-    border-bottom-color: var(--SmartThemeAccentColor, #e9e9e9);
-    color: var(--SmartThemeBodyColor, #e9e9e9);
-  }
-  .littlewhitebox-toggle-row {
-    align-items: center;
-    gap: 10px;
-    flex-wrap: nowrap;
-  }
-  .littlewhitebox-toggle-label {
-    flex: 1 1 auto;
-    min-width: 0;
-    margin-top: 0;
-    display: inline-flex;
-    align-items: center;
-  }
-  .littlewhitebox-toggle-action {
-    margin-left: auto;
-    flex: 0 0 auto;
-  }
-  .littlewhitebox .disabled-action {
-    opacity: .5;
-    cursor: not-allowed;
-  }
-  .littlewhitebox .disabled-control {
-    opacity: .55;
-    cursor: not-allowed;
-  }
-  .littlewhitebox-setting-row {
-    min-height: 1.75rem;
-    margin-top: 6px;
-  }
-  .littlewhitebox .settings-section > .flex-container:has(> input[type="checkbox"]) {
-    min-height: 1.75rem;
-    margin-top: 6px;
-  }
-  .littlewhitebox-wrap-row {
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .littlewhitebox-render-count-input {
-    width: 5rem !important;
-  }
-  .littlewhitebox-task-actions {
-    justify-content: flex-end;
-    flex-wrap: nowrap;
-    gap: 0;
-    margin-top: 10px;
-  }
-  .littlewhitebox-select-row {
-    align-items: center;
-    gap: 8px;
-    flex-wrap: nowrap;
-  }
-  .littlewhitebox-compact-select {
-    flex: 0 0 auto;
-    width: auto !important;
-    min-width: 0 !important;
-    max-width: 8.5rem;
-    padding: 2px 6px !important;
-    margin-left: 0 !important;
-  }
-  .littlewhitebox-variables-row .littlewhitebox-compact-select {
-    margin-left: auto !important;
-  }
-  .littlewhitebox-row-action {
-    flex: 0 0 auto;
-    margin-left: auto !important;
-  }
-  .littlewhitebox-agent-actions {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin: 0 0 8px;
-    white-space: nowrap;
-  }
-  .littlewhitebox-agent-action-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-  }
-  .littlewhitebox-agent-action-button span,
-  .littlewhitebox-agent-action-button small {
-    color: inherit;
-    font: inherit;
-    font-size: inherit;
-    line-height: inherit;
-  }
-  .littlewhitebox-agent-action-button .dbg-light {
-    flex: 0 0 auto;
-  }
-  .littlewhitebox-inline-action-button {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    margin-left: auto;
-    flex: 0 0 auto;
-  }
-  .littlewhitebox .task-count {
-    font-size: 0.85em;
-    opacity: 0.7;
-    margin-left: 0.25em;
-  }
-  .littlewhitebox .has-tooltip {
-    position: relative;
-    cursor: pointer
-  }
-  .littlewhitebox .has-tooltip::after {
-    content: attr(data-tooltip);
-    position: absolute;
-    left: 50%;
-    bottom: 120%;
-    transform: translate(-50%, -50%);
-    background: #222;
-    color: #e4e4e4;
-    padding: 6px 12px;
-    border-radius: 4px;
-    white-space: pre-line;
-    font-size: .9em;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity .2s;
-    z-index: 10;
-    min-width: 180px;
-    max-width: 300px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, .2)
-  }
-  .littlewhitebox .has-tooltip:hover::after {
-    opacity: 1
-  }
-  @media (max-width: 700px) {
-    .littlewhitebox-agent-actions {
-      width: 100%;
-    }
-    .littlewhitebox-toggle-row {
-      flex-wrap: wrap;
-      align-items: center;
-    }
-    .littlewhitebox-toggle-action {
-      margin-left: 0;
-    }
-  }
-</style>
 
 <script>
   !function () {
     'use strict';
     const { extensionSettings: extension_settings } = SillyTavern.getContext();
     const $id = id => document.getElementById(id);
-    const onReady = fn => { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true }); else fn(); };
-    function setupXBtnPositionButton() {
-      const KEY = 'xiaobaix_x_btn_position';
-      const LABEL = { 'edit-right': 'X按钮:左', 'name-left': 'X按钮:右' };
-      const readLS = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
-      const writeLS = (v) => { try { localStorage.setItem(KEY, v); } catch (caughtError) { console.warn('[LittleWhiteBox settings.html]', caughtError); } };
-      let cur = window?.extension_settings?.LittleWhiteBox?.xBtnPosition || readLS() || 'name-left';
-      const write = (v) => {
-        cur = v;
-        try {
-          const es = (window.extension_settings ||= {});
-          const box = (es.LittleWhiteBox ||= {});
-          box.xBtnPosition = v;
-          window.saveSettingsDebounced?.();
-        } catch (caughtError) { console.warn('[LittleWhiteBox settings.html]', caughtError); }
-        writeLS(v);
-      };
-      const applyLabelTo = (el) => {
-        if (!el) return;
-        const sm = el.querySelector?.('small') || el;
-        const txt = LABEL[cur] || LABEL['name-left'];
-        if (sm.textContent !== txt) sm.textContent = txt;
-      };
-      document.querySelectorAll('#xiaobaix_xposition_btn').forEach(applyLabelTo);
-      if (!document.getElementById('xiaobaix_xposition_btn')) {
-        const mo = new MutationObserver((_, obs) => {
-          const el = document.getElementById('xiaobaix_xposition_btn');
-          if (el) { applyLabelTo(el); obs.disconnect(); }
-        });
-        try { mo.observe(document.body, { childList: true, subtree: true }); } catch (caughtError) { console.warn('[LittleWhiteBox settings.html]', caughtError); }
-      }
-      const onClick = (ev) => {
-        const el = ev.target?.closest?.('#xiaobaix_xposition_btn');
-        if (!el) return;
-        ev.preventDefault(); ev.stopPropagation();
-        write(cur === 'edit-right' ? 'name-left' : 'edit-right');
-        applyLabelTo(el);
-      };
-      document.addEventListener('click', onClick, { passive: false });
-      window?.registerModuleCleanup?.('xbPosBtn', () => {
-        document.removeEventListener('click', onClick);
-      });
-    }
 	    const EXT_ID = 'LittleWhiteBox';
 	    const KEY_TO_CHECKBOX = {
 	      recorded: 'xiaobaix_recorded_enabled',
@@ -617,14 +104,13 @@
 	      variablesPanel: 'xiaobaix_variables_panel_enabled',
 	      variablesCore: 'xiaobaix_variables_core_enabled',
 	      storySummary: 'xiaobaix_story_summary_enabled',
-	      tts: 'xiaobaix_tts_enabled',
       xiaobaiOs: 'xiaobaix_os_enabled',
       enaPlanner: 'xiaobaix_ena_planner_enabled',
       storyOutline: 'xiaobaix_story_outline_enabled',
       useBlob: 'xiaobaix_use_blob',
 	      renderEnabled: 'xiaobaix_render_enabled',
 	    };
-	    const MODULE_KEYS = ['templateEditor', 'tasks', 'xiaobaiOs', 'variablesCore', 'recorded', 'preview', 'scriptAssistant', 'immersive', 'variablesPanel', 'storySummary', 'storyOutline', 'tts', 'enaPlanner'];
+	    const MODULE_KEYS = ['templateEditor', 'tasks', 'xiaobaiOs', 'variablesCore', 'recorded', 'preview', 'scriptAssistant', 'immersive', 'variablesPanel', 'storySummary', 'storyOutline', 'enaPlanner'];
 	    function normalizeDrawProvider(provider) {
 	      const options = $id('xiaobaix_draw_provider')?.options || [];
 	      return Array.from(options).some(option => option.value === provider) ? provider : 'disabled';
@@ -647,6 +133,8 @@
     function captureStates() {
       const out = { modules: {}, drawProvider: 'disabled', useBlob: false, renderEnabled: true };
       try { MODULE_KEYS.forEach(k => { out.modules[k] = !!(extension_settings[EXT_ID][k] && extension_settings[EXT_ID][k].enabled); }); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
+      out.ttsProvider = extension_settings[EXT_ID].ttsProvider;
+      out.selectionDrawEnabled = extension_settings[EXT_ID].selectionDrawEnabled;
       try { out.drawProvider = normalizeDrawProvider(extension_settings[EXT_ID].drawProvider); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { out.useBlob = !!extension_settings[EXT_ID].useBlob; } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { out.renderEnabled = extension_settings[EXT_ID].renderEnabled !== false; } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
@@ -655,6 +143,14 @@
     function applyStates(st) {
       if (!st) return;
       try { MODULE_KEYS.forEach(k => { if (Object.hasOwn(st.modules || {}, k)) setModuleEnabled(k, !!st.modules[k]); }); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
+      if (st.ttsProvider !== undefined) {
+        const el = $id('xiaobaix_tts_provider');
+        if (el && window.isXiaobaixEnabled) { el.value = st.ttsProvider; triggerChange(el); }
+        else extension_settings[EXT_ID].ttsProvider = st.ttsProvider;
+      }
+      if (typeof st.selectionDrawEnabled === 'boolean') {
+        window.xiaobaixDraw.setSelectionDrawEnabled(st.selectionDrawEnabled);
+      }
       try {
         const nextProvider = st.drawProvider === undefined
           ? normalizeDrawProvider(extension_settings[EXT_ID].drawProvider)
@@ -674,35 +170,8 @@
       } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
       try { if (window.saveSettingsDebounced) window.saveSettingsDebounced(); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); }
     }
-    function initTaskTabs() {
-      const tabs = Array.from(document.querySelectorAll('.task-tab'));
-      if (!tabs.length) return;
-      const panels = Array.from(document.querySelectorAll('.task-panel'));
-      const showPanel = (id) => {
-        panels.forEach(panel => {
-          panel.style.display = panel.dataset.panel === id ? '' : 'none';
-        });
-      };
-      document.addEventListener('click', function (evt) {
-        const btn = evt.target.closest('.task-tab');
-        if (!btn) return;
-        evt.preventDefault();
-        evt.stopPropagation();
-        if (btn.classList.contains('active')) return;
-        tabs.forEach(t => t.classList.toggle('active', t === btn));
-        showPanel(btn.dataset.target);
-      });
-      const initial = tabs.find(t => t.classList.contains('active')) || tabs[0];
-      if (initial) {
-        showPanel(initial.dataset.target);
-      }
-    }
     window.XB_captureAndStoreStates = function () { try { extension_settings[EXT_ID].prevModuleStatesV2 = captureStates(); if (window.saveSettingsDebounced) window.saveSettingsDebounced(); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); } };
     window.XB_applyPrevStates = function () { try { const st = extension_settings[EXT_ID].prevModuleStatesV2; if (st) applyStates(st); } catch (e) { console.warn('[LittleWhiteBox settings.html]', e); } };
-    onReady(() => {
-      setupXBtnPositionButton();
-      initTaskTabs();
-    });
   }();
 </script>
 
@@ -805,19 +274,20 @@
 </div>
 
 <div id="task_item_template" style="display:none;">
-  <div class="task-item flex-container flexnowrap">
-    <span class="drag-handle menu-handle">&#9776;</span>
-    <div class="task_name flexGrow overflow-hidden"></div>
-    <div class="flex-container flexnowrap">
-      <label class="checkbox flex-container">
-        <input type="checkbox" class="disable_task" />
-        <span class="task-toggle-on fa-solid fa-toggle-on" title="禁用任务"></span>
-        <span class="task-toggle-off fa-solid fa-toggle-off" title="启用任务"></span>
-      </label>
-      <div class="edit_task menu_button" title="编辑任务"><i class="fa-solid fa-pencil"></i></div>
-      <div class="export_task menu_button" title="导出任务"><i class="fa-solid fa-upload"></i></div>
-      <div class="delete_task menu_button" title="删除任务"><i class="fa-solid fa-trash"></i></div>
-    </div>
+  <div class="task-item">
+    <span class="drag-handle menu-handle" title="拖动排序">&#9776;</span>
+    <input type="checkbox" class="task-enabled" aria-label="启用任务">
+    <span class="task_name"></span>
+    <button type="button" class="edit_task lwb-link">编辑</button>
+    <details class="lwb-task-more">
+      <summary>更多</summary>
+      <div class="lwb-actions">
+        <button type="button" class="move_task_up lwb-link">上移</button>
+        <button type="button" class="move_task_down lwb-link">下移</button>
+        <button type="button" class="export_task lwb-link">导出</button>
+        <button type="button" class="delete_task lwb-link">删除</button>
+      </div>
+    </details>
   </div>
 </div>
 

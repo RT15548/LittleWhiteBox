@@ -6,6 +6,7 @@ export async function selectDirectEvidence(context, options = {}) {
     }
     return await selectRecallRuntimeL1Evidence(context.chatId, context.sourceEvents, {
         sourceTurns: context.sourceTurns,
+        blockedFromFloor: context.blockedFromFloor, blockedFloors: context.blockedFloors,
         hiddenThrough: options.hiddenThrough,
         queryVector: context.queryVector,
         lexicalScores: context.lexicalScores,

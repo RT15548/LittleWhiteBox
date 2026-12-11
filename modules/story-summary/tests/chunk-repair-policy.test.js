@@ -11,8 +11,8 @@ const vector = (item, overrides = {}) => ({ chunkId: item.chunkId, valid: true, 
 test('已有完整配对不重算', () => {
     const stored = [chunk(0, 0, '旧剧情与状态栏'), chunk(0, 1, '旧状态栏尾部')];
     const vectors = stored.map(item => vector(item));
-    assert.deepEqual(selectChunksForRepair(stored, stored, vectors, fingerprint), []);
-    assert.deepEqual(selectChunksForRepair([], stored, vectors, fingerprint), []);
+    assert.deepEqual(selectChunksForRepair(stored, vectors, fingerprint), []);
+    assert.deepEqual(selectChunksForRepair([], vectors, fingerprint), []);
 });
 
 test('缺失、损坏或指纹不符的向量用已存片段补，包括新过滤结果中消失的片段', () => {
@@ -27,14 +27,7 @@ test('缺失、损坏或指纹不符的向量用已存片段补，包括新过�
         vector(stored[2], { fingerprint: 'old:model' }),
         vector(stored[3]),
     ];
-    assert.deepEqual(selectChunksForRepair(stored, stored, vectors, fingerprint), stored.slice(0, 3));
-});
-
-test('材料缺失时从正文补片段，同 ID 的孤立向量不能算完整', () => {
-    const expected = [chunk(0, 0, '现有剧情'), chunk(0, 1, '缺失的片段材料')];
-    const stored = [expected[0]];
-    const vectors = expected.map(item => vector(item));
-    assert.deepEqual(selectChunksForRepair(expected, stored, vectors, fingerprint), [expected[1]]);
+    assert.deepEqual(selectChunksForRepair(stored, vectors, fingerprint), stored.slice(0, 3));
 });
 
 test('1000 楼仅补中间与末尾六楼的缺漏，其余向量不重算', () => {
@@ -43,7 +36,7 @@ test('1000 楼仅补中间与末尾六楼的缺漏，其余向量不重算', () 
     const missingVectors = new Set([201, 501, 998]);
     const stored = expected.filter(item => !missingMaterials.has(item.floor));
     const vectors = stored.filter(item => !missingVectors.has(item.floor)).map(item => vector(item));
-    const result = selectChunksForRepair(expected, stored, vectors, fingerprint);
+    const result = selectChunksForRepair(expected, vectors, fingerprint);
     assert.deepEqual(result.map(item => item.floor).sort((a, b) => a - b), [200, 201, 500, 501, 998, 999]);
     assert.ok(result.every(item => item.text === `正文 ${item.floor}`));
 });

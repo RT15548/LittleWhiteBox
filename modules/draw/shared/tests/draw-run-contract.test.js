@@ -5,11 +5,18 @@ import { PROVIDER_OPTIONS, resolveActiveProviderConfig } from '../../../agent-co
 import { prepareScenePlannerInput } from '../scene-planner.js';
 import { createDefaultLayout, createCustomBlock } from '../scene-planner-layout.js';
 import { createScenePlannerEnvelope } from '../draw-run-coordinator.js';
+import { prepareChatSceneSelection, selectionPlannerOptions } from '../scene-selection.js';
+import { insertScenePlacementsPreservingSlots } from '../scene-placement.js';
+import { hashSceneSource, normalizeMessageSceneSourceText } from '../scene-source.js';
 import { submitProviderDrawRun } from '../draw-run-production.js';
 import { DRAW_RUN_PLANNER_LAYOUT_CAPABILITY } from '../draw-run-client.js';
 import { createGenerationRecipe, compileOpenAi } from '../../providers/multimodal/compiler.js';
 import { createDefaultSettings } from '../../providers/multimodal/settings-model.js';
 import { naturalPlannerOptions } from '../../providers/multimodal/planning-input.js';
+import { normalizeDrawRunHandoff } from '../draw-run-adoption.js';
+import { deriveDrawRunItemIds, deriveDrawRunChildJobId } from '../draw-run-identifiers.js';
+import { prepareImageInput } from '../prepared-image-input.js';
+import { fixture } from './helpers/draw-journey.js';
 
 const require = createRequire(import.meta.url);
 const runtime = require('../../../../server-plugin/littlewhitebox-server/tests/runtime-fixture.js').bundle.drawRuntime;
@@ -69,6 +76,50 @@ function envelopeFor(prepared, imageProvider = 'novelai') {
         generationRecipe: recipeFor(imageProvider) });
 }
 
+test('background selection transfers only the selected manuscript to the model while its handoff anchors to the full floor', async () => {
+    const original = '门开了。\n[image:existing]\n\n> 窗外的雪停了。\n\n不交给模型的后文。';
+    const selected = prepareChatSceneSelection(original, {
+        selectionText: '门开了。\n\n窗外的雪停了。', expectedSourceText: original,
+    }, []);
+    const sourceHash = hashSceneSource(normalizeMessageSceneSourceText(original));
+    for (const provider of ['sd-webui', 'comfyui', 'gemini', 'openai']) {
+        const multimodal = provider === 'gemini' || provider === 'openai';
+        const settings = multimodal && { ...createDefaultSettings(provider), apiKey: 'offline-key' };
+        const input = await prepareScenePlannerInput(selectionPlannerOptions(selected, {
+            ...(multimodal ? naturalPlannerOptions(provider, settings) : {}),
+            executionTarget: 'server',
+            maxImages: 4, maxPlanImages: 20,
+            agentOptions: { providerConfig: resolveActiveProviderConfig({
+                provider: 'openai-compatible', model: 'offline-model', baseUrl: 'https://model.invalid', apiKey: 'offline-fixture',
+            }) },
+            expansionOptions: { runtime: {} },
+        }));
+        const generationRecipe = multimodal ? createGenerationRecipe(provider, settings) : recipeFor(provider);
+        if (provider === 'comfyui') generationRecipe.params.model = 'fixture.safetensors';
+        const envelope = validate(createScenePlannerEnvelope({ runId: 'background-selection', imageProvider: provider, prepared: input, generationRecipe })).envelope;
+        const result = { toolCalls: [{ name: 'submit_scene_plan', arguments: { images: [
+            { insert_after: 1, scene: 'open door, winter', characters: [] },
+        ] } }] };
+        const tasks = await runtime.executePreparedScenePlanner(envelope, { agentCaller: async ({ task }) => {
+            const materials = JSON.stringify([task.messages, task.tools]);
+            assert.ok(materials.includes('窗外的雪停了'));
+            assert.ok(!materials.includes('不交给模型的后文'));
+            return { result };
+        }, logger: () => {} });
+        const compiled = runtime.compileDrawRunImages(provider, tasks, envelope.generationRecipe);
+        const handoff = runtime.createDrawRunHandoff(envelope.runId, provider, envelope.sourceHash, compiled,
+            envelope.planner.validationContext.sceneSource.points);
+        assert.equal(handoff.sourceHash, sourceHash);
+        assert.equal(handoff.items.length, 1);
+        const placed = insertScenePlacementsPreservingSlots(original, [{
+            placement: { mode: 'source', sourceHash, offset: handoff.items[0].insertOffset }, content: '[image:selected]',
+        }], { block: true });
+        assert.ok(placed.includes('[image:existing]'));
+        assert.ok(placed.indexOf('窗外的雪停了。') < placed.indexOf('[image:selected]'));
+        assert.ok(placed.indexOf('[image:selected]') < placed.indexOf('不交给模型的后文。'));
+    }
+});
+
 test('background GPT Image floors keep the selected Responses calling model separate from the scene Agent', async () => {
     const settings = { ...createDefaultSettings('openai'), apiKey: 'offline-key', imageApi: 'responses', responsesModel: 'fixture-caller' };
     const prepared = await preparedFor('openai-compatible', {}, naturalPlannerOptions('openai', settings));
@@ -119,6 +170,90 @@ test('background NovelAI accepts Vibe selections and retains them through valida
     assert.deepEqual(accepted.vibeReferences, envelope.generationRecipe.vibeReferences);
     envelope.generationRecipe.vibeReferences[0].strength = 2;
     assert.throws(() => validate(envelope));
+});
+
+// Acceptance: the extra paid request uses the selected recipe and keeps its
+// ownership and title when delivered through the backend to a chat slot.
+test('NovelAI bonus drawing survives the built backend, the image request, and chat/gallery delivery', async t => {
+    const source = '我把伞递给她，她笑着接了过去。';
+    const character = { name: '黑发女孩', appear: 'black hair' };
+    const companions = Array.from({ length: 10 }, (_, i) => ({ name: `同伴${i}`, appear: `costume ${i}` }));
+    const prepared = await prepareScenePlannerInput({
+        messageText: source, maxImages: 1, maxPlanImages: 2, maxCharactersPerImage: 0,
+        easterEgg: true, plannerRetry: { maxRetries: 0 },
+        agentOptions: { providerConfig: resolveActiveProviderConfig({
+            provider: 'openai-compatible', model: 'offline-model', baseUrl: 'https://model.invalid', apiKey: 'offline-fixture',
+        }) },
+        expansionOptions: { runtime: {} },
+    });
+    const runId = 'bonus-run-fixture';
+    const generationRecipe = { ...recipeFor('novelai'), presetId: 'story', seeds: [1, 2],
+        easterEggOverride: { presetId: 'bonus', seed: 543, params: { model: 'nai-diffusion-5-full' },
+            positivePrefix: 'watercolor', negativePrefix: '', overrideSize: 'default',
+            preferCharacterReference: false, vibeReferences: [] },
+    };
+    const accepted = validate(createScenePlannerEnvelope({ runId, imageProvider: 'novelai', prepared, generationRecipe })).envelope;
+    const result = { toolCalls: [{ name: 'submit_scene_plan', arguments: { images: [
+        { insert_after: 1, scene: 'holding an umbrella', characters: [character, ...companions] },
+        { insert_after: 1, scene: 'ocean festival', title: 'Ocean festival', characters: [
+            { ...character, name: '撑伞的女孩' }, ...companions.map((c, i) => ({ ...c, name: `游客${i}` })),
+        ] },
+    ] } }] };
+    const tasks = await runtime.executePreparedScenePlanner(accepted, { agentCaller: async () => ({ result }), logger: () => {} });
+    const compiled = runtime.compileDrawRunImages('novelai', tasks, accepted.generationRecipe);
+    const direct = prepareImageInput('novelai', tasks, generationRecipe);
+    assert.deepEqual(direct.compiledBatch.items, compiled.items);
+    assert.equal(compiled.items[0].request.payload.model, 'nai-diffusion-4-full');
+    assert.equal(compiled.items[1].request.payload.model, 'nai-diffusion-5-full');
+    assert.equal(compiled.items[0].request.payload.parameters.characterPrompts.length, 11);
+    assert.equal(compiled.items[1].request.payload.parameters.characterPrompts.length, 10);
+    assert.deepEqual(direct.metadata[1].continuityChars.map(c => c.name), tasks[1].chars.slice(0, 10).map(c => c.name));
+    assert.equal(compiled.items[1].request.payload.parameters.seed, 543);
+    const following = prepareImageInput('novelai', tasks, { ...generationRecipe, easterEggOverride: undefined });
+    assert.equal(following.metadata[1].presetId, 'story');
+    assert.equal(following.metadata[1].easterEgg, true);
+    assert.equal(following.requests[1].characterPrompts.length, 11);
+
+    const sourceHash = accepted.sourceHash;
+    const handoff = normalizeDrawRunHandoff({ id: runId, provider: 'novelai', state: 'dispatched', sourceHash,
+        handoffManifest: { childJobId: deriveDrawRunChildJobId(runId), provider: 'novelai', sourceHash, placementContract: 1,
+            items: compiled.artifacts.map((artifact, index) => ({
+                index, ...deriveDrawRunItemIds(runId, index), insertOffset: tasks[index].placement.offset,
+                displayMetadata: runtime.buildDisplayMetadata(artifact),
+            })) },
+    }, { version: 1, provider: 'novelai', sourceHash, targetHash: sourceHash, createdAt: 1 });
+    assert.equal(handoff.items[1].previewMetadata.easterEgg, true);
+    assert.equal(handoff.items[1].previewMetadata.presetId, 'bonus');
+
+    const h = await fixture([source, 'Other floor']);
+    t.after(h.stop);
+    let byIndex = [];
+    const purchased = [];
+    const delivered = await h.api.submitPreparedChatImages({
+        ctx: h.ctx, message: h.messages[0], messageId: 0, sourceText: source, tasks,
+        metadata: handoff.items.map(item => item.previewMetadata), backend: true,
+        run: async handlers => {
+            byIndex = handlers.recoverable.plan.items;
+            assert.equal(byIndex[1].previewMetadata.easterEgg, true);
+            assert.equal(await handlers.recoverable.commitPlacements(), true);
+            for (const [index, item] of compiled.items.entries()) {
+                if (await handlers.onItemStarting({ index }) === false) continue;
+                purchased.push(item.request.payload.model);
+                await handlers.onItemReady({ index, base64: 'aGVsbG8=' });
+            }
+        },
+    });
+    assert.equal(delivered.success, 2);
+    assert.deepEqual(purchased, ['nai-diffusion-4-full', 'nai-diffusion-5-full']);
+    assert.ok(byIndex.every(item => h.messages[0].mes.includes(`[image:${item.slotId}]`)));
+    // The host owns the eventual chat save for prepared placements.
+    await h.ctx.saveChat();
+    assert.equal(h.persisted()[0].mes, h.messages[0].mes);
+    assert.equal(h.messages[1].mes, 'Other floor');
+    const preview = await h.api.getPreview(byIndex[1].imgId);
+    assert.equal(preview.easterEgg, true);
+    assert.equal(preview.presetId, 'bonus');
+    assert.deepEqual(await h.api.getRecentEasterEggTitles({ chatId: h.ctx.chatId }), [preview.title]);
 });
 
 // Exercise real config resolution and planner preparation against the unchanged server validator.

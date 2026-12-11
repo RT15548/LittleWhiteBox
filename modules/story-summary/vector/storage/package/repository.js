@@ -44,13 +44,17 @@ export async function replaceVectorCache(chatId, data, resolved, assertCurrent) 
     try {
         await db.transaction('rw', TABLES, async () => {
             assertCurrent();
+            const prior = await metaTable.get(chatId);
+            const receipts = Object.fromEntries(['legacyReceiptOwners', 'appliedSourceOperations', 'savedSourceOperations']
+                .filter(key => prior?.[key]).map(key => [key, prior[key]]));
             for (let i = 1; i < TABLES.length; i++) {
                 await TABLES[i].where('chatId').equals(chatId).delete();
                 assertCurrent();
                 if (records[i - 1].length) await TABLES[i].bulkPut(records[i - 1]);
                 assertCurrent();
             }
-            await metaTable.put({ chatId, fingerprint: data.fingerprint, lastChunkFloor: resolved.lastChunkFloor, updatedAt: Date.now() });
+            await metaTable.put({ chatId, legacyChecked: true, ...receipts,
+                fingerprint: data.fingerprint, lastChunkFloor: resolved.lastChunkFloor, updatedAt: Date.now() });
             assertCurrent();
         });
     } catch (error) {

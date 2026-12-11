@@ -85,18 +85,18 @@ function renderUpdateNotice() {
     const settingsRoot = document.querySelector('.littlewhitebox');
     const drawer = settingsRoot?.closest('.inline-drawer');
     const header = drawer?.querySelector('.inline-drawer-header b');
-    const divider = settingsRoot?.querySelector('.littlewhitebox-section-divider-top');
+    const masterLabel = settingsRoot?.querySelector('#xiaobaix_enabled')?.labels[0];
     if (header && !header.querySelector(`.${UPDATE_NOTICE_CLASS}`)) {
         const notice = document.createElement('small');
         notice.className = UPDATE_NOTICE_CLASS;
         notice.textContent = '(有可用更新)';
         header.appendChild(notice);
     }
-    if (divider && !document.getElementById(UPDATE_BUTTON_ID)) {
-        divider.appendChild(createUpdateButton());
+    if (masterLabel && !document.getElementById(UPDATE_BUTTON_ID)) {
+        masterLabel.after(createUpdateButton());
     }
 
-    if (header && divider) {
+    if (header && masterLabel) {
         stopRenderObserver();
     } else if (!renderObserver && document.body) {
         renderObserver = new MutationObserver(renderUpdateNotice);

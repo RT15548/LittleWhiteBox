@@ -1681,6 +1681,30 @@ export function injectAssistantStyles(rootId) {
             text-align: left;
             font-size: 12px;
         }
+        .xb-assistant-delivery-prelude {
+            display: flex;
+            align-items: center;
+            justify-self: stretch;
+            gap: 8px;
+            margin-inline: 4px;
+            color: var(--xb-assistant-text-soft);
+            font-size: .75rem;
+            line-height: 1.5;
+            white-space: nowrap;
+        }
+        .xb-assistant-delivery-prelude::before {
+            content: '';
+            flex: 0 0 5px;
+            height: 5px;
+            border-radius: 50%;
+            background: var(--xb-assistant-accent);
+        }
+        .xb-assistant-delivery-prelude::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: linear-gradient(to right, var(--xb-assistant-border), transparent);
+        }
         .xb-assistant-process {
             width: 100%;
             min-width: 0;
@@ -1700,7 +1724,15 @@ export function injectAssistantStyles(rootId) {
             text-align: left;
             cursor: pointer;
         }
-        .xb-assistant-process-toggle::before { content: '›'; font-size: 18px; }
+        .xb-assistant-process-toggle::before {
+            content: '';
+            flex: none;
+            width: .625em;
+            height: .625em;
+            background: currentColor;
+            clip-path: polygon(29% 0, 82% 50%, 29% 100%, 18% 90%, 60% 50%, 18% 10%);
+            translate: 0 .125em;
+        }
         .xb-assistant-process-toggle[aria-expanded="true"]::before { transform: rotate(90deg); }
         .xb-assistant-process-toggle:focus-visible { outline: 2px solid var(--xb-assistant-accent); outline-offset: 3px; }
         .xb-assistant-process-toggle[hidden], .xb-assistant-process-body[hidden],

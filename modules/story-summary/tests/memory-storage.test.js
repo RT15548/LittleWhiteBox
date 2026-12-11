@@ -34,6 +34,8 @@ import { mergeEditedFactsWithTimestamps } from '../data/fact-edits.js';
 import { createMetrics } from '../vector/retrieval/metrics.js';
 import { createEmbeddingFailureError } from '../vector/llm/embedding-failure.js';
 import { buildRAggregateText } from '../vector/pipeline/state-vector-input.js';
+import { createDreamSourcePlan } from '../dream/source-plan.js';
+import { readDreamMessageExcerpt } from '../dream/message-source.js';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const previousSessionStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
@@ -51,12 +53,13 @@ after(() => {
 });
 const host = globalThis.__memoryStorageTest = { metadata: {}, context: {} };
 const shims = {
+    'memory-context.js': 'export const getContext=()=>globalThis.__memoryStorageTest.context;',
     'extensions.js': 'export const getContext=()=>globalThis.__memoryStorageTest.context;',
     'script.js': 'export let chat_metadata=globalThis.__memoryStorageTest.metadata; export function reload(){chat_metadata=globalThis.__memoryStorageTest.metadata;} export const getRequestHeaders=()=>({});',
     'debug-core.js': 'export const xbLog={isEnabled:()=>true,info(){},warn(){},error(){},debug(){}};',
     'runtime.js': 'export const applyRecallRuntimeMutationBestEffort=(chatId,change)=>globalThis.__memoryStorageTest.mutations.push({chatId,...change}); export const clearRecallRuntime=async()=>{}; export const refreshRecallRuntime=async()=>{};',
     'lexical-index.js': 'export const invalidateLexicalIndex=()=>{};',
-    'modules/story-summary/data/config.js': 'export const getTextFilterRules=()=>[]; export const getVectorConfig=()=>globalThis.__memoryStorageTest.vectorConfig; export const getSummaryPanelConfig=()=>({memoryMaintenanceEnabled:false,trigger:{},ui:{hideSummarized:true,keepVisibleCount:0}}); export const getSettings=()=>({storySummary:{enabled:true}}); export const DEFAULT_MEMORY_PROMPT_TEMPLATE="{$剧情记忆}";',
+    'modules/story-summary/data/config.js': 'export const getTextFilterRules=()=>[]; export const getVectorConfig=()=>globalThis.__memoryStorageTest.vectorConfig; export const getSummaryPanelConfig=()=>({memoryMaintenanceEnabled:false,trigger:{delayFloors:globalThis.__memoryStorageTest.delayFloors},ui:{hideSummarized:true,keepVisibleCount:0}}); export const getSettings=()=>({storySummary:{enabled:true}}); export const DEFAULT_MEMORY_PROMPT_TEMPLATE="{$剧情记忆}";',
     'modules/story-summary/generate/llm.js': 'export const generateSummary=(...args)=>globalThis.__memoryStorageTest.generate(...args); export function parseSummaryJson(raw){try{return JSON.parse(raw);}catch{return null;}} export const isSummaryGenerationCancelledError=()=>false;',
     'modules/story-summary/maintenance/runner.js': 'export const createSharedMemoryAgent=()=>{throw Error("unexpected Agent request");}; export const runMemoryAgent=createSharedMemoryAgent; let sequence=0; export const memoryRunId=()=>"memory-storage-test-"+(++sequence);',
     'modules/story-summary/vector/utils/embedder.js': 'export const getEngineFingerprint=()=>"test-engine"; export const embed=(texts)=>globalThis.__memoryStorageTest.embed(texts);',
@@ -76,6 +79,7 @@ const bundled = await build({
         "export * from './modules/story-summary/data/anchor-invalidation.js';",
         "export * from './modules/story-summary/data/message-sources.js';",
         "export * from './modules/story-summary/data/source-sync.js';",
+        "export { applySourceOperations } from './modules/story-summary/vector/storage/source-operation.js';",
         "export * from './modules/story-summary/maintenance/domain.js';",
         "export * from './modules/story-summary/maintenance/history.js';",
         "export { repairMaintenanceIndexes } from './modules/story-summary/maintenance/indexes.js';",
@@ -90,11 +94,12 @@ const bundled = await build({
         "export { repairMissingChunks } from './modules/story-summary/vector/pipeline/chunk-repair.js';",
         "export { checkVectorCacheConsistency, createVectorPackage, restoreVectorPackage } from './modules/story-summary/vector/storage/package/service.js';",
         "export { inputDigest } from './modules/story-summary/vector/utils/vector-input-digest.js';",
-        "export { incrementalExtractAtoms, vectorizeMissingStateAtoms } from './modules/story-summary/vector/pipeline/state-integration.js';",
+        "export { incrementalExtractAtoms, getAnchorStats, vectorizeMissingStateAtoms } from './modules/story-summary/vector/pipeline/state-integration.js';",
         "export * from './modules/story-summary/vector/storage/state-store.js';",
         "export { initStateIntegration } from './modules/story-summary/vector/pipeline/state-integration.js';",
         "export { db, stateVectorsTable, chunksTable, chunkVectorsTable, metaTable } from './modules/story-summary/data/db.js';",
-        "export { deleteChunksFromFloor, deleteChunksAtFloor, updateMeta, clearAllChunks, clearEventVectors, saveChunks, saveChunkVectors } from './modules/story-summary/vector/storage/chunk-store.js';",
+        "export { deleteChunksFromFloor, deleteChunksAtFloor, updateMeta, clearAllChunks, clearEventVectors, saveChunks, saveChunkVectors, getAllChunks } from './modules/story-summary/vector/storage/chunk-store.js';",
+        "export { readMemorySources, projectSummarySources } from './modules/story-summary/data/source-read.js';",
         "export { reload } from 'script.js';",
     ].join('\n') },
     bundle: true, write: false, format: 'esm', platform: 'node',
@@ -116,6 +121,7 @@ const disk = () => host.files.get(host.context.chatId).extensions.LittleWhiteBox
 
 beforeEach(async t => {
     sessionEntries.clear();
+    host.delayFloors = 0;
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const expireReadback = () => {
         // Transport-failure integration cases advance the real transaction's
@@ -148,6 +154,32 @@ beforeEach(async t => {
     };
     mod.reload();
     mod.getSummaryStore();
+});
+
+test('one delay covers anchors, raw vectors and L2; stopping or raising it never buys or trims the tail', async () => {
+    host.delayFloors = 2;
+    const { chatId, chat } = host.context;
+    host.vectorConfig = { enabled: true, embeddingApi: { key: 'fixture' } };
+    host.embed = texts => texts.map(() => [1, 0]);
+    const repair = () => mod.repairMissingChunks({ chatId, chat, vectorConfig: host.vectorConfig });
+    assert.equal((await mod.getAnchorStats()).total, 11);
+    assert.equal(mod.buildIncrementalSlice(23, -1, 100, host.delayFloors).endMesId, 21);
+    assert.equal((await repair()).success, true);
+    assert.equal((await mod.metaTable.get(chatId)).lastChunkFloor, 21);
+    assert.equal(await mod.chunkVectorsTable.count(), 22);
+    host.delayFloors = 5;
+    host.embed = () => assert.fail('raising the delay must not repurchase old inputs');
+    await repair();
+    assert.equal(await mod.chunkVectorsTable.count(), 22);
+    assert.equal((await mod.metaTable.get(chatId)).lastChunkFloor, 21);
+    host.delayFloors = 2;
+    chat.push({ mes: 'newest', is_user: true });
+    const batches = [];
+    host.embed = texts => { batches.push(...texts); return texts.map(() => [1, 0]); };
+    await repair();
+    assert.equal(batches.length, 1);
+    assert.equal((await mod.metaTable.get(chatId)).lastChunkFloor, 22);
+    assert.equal(await mod.chunkVectorsTable.count(), 23);
 });
 
 async function importFixture() {
@@ -524,6 +556,45 @@ test('final prompt preserves saved L0/L1 and old L2 regardless of current manual
     assert.deepEqual(disk(), before);
 });
 
+// A record may name only the sources the model actually received. Presentation
+// can group a USER passage under the next AI scene without owning its source.
+test('dream capture preserves final prompt bytes and reports only admitted source locations', async () => {
+    await importFixture();
+    const store = mod.getSummaryStore();
+    const event = store.json.events[0];
+    const recall = () => ({
+        events: [{ event, similarity: 1, rerankScore: 1 }],
+        l0Selected: [],
+        directEvidenceL1: [
+            { floor: 18, chunkIdx: 0, chunkId: 'c-18-0', isUser: true, text: host.context.chat[18].mes, queryScore: 1 },
+            { floor: 18, chunkIdx: 1, chunkId: 'c-18-1', isUser: true, text: '应当排除。', _directEvidencePassedMinScore: false },
+        ],
+        directEvidenceStatus: 'applied',
+    });
+    const replay = options => mod.buildVectorPromptForReplay(store, recall(), [], { lastChunkFloor: 23 }, createMetrics(), options);
+    const before = await replay();
+    const captured = await replay({ captureDreamSources: true });
+    assert.equal(captured.promptText, before.promptText);
+    assert.equal(before.dreamAdmission, undefined);
+    assert.deepEqual(captured.dreamAdmission.events.map(item => item.event.id), [event.id]);
+    const allExcerpts = [...captured.dreamAdmission.events.flatMap(item => item.excerpts), ...captured.dreamAdmission.excerpts];
+    assert.deepEqual(allExcerpts, [{ floor: 18, index: 0, id: 'c-18-0', text: host.context.chat[18].mes }]);
+    const card = captured.dreamAdmission.events[0].event;
+    const plan = createDreamSourcePlan(captured.dreamAdmission, host.context, mod.chunkMessage);
+    const bindEvents = admissions => mod.stageDreamEventSources(host.context.chatId, admissions);
+    const sources = plan(host.context, bindEvents);
+    const savedCard = sources.find(source => source.kind === 'event');
+    const savedRaw = sources.find(source => source.kind === 'message') ?? savedCard.evidence[0];
+    assert.equal(readDreamMessageExcerpt(host.context.chat[18], savedRaw,
+        (message, index) => mod.chunkMessage(18, message).find(chunk => chunk.chunkIdx === index)), host.context.chat[18].mes);
+    assert.equal(mod.getSummaryStore().json, store.json);
+    assert.equal(typeof savedCard.id, 'string');
+    assert.deepEqual(plan(host.context, bindEvents), sources);
+    const floorOwner = store.json.events.indexOf(card.event);
+    store.json.events[floorOwner] = { ...card.event };
+    assert.deepEqual(plan(host.context, bindEvents), sources.filter(source => source.kind === 'message'));
+});
+
 // Acceptance: queued panel edits must preserve preceding source retirement and
 // unrelated panel edits. Cost: silently unsaved changes or resurrected stale anchors.
 function manualPanelEntry(errors, execution = null, messages = []) {
@@ -660,8 +731,8 @@ for (const preceding of ['source-sync', 'panel-edit']) {
         assert.deepEqual(errors, []);
         assert.deepEqual(disk().storySummary.json.keywords, [{ text: '新的关键词', weight: '一般' }]);
         if (preceding === 'source-sync') {
-            assert.equal(disk().stateAtoms.some(atom => atom.floor === 1), false);
-            assert.equal(disk().l0Index.byFloor[1], undefined);
+            assert.equal(disk().stateAtoms.some(atom => atom.floor === 1), true);
+            assert.ok(disk().l0Index.byFloor[1]);
             assert.equal(tracker.inspect(host.context), null);
         } else assert.deepEqual(disk().storySummary.json.arcs, [{ name: '新的故事线', moments: [] }]);
         assert.deepEqual(disk(), ext());
@@ -931,47 +1002,50 @@ function observeCacheWrites(t) {
     return () => writes;
 }
 
-for (const scenario of [
-    { name: 'floor zero USER edit', kind: 'edit', floor: 0, change: chat => { chat[0].mes += ' changed'; }, chunks: [0], anchors: [0, 1] },
-    { name: 'AI continuation', change: chat => { chat[1].mes += ' continued'; }, chunks: [1], anchors: [1] },
-    { name: 'swipe', kind: 'swipe', floor: 1, change: chat => { chat[1].mes = 'replacement'; }, chunks: [1], from: 1 },
-    { name: 'reorder then quiet', kind: 'edit', floor: 2, change: chat => { [chat[1], chat[2]] = [chat[2], chat[1]]; }, from: 1 },
-    { name: 'middle deletion', kind: 'delete', change: chat => { chat.splice(2, 1); }, from: 2 },
-    { name: 'tail deletion', kind: 'delete', change: chat => { chat.splice(22); }, from: 22 },
-]) test(`source owner retires persisted cache: ${scenario.name}`, async t => {
-    await seedAnchors();
-    const { chatId, chat } = host.context;
-    await seedCacheRange(chatId, chat.map((_, floor) => floor));
-    const tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
-    scenario.change(chat);
-    const beforeIO = { writes: host.writes, reads: host.reads };
-    tracker.observeCompletion(host.context, chat.length - 1);
-    assert.ok(tracker.inspect(host.context));
-    const result = await mod.synchronizeSourceCaches(tracker, host.context, scenario);
-    assert.equal(result.status, 'synced');
-    assert.equal(tracker.inspect(host.context), null);
-    const removedChunk = floor => scenario.chunks ? scenario.chunks.includes(floor) : floor >= scenario.from;
-    const removedAnchor = floor => scenario.anchors ? scenario.anchors.includes(floor) : floor >= scenario.from;
-    const chunks = await mod.chunksTable.where('chatId').equals(chatId).toArray();
-    assert.deepEqual(chunks.map(row => row.floor).sort((a, b) => a - b), Array.from({ length: 24 }, (_, floor) => floor).filter(floor => !removedChunk(floor)));
-    assert.equal(await mod.chunkVectorsTable.where('chatId').equals(chatId).count(), chunks.length);
-    assert.ok(ext().stateAtoms.every(atom => !removedAnchor(atom.floor)));
-    assert.ok((await mod.getAllStateVectors(chatId)).every(row => !removedAnchor(row.floor)));
-    assert.deepEqual({ writes: host.writes, reads: host.reads }, beforeIO);
-    await host.context.saveMetadata(); // The next normal host save carries live retirement.
-    assert.deepEqual(disk(), ext());
-    const writes = observeCacheWrites(t), saves = host.writes;
-    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context, scenario)).status, 'unchanged');
-    assert.equal(writes(), 0);
-    assert.equal(host.writes, saves);
-});
+// Losing a surviving paid vector is irreversible. Compare original bytes and
+// saved anchor positions, not just counts (identical counts can hide corruption).
+for (const scenario of ['edit', 'continue', 'swipe', 'middle delete', 'tail delete']) {
+    test('preserves every unaffected stored vector after reopen: ' + scenario, async () => {
+        await seedAnchors();
+        const { chatId, chat } = host.context;
+        const tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
+        await seedCacheRange(chatId, chat.map((_, i) => i));
+        for (let floor = 0; floor < chat.length; floor++) await mod.chunkVectorsTable.update([chatId, 'c-' + floor + '-0'],
+            { vector: new Float32Array([floor, 1]).buffer });
+        const oldAtoms = structuredClone(ext().stateAtoms);
+        const floor = scenario === 'middle delete' ? 2 : scenario === 'tail delete' ? 23 : 1;
+        const del = scenario.endsWith('delete');
+        if (del) chat.splice(floor, 1);
+        else chat[floor].mes += ' changed';
+        const result = await mod.synchronizeSourceCaches(tracker, host.context,
+            { kind: del ? 'delete' : scenario, floor, remaining: chat.length });
+        assert.equal(result.status, scenario === 'edit' ? 'unchanged' : 'synced');
+        await host.context.saveMetadata();
+        reloadSourceRecovery();
+        const affected = scenario !== 'edit';
+        assert.equal(await mod.chunkVectorsTable.count(), 24 - Number(affected));
+        for (let old = 0; old < 24; old++) {
+            if (old === floor && affected) continue;
+            const now = old - Number(del && old > floor);
+            const key = [chatId, 'c-' + now + '-0'];
+            assert.equal((await mod.chunksTable.get(key)).text, 'floor ' + old);
+            assert.deepEqual([...new Float32Array((await mod.chunkVectorsTable.get(key)).vector)], [old, 1]);
+        }
+        for (const atom of oldAtoms) {
+            const invalid = affected && atom.floor === floor;
+            const saved = ext().stateAtoms.find(row => row.semantic === atom.semantic);
+            if (invalid) assert.equal(saved, undefined);
+            else assert.equal(saved.floor, atom.floor - Number(del && atom.floor > floor));
+        }
+    });
+}
 
 // Exercise the real entry's hide wiring, not a second copy of its save policy.
 function memoryVisibility() {
     const errors = [], rendered = [], saves = [];
     let warnings = 0;
     host.context.saveChat = async () => saves.push(host.context.chat.map(message => message.is_system));
-    const ui = entry(['hideState', 'hideOwnershipPreparation', 'applyHideState', 'clearHideState', 'isStorySummaryEnabledForCurrentChat'], {
+    const ui = entry(['getSourceBoundSummary', 'hideState', 'hideOwnershipPreparation', 'applyHideState', 'clearHideState', 'isStorySummaryEnabledForCurrentChat'], {
         ...mod, createHideStateController, memorySaveError, shouldNotifyMemoryFailure,
         getContext: () => host.context,
         getStorySummaryEnablement: () => ({ context: host.context, effectiveEnabled: true }),
@@ -1008,9 +1082,9 @@ for (const unavailable of [false, true]) test(`first swipe during initial visibi
     if (unavailable) host.mode = 'read_fail';
     context.chat[25].swipe_id = 1;
     const syncing = mod.synchronizeSourceCaches(tracker, context, { kind: 'swipe', floor: 25 });
-    assert.equal(ext().l0Index.byFloor[25], undefined);
+    assert.deepEqual(ext().l0Index.byFloor[25], memory.l0Index.byFloor[25]);
     assert.equal(mod.getMemoryCommitState(), 'ready');
-    assert.equal((await syncing).status, 'synced');
+    assert.equal((await syncing).status, 'unchanged');
     await ui.applyHideState();
     assert.deepEqual({ writes: host.writes, reads: host.reads }, beforeIO);
     assert.deepEqual(ui.saves, []);
@@ -1437,9 +1511,10 @@ for (const history of ['generated', 'imported', 'invalid']) test(`empty reload w
 function sourceReloadEntry(tracker, overrides = {}) {
     const noop = () => {};
     return entry(['handleChatChanged', 'synchronizeCurrentSources', 'ensureCurrentSources', 'waitForSummaryPreparation',
-        'reconcileVectorFloorsOnLoad', 'runContentChangeSync', 'handleMessageDeleted'], {
+        'runContentChangeSync', 'handleMessageDeleted'], {
+        pendingEmptyDeletion: null, AbortController,
         ...mod, ...vectorWrites, createAbortError, throwIfSignalAborted, memorySaveError, SUMMARY_FEEDBACK_COPY,
-        getContext: () => host.context, messageSources: tracker, isChatStale: () => false,
+        getContext: () => host.context, getChatIdentity, messageSources: tracker, isChatStale: () => false,
         ensureHideOwnership: async () => {},
         isStorySummaryEnabledForCurrentChat: () => true, events: {}, frameReady: false,
         MODULE_ID: 'summary', lastRecallLogText: '', activeChatId: host.context.chatId,
@@ -1450,7 +1525,7 @@ function sourceReloadEntry(tracker, overrides = {}) {
         replaceEventDocuments: noop, invalidateLexicalIndex: noop, scheduleLexicalWarmup: noop,
         CHAT_CHANGE_LEXICAL_WARMUP_MS: 0, embeddingConnection: { warmup: noop },
         scheduleVectorIntegrityCheck: noop, getMeta: chatId => mod.metaTable.get(chatId),
-        truncateVectorDataFromFloor: () => assert.fail('reload truncated source data'),
+        cancelPendingHide: noop,
         reportMemorySaveFailure: assert.fail, xbLog: { error: assert.fail },
         rememberVectorMaintenance: noop, recallReuse: { invalidate: noop, historyChanged: noop },
         removeDocumentsFromFloor: noop, removeDocumentsByFloor: noop,
@@ -1460,31 +1535,17 @@ function sourceReloadEntry(tracker, overrides = {}) {
     });
 }
 
-// Acceptance: a queued CHAT_CHANGED check must use a loaded source snapshot at
-// execution, not the earlier event's length. Cost: summaries/caches erased on reload.
-for (const timing of ['queued-empty', 'restored-before-write', 'reload-during-check']) test(`load rollback respects a second reload: ${timing}`, async () => {
+// A partial body (including a nonempty prefix) never retires persisted memory.
+for (const loadedBeforeEvent of [0, 1, 24]) test(`opening a chat preserves every persisted row with ${loadedBeforeEvent} floors visible before CHAT_CHANGED`, async () => {
     await importFixture(); await seedAnchors();
     const context = host.context, savedChat = structuredClone(context.chat);
     await seedCacheRange(context.chatId, [0, 1, 3, 23]);
+    context.chat.length = 0;
     const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
     const before = mod.readSummaryMemory(), stored = structuredClone(disk()), saves = host.writes;
     const tables = await Promise.all(mod.db.tables.map(table => table.toArray()));
-    const ui = sourceReloadEntry(tracker, {
-        retainRecallRuntimeOnly: () => { if (timing === 'restored-before-write') context.chat.length = 0; },
-        runVectorWriteTask: async (_options, work) => {
-            if (timing === 'queued-empty') context.chat.length = 0;
-            if (timing === 'restored-before-write') {
-                context.chat.push(...structuredClone(savedChat));
-                tracker.switchChat(context);
-            }
-            return work();
-        },
-        rollbackSummaryIfNeeded: async () => {
-            const result = await mod.rollbackSummaryIfNeeded();
-            if (timing === 'reload-during-check') context.chat.length = 0;
-            return result;
-        },
-    });
+    context.chat.push(...structuredClone(savedChat.slice(0, loadedBeforeEvent)));
+    const ui = sourceReloadEntry(tracker, { runVectorWriteTask: () => assert.fail('loading started a write') });
     await ui.handleChatChanged(context.chatId, { reload: true });
     assert.deepEqual(mod.readSummaryMemory(), before);
     assert.deepEqual(disk(), stored);
@@ -1496,32 +1557,26 @@ for (const timing of ['queued-empty', 'restored-before-write', 'reload-during-ch
     await sourceReloadEntry(tracker).handleChatChanged(context.chatId, { reload: true });
     assert.deepEqual(mod.readSummaryMemory(), before);
     assert.equal(host.writes, saves);
+    await context.saveMetadata();
+    host.metadata = structuredClone(host.files.get(context.chatId)); mod.reload();
+    assert.deepEqual(mod.readSummaryMemory(), before);
+    assert.deepEqual(await Promise.all(mod.db.tables.map(table => table.toArray())), tables);
 });
 
-// Acceptance: loaded-chat edits during the rollback check only invalidate its
-// vector-length snapshot; committed rollback, hiding and initialization still
-// publish current state. Cost: hidden text sent to AI or stale saved-memory UI.
-for (const rollback of [false, true]) for (const change of ['append', 'edit']) {
-    test(`loaded ${change} during ${rollback ? 'committed rollback' : 'load check'} completes initialization`, async () => {
-        if (rollback) await generatedSourceRecoveryFixture();
-        else { await importFixture(); await seedAnchors(); }
+for (const shortened of [false, true]) {
+    test(`loaded ${shortened ? 'shortened' : 'unchanged'} body initializes the panel without rolling back saved memory`, async () => {
+        await generatedSourceRecoveryFixture();
         const context = host.context, tracker = mod.createMessageSourceTracker();
         const visibility = memoryVisibility();
         await visibility.applyHideState();
         // The saved summary reaches 25, but the loaded file only has floors 0..23.
-        if (rollback) context.chat.splice(24);
+        if (shortened) context.chat.splice(24);
         tracker.reset(context);
         const initialized = new Set(), panel = [];
-        let result;
+        const boundary = mod.getSummaryStore().lastSummarizedMesId;
         const ui = sourceReloadEntry(tracker, {
             frameReady: true,
-            rollbackSummaryIfNeeded: async () => {
-                result = await mod.rollbackSummaryIfNeeded();
-                if (change === 'append') context.chat.push({ mes: 'sent immediately after loading', is_user: true });
-                else context.chat[1].mes += ' edited immediately after loading';
-                return result;
-            },
-            reconcileVectorFloorsOnLoad: () => assert.fail('changed source used the obsolete load snapshot'),
+            runVectorWriteTask: () => assert.fail('loading started a write'),
             applyHideState: async () => { initialized.add('hide'); await visibility.applyHideState(); },
             sendFrameBaseData: async (store, length) => { panel.push({ boundary: store.lastSummarizedMesId, length }); },
             sendFrameFullData: (store, length) => { panel.push({ boundary: store.lastSummarizedMesId, length }); },
@@ -1535,13 +1590,11 @@ for (const rollback of [false, true]) for (const change of ['append', 'edit']) {
             notifyStorySummaryChatState: () => { if (initialized.has('integrity')) initialized.add('state'); },
         });
         await ui.handleChatChanged(context.chatId, { reload: true });
-        assert.equal(result.status, rollback ? 'rolled_back' : 'not_needed');
         assert.deepEqual(initialized, new Set(['hide', 'anchor-stats', 'vector-stats', 'lexicon', 'index',
             'index-warmup', 'connection', 'integrity', 'state']));
-        assert.deepEqual(panel, Array.from({ length: 2 }, () => ({ boundary: 23, length: context.chat.length })));
-        assert.deepEqual(context.chat.map(message => !!message.is_system), context.chat.map((_, floor) => floor <= 19));
-        assert.equal(mod.getSummaryStore().lastSummarizedMesId, 23);
-        assert.equal(disk().storySummary.lastSummarizedMesId, 23);
+        assert.deepEqual(panel, Array.from({ length: 2 }, () => ({ boundary, length: context.chat.length })));
+        assert.equal(mod.getSummaryStore().lastSummarizedMesId, boundary);
+        assert.equal(disk().storySummary.lastSummarizedMesId, boundary);
     });
 }
 
@@ -1549,18 +1602,112 @@ test('a queued native deletion is not replayed as a new deletion during reload',
     await importFixture();
     const context = host.context;
     context.chat.push({ mes: 'new question', is_user: true }, { mes: 'new reply', is_user: false });
+    await seedAnchors();
+    await seedCacheRange(context.chatId, Array.from({ length: 26 }, (_, floor) => floor));
     const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
     context.chat.pop();
     const saved = structuredClone(context.chat), before = mod.readSummaryMemory(), saves = host.writes;
     const ui = sourceReloadEntry(tracker, {
         runVectorWriteTask: async (_options, work) => { context.chat.length = 0; return work(); },
     });
-    assert.equal((await ui.synchronizeCurrentSources(context.chatId, 'delete')).status, 'deferred');
+    assert.equal((await ui.synchronizeCurrentSources(context.chatId, 'delete', null, { remaining: saved.length })).status, 'deferred');
     context.chat.push(...saved); tracker.switchChat(context);
     assert.equal(tracker.inspect(context).rollbackFromFloor, 25);
     assert.equal((await mod.synchronizeSourceCaches(tracker, context)).status, 'synced');
     assert.deepEqual(mod.readSummaryMemory().storySummary, before.storySummary);
+    assert.ok(host.writes > saves);
+    await context.saveMetadata();
+    host.metadata = structuredClone(host.files.get(context.chatId)); mod.reload();
+    assert.deepEqual(mod.readSummaryMemory().stateAtoms, before.stateAtoms);
+    assert.deepEqual((await mod.getAllChunks(context.chatId)).map(row => row.floor).sort((a, b) => a - b),
+        Array.from({ length: 25 }, (_, floor) => floor));
+    assert.equal(await mod.chunkVectorsTable.get([context.chatId, 'c-25-0']), undefined);
+});
+
+test('a zero notification with 23 saved messages cannot clear paid memory or overwrite the chat', async () => {
+    await importFixture(); await seedAnchors();
+    const ctx = host.context, tracker = mod.createMessageSourceTracker();
+    tracker.reset(ctx);
+    await seedCacheRange(ctx.chatId, ctx.chat.map((_, i) => i));
+    const messages = ctx.chat.slice(0, -1), before = structuredClone(disk()), saves = host.writes;
+    const vectors = await mod.chunkVectorsTable.toArray();
+    ctx.chat.length = 0;
+    const read = Promise.withResolvers();
+    globalThis.fetch = async () => { read.resolve(); return Response.json([{ chat_metadata: host.files.get(ctx.chatId) }, ...messages]); };
+    const ui = sourceReloadEntry(tracker);
+    const pending = ui.handleMessageDeleted(ctx.chatId, 0);
+    await read.promise;
+    ctx.chat.push(...structuredClone(messages));
+    reloadSourceRecovery(); tracker.switchChat(ctx);
+    ui.pendingEmptyDeletion.abort();
+    assert.equal((await pending).status, 'deferred');
+    assert.equal(tracker.inspect(ctx), null);
+    assert.deepEqual(disk(), before);
+    assert.deepEqual(ext().stateAtoms, before.stateAtoms);
+    assert.deepEqual(await mod.chunkVectorsTable.toArray(), vectors);
     assert.equal(host.writes, saves);
+});
+
+test('deleting an unmemorized last reply adds no host save or readback; older memory survives reopen', async () => {
+    await importFixture(); await seedAnchors();
+    const ctx = host.context, tracker = mod.createMessageSourceTracker();
+    await seedCacheRange(ctx.chatId, [1, 3, 10]);
+    ctx.chat.push({ mes: 'not summarized yet' });
+    tracker.reset(ctx); ctx.chat.pop();
+    const io = [host.writes, host.reads], before = structuredClone(disk()), vectors = await mod.chunkVectorsTable.toArray();
+    assert.equal((await sourceReloadEntry(tracker).handleMessageDeleted(ctx.chatId, ctx.chat.length)).status, 'synced');
+    assert.deepEqual([host.writes, host.reads], io);
+    await ctx.saveMetadata(); reloadSourceRecovery();
+    assert.deepEqual(ext().stateAtoms, before.stateAtoms);
+    assert.deepEqual(ext().storySummary.json, before.storySummary.json);
+    assert.deepEqual(await mod.chunkVectorsTable.toArray(), vectors);
+});
+
+for (const fastSend of [false, true]) test('last-message delete saved after its notification resumes the same chat, fast send=' + fastSend, async t => {
+    host.generate = async () => JSON.stringify({ events: [], factUpdates: [
+        { s: '旅人', p: '行程', o: '共同出发', isState: false },
+    ] });
+    await mod.runSummaryGeneration(23, { trigger: { delayFloors: 0 } });
+    await seedAnchors();
+    const ctx = host.context, tracker = mod.createMessageSourceTracker();
+    await seedCacheRange(ctx.chatId, [1, 3]);
+    await seedCacheRange('untouched', [1]);
+    tracker.reset(ctx);
+    const old = ctx.chat.slice(), read = Promise.withResolvers();
+    ctx.chat.length = 0;
+    let wake;
+    const originalObserver = globalThis.PerformanceObserver;
+    t.after(() => { globalThis.PerformanceObserver = originalObserver; });
+    globalThis.PerformanceObserver = class {
+        constructor(callback) { wake = () => callback({ getEntries: () => [{ name: 'http://localhost/api/chats/save' }] }); }
+        observe() {} disconnect() { wake = null; }
+    };
+    const normalFetch = globalThis.fetch;
+    let saved = false, confirming = true;
+    globalThis.fetch = async (...args) => {
+        if (!saved) { read.resolve(); return Response.json([{ chat_metadata: host.files.get(ctx.chatId) }, ...old]); }
+        if (confirming) { confirming = false; return Response.json([{ chat_metadata: host.files.get(ctx.chatId) }, ...ctx.chat]); }
+        return normalFetch(...args);
+    };
+    const pending = sourceReloadEntry(tracker).handleMessageDeleted(ctx.chatId, 0);
+    await read.promise;
+    const send = () => {
+        ctx.chat.push({ mes: 'first of the new story', is_user: true, send_date: 'after deletion' });
+        tracker.observeFirstSent(ctx, 0);
+    };
+    if (fastSend) send();
+    saved = true; wake();
+    assert.equal((await pending).status, 'synced');
+    if (!fastSend) send();
+    tracker.retain(ctx);
+    ctx.chat.push({ mes: 'new reply' });
+    assert.equal(tracker.observeCompletion(ctx, 1), true);
+    assert.equal(tracker.isLoaded(ctx), true);
+    await ctx.saveMetadata(); reloadSourceRecovery();
+    assert.equal(ext().storySummary.lastSummarizedMesId, -1);
+    assert.deepEqual(ext().stateAtoms, []);
+    assert.equal(await mod.chunkVectorsTable.where('chatId').equals(ctx.chatId).count(), 0);
+    assert.equal(await mod.chunkVectorsTable.where('chatId').equals('untouched').count(), 1);
 });
 
 test('an explicit delete-all event still rolls back generated memory through the native entry', async () => {
@@ -1569,19 +1716,53 @@ test('an explicit delete-all event still rolls back generated memory through the
     ] });
     await mod.runSummaryGeneration(23, { trigger: { delayFloors: 0 } });
     const context = host.context, tracker = mod.createMessageSourceTracker();
+    await seedAnchors();
+    await seedCacheRange(context.chatId, [0, 1, 2, 3]);
+    await seedCacheRange('another-chat', [0, 1]);
+    const otherChunks = await mod.getAllChunks('another-chat');
+    const otherVectors = await mod.chunkVectorsTable.where('chatId').equals('another-chat').toArray();
     tracker.reset(context);
-    let writing;
     const ui = sourceReloadEntry(tracker, {
         handleMessageUpdated() {}, cancelPendingHide() {},
-        runVectorWriteTask: (_options, work) => (writing = work()),
     });
     context.chat.length = 0;
-    ui.runContentChangeSync(ui.handleMessageDeleted);
-    assert.equal((await writing).status, 'synced');
+    assert.equal((await ui.handleMessageDeleted(context.chatId, 0)).status, 'synced');
     assert.equal(mod.getSummaryStore().lastSummarizedMesId, -1);
     assert.equal(mod.getSummaryStore().json, null);
     assert.equal(disk().storySummary.lastSummarizedMesId, -1);
     assert.equal(tracker.inspect(context), null);
+    host.metadata = structuredClone(host.files.get(context.chatId)); mod.reload();
+    assert.deepEqual(mod.readSummaryMemory().stateAtoms, []);
+    assert.deepEqual(await mod.getAllChunks(context.chatId), []);
+    assert.deepEqual(await mod.getAllChunks('another-chat'), otherChunks);
+    assert.deepEqual(await mod.chunkVectorsTable.where('chatId').equals('another-chat').toArray(), otherVectors);
+});
+
+test('editing the first floor while appending keeps every unaffected paid vector after saving and reopening', async () => {
+    await importFixture(); await seedAnchors();
+    const context = host.context;
+    const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
+    const floors = Array.from({ length: context.chat.length }, (_, floor) => floor);
+    await seedCacheRange(context.chatId, floors);
+    const preservedChunks = await mod.getAllChunks(context.chatId);
+    const preservedVectors = await mod.chunkVectorsTable.toArray();
+    const beforeAnchors = structuredClone(ext().stateAtoms);
+    const summary = structuredClone(ext().storySummary.json);
+    context.chat[0].mes += ' revised';
+    context.chat.push({ mes: 'a new floor', is_user: true });
+    assert.equal((await sourceReloadEntry(tracker).synchronizeCurrentSources(context.chatId, 'edit', 0)).status, 'unchanged');
+    await context.saveMetadata();
+    host.metadata = structuredClone(host.files.get(context.chatId)); mod.reload();
+    assert.deepEqual(await mod.getAllChunks(context.chatId), preservedChunks);
+    assert.deepEqual(await mod.chunkVectorsTable.toArray(), preservedVectors);
+    assert.deepEqual(ext().stateAtoms, beforeAnchors);
+    assert.deepEqual(ext().storySummary.json, summary);
+    const read = mod.readMemorySources({
+        chat: context.chat, store: ext().storySummary, atoms: ext().stateAtoms,
+        byFloor: ext().l0Index.byFloor, chunks: [],
+    });
+    assert.deepEqual(read.store.json, summary);
+    assert.deepEqual(read.atoms, beforeAnchors);
 });
 
 test('preparation stops cleanly while reloading and resumes after CHAT_CHANGED', async () => {
@@ -1625,9 +1806,9 @@ test('variable rollback leaves summary sources to their own change tracker', asy
     assert.deepEqual({ writes: host.writes, reads: host.reads }, io);
 
     host.context.chat[1].mes += ' corrected';
-    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context, { kind: 'edit', floor: 1 })).status, 'synced');
-    assert.deepEqual(ext().stateAtoms, before.stateAtoms.filter(atom => atom.floor !== 1));
-    assert.deepEqual((await mod.chunksTable.where('chatId').equals(host.context.chatId).toArray()).map(row => row.floor), [0, 2, 3]);
+    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context, { kind: 'edit', floor: 1 })).status, 'unchanged');
+    assert.deepEqual(ext().stateAtoms, before.stateAtoms);
+    assert.deepEqual(await Promise.all(mod.db.tables.map(table => table.toArray())), beforeTables);
     assert.deepEqual({ writes: host.writes, reads: host.reads }, io);
 });
 
@@ -1642,14 +1823,9 @@ for (const failure of ['cache', 'save']) test(`source safety depends on cache cl
         t.after(() => mod.chunkVectorsTable.hook('deleting').unsubscribe(fail));
     } else host.mode = 'old';
     const beforeIO = { writes: host.writes, reads: host.reads };
-    if (failure === 'cache') {
-        await assert.rejects(mod.synchronizeSourceCaches(tracker, host.context));
-        assert.ok(tracker.inspect(host.context));
-        assert.equal(mod.isSummaryConsumable(ext().storySummary, host.context.chat.length), false);
-    } else {
-        assert.equal((await mod.synchronizeSourceCaches(tracker, host.context)).status, 'synced');
-        assert.equal(tracker.inspect(host.context), null);
-    }
+    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context)).status, 'unchanged');
+    assert.equal(tracker.inspect(host.context), null);
+    assert.equal(mod.isSummaryConsumable(ext().storySummary, host.context.chat.length), true);
     assert.deepEqual({ writes: host.writes, reads: host.reads }, beforeIO);
 });
 
@@ -1659,15 +1835,15 @@ for (const kind of ['edit', 'swipe']) test(`queued ${kind} survives leaving and 
     await seedCacheRange(context.chatId, [0, 1, 2, 3]);
     const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
     context.chat[1].mes += ' changed';
-    mod.retainSourceChange(tracker, context, { kind, floor: 1 });
+    mod.retainSourceChange(tracker, context, { kind, floor: 1, remaining: context.chat.length });
     const other = { chatId: 'other', chat: [] };
     tracker.switchChat(other);
     assert.equal((await mod.synchronizeSourceCaches(tracker, other, { kind, floor: 1, isCurrent: () => false })).status, 'stale');
     tracker.switchChat(context);
     const result = await mod.synchronizeSourceCaches(tracker, context);
-    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, 1]).count(), 0);
+    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, 1]).count(), Number(kind === 'edit'));
     if (kind === 'edit') {
-        assert.equal(result.status, 'synced');
+        assert.equal(result.status, 'unchanged');
         assert.equal(tracker.inspect(context), null);
         assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), true);
         await context.saveMetadata();
@@ -1678,7 +1854,7 @@ for (const kind of ['edit', 'swipe']) test(`queued ${kind} survives leaving and 
         assert.equal(ext().storySummary.sourceInvalidFromFloor, undefined);
         assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), false);
     }
-    assert.deepEqual(disk(), ext());
+    await assertMemoryAfterSourceReopen();
 });
 
 function importEntry(tracker) {
@@ -1698,11 +1874,11 @@ for (const order of ['event-first', 'background-first']) for (const sameText of 
     context.chat[1].swipe_id = 1;
     if (!sameText) context.chat[1].mes += ' selected another branch';
     const first = await mod.synchronizeSourceCaches(tracker, context, order === 'event-first' ? { kind: 'swipe', floor: 1 } : {});
-    assert.equal(first.status, 'failed');
-    assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), false);
-    assert.equal((await mod.synchronizeSourceCaches(tracker, context, { kind: 'swipe', floor: 1 })).status, 'failed');
-    assert.equal(ext().storySummary.sourceRollbackFromFloor, 1);
-    assert.deepEqual(disk(), ext());
+    assert.equal(first.status, !sameText && order === 'event-first' ? 'failed' : 'unchanged');
+    await mod.synchronizeSourceCaches(tracker, context, { kind: 'swipe', floor: 1 });
+    assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), sameText);
+    assert.equal(ext().storySummary.sourceRollbackFromFloor, sameText ? undefined : 1);
+    await assertMemoryAfterSourceReopen();
 });
 
 for (const generated of [false, true]) test(`unselected swipe deletion then immediate edit preserves L2 (generated: ${generated})`, async t => {
@@ -1721,15 +1897,16 @@ for (const generated of [false, true]) test(`unselected swipe deletion then imme
     const before = structuredClone(ext().storySummary);
     const metadataWrites = host.writes, cacheWrites = observeCacheWrites(t);
     message.swipes.splice(0, 1); message.swipe_id = 0;
-    tracker.observeSwipeDeleted(context, { messageId: floor, swipeId: 0 });
+    mod.retainSourceChange(tracker, context, { kind: 'swipe', floor });
     assert.equal(host.writes, metadataWrites);
     assert.equal(cacheWrites(), 0);
     // No intervening inspect/sync: the edit must not disguise the renumbering as a branch replacement.
     message.mes += ' ordinary edit'; message.swipes[0] = message.mes;
-    assert.equal((await mod.synchronizeSourceCaches(tracker, context, { kind: 'edit', floor })).status, 'synced');
-    assert.deepEqual(ext().storySummary, before);
+    assert.equal((await mod.synchronizeSourceCaches(tracker, context, { kind: 'edit', floor })).status, 'unchanged');
+    assert.deepEqual(ext().storySummary.json, before.json);
+    assert.equal(ext().storySummary.lastSummarizedMesId, before.lastSummarizedMesId);
     assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), true);
-    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, floor]).count(), 0);
+    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, floor]).count(), 1);
     assert.equal(host.writes, metadataWrites);
     await context.saveMetadata();
     assert.deepEqual(disk(), ext());
@@ -1752,11 +1929,8 @@ for (const order of ['body-before-notice', 'body-after-notice']) for (const same
         const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
         message.swipes.splice(0, 1);
         if (order === 'body-before-notice') message.mes = message.swipes[0];
-        tracker.observeSwipeDeleted(context, { messageId: 25, swipeId: 0 });
-        assert.equal((await mod.synchronizeSourceCaches(tracker, context)).status, 'synced');
-        assert.equal(ext().storySummary.lastSummarizedMesId, 23);
-        assert.deepEqual(ext().storySummary.json.facts, baselineFacts);
-        const rolledBack = structuredClone(ext().storySummary);
+        await mod.synchronizeSourceCaches(tracker, context, { kind: 'swipe', floor: 25 });
+        if (order === 'body-after-notice') assert.equal(ext().storySummary.lastSummarizedMesId, 25);
         if (order === 'body-after-notice') {
             message.mes = message.swipes[0];
             await mod.synchronizeSourceCaches(tracker, context, { kind: 'swipe', floor: 25 });
@@ -1765,8 +1939,9 @@ for (const order of ['body-before-notice', 'body-after-notice']) for (const same
             tracker.switchChat(context);
         }
         assert.equal(tracker.inspect(context), null);
-        assert.deepEqual(ext().storySummary, rolledBack);
-        assert.deepEqual(disk(), ext());
+        assert.equal(ext().storySummary.lastSummarizedMesId, sameText ? 25 : 23);
+        if (!sameText) assert.deepEqual(ext().storySummary.json.facts, baselineFacts);
+        await assertMemoryAfterSourceReopen();
     });
 }
 
@@ -1777,7 +1952,7 @@ for (const kind of ['swipe', 'delete']) for (const stage of ['queued', 'failed']
     const tracker = mod.createMessageSourceTracker(); tracker.reset(context);
     if (kind === 'swipe') context.chat[1].mes += ' swiped';
     else context.chat.splice(1, 1);
-    mod.retainSourceChange(tracker, context, { kind, floor: 1 });
+    mod.retainSourceChange(tracker, context, { kind, floor: 1, remaining: context.chat.length });
     if (stage === 'failed') assert.equal((await mod.synchronizeSourceCaches(tracker, context)).status, 'failed');
     // Explicit recovery can follow a queued, cancelled or failed consistency task.
     const sourceBasis = tracker.capture(context);
@@ -1789,9 +1964,9 @@ for (const kind of ['swipe', 'delete']) for (const stage of ['queued', 'failed']
     } else await mod.clearSummaryData(context.chatId);
     tracker.resolveRollback(sourceBasis, context);
     assert.ok(tracker.inspect(context));
-    assert.equal((await mod.synchronizeSourceCaches(tracker, context, { kind, floor: 1 })).status, 'synced');
+    assert.equal((await mod.synchronizeSourceCaches(tracker, context)).status, 'synced');
     assert.equal(tracker.inspect(context), null);
-    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, 1]).count(), 0);
+    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([context.chatId, 1]).count(), Number(kind === 'delete' && action === 'clear'));
     assert.ok(ext().stateAtoms.every(atom => atom.floor !== 1));
     assert.equal(ext().storySummary.sourceInvalidFromFloor, undefined);
     assert.equal(ext().storySummary.sourceRollbackFromFloor, undefined);
@@ -1799,7 +1974,7 @@ for (const kind of ['swipe', 'delete']) for (const stage of ['queued', 'failed']
         assert.equal(mod.isSummaryConsumable(ext().storySummary, context.chat.length), true);
         assert.deepEqual(ext().storySummary.json, imported);
     }
-    assert.deepEqual(disk(), ext());
+    await assertMemoryAfterSourceReopen();
 });
 
 test('tail invalidation preserves other chats and earlier floors, with a matching durable L1 boundary', async () => {
@@ -1991,7 +2166,7 @@ for (const change of ['append', 'edit']) test(`content-sync entry keeps maintena
     let syncing;
     const sync = () => { syncing = mod.synchronizeSourceCaches(tracker, host.context); return syncing; };
     const gate = entry(['runContentChangeSync'], {
-        getContext: () => host.context, isStorySummaryEnabledForCurrentChat: () => true,
+        getContext: () => host.context, getChatIdentity, isStorySummaryEnabledForCurrentChat: () => true,
         messageSources: tracker, memoryMaintenance: { cancel: () => assert.fail('source-only change cancelled maintenance') },
         handleMessageUpdated: sync, handleMessageDeleted() {}, recallReuse: { invalidate() {}, historyChanged() {} },
         cancelPendingHide() {}, cancelEmbeddingWriteTasks: vectorWrites.cancelEmbeddingWriteTasks,
@@ -2001,7 +2176,7 @@ for (const change of ['append', 'edit']) test(`content-sync entry keeps maintena
     if (change === 'append') host.context.chat.push({ mes: '新的尾楼', is_user: false });
     else host.context.chat[1].mes = '修改后的真实原因，原先只是传闻。';
     gate.runContentChangeSync(sync);
-    assert.equal((await syncing).status, 'synced');
+    assert.equal((await syncing).status, 'unchanged');
     assert.deepEqual(ext().storySummary.json, original);
     assert.equal(ext().storySummary.lastSummarizedMesId, 23);
     assert.equal(session.runTool('ReadSource', { floor: 2 }, readMaintenanceState()).items[0].text, host.context.chat[1].mes);
@@ -2580,86 +2755,101 @@ function reloadSourceRecovery() {
     assert.equal(tracker.inspect(host.context), null); // No old page-local observation survives.
 }
 
-for (const recovery of ['same-page', 'reload', 'runtime-only']) test(`ordinary edit cleanup failure retries without L2 undo: ${recovery}`, async t => {
-    await generatedSourceRecoveryFixture();
-    const before = structuredClone(ext().storySummary);
-    const chatId = host.context.chatId;
-    await seedCacheRange(chatId, [0, 1, 3, 25]);
+// Moving paid records must neither exchange their owners nor buy them again.
+for (const tail of [false, true]) for (const done of [false, true]) test('swap 49/50 then delete; suffix=' + tail + ', edit confirmed=' + done, async () => {
+    const { chatId, chat } = host.context;
+    while (chat.length <= 100) chat.push({ mes: 'original ' + chat.length, is_user: chat.length % 2 === 1 });
+    const next = mod.readSummaryMemory();
+    next.stateAtoms = [{ floor: 50, atomId: 'atom-50-0', semantic: 'the key' }];
+    next.l0Index.byFloor = { 50: { floor: 50, status: 'ok', atoms: 1 } };
+    await mod.commitSummaryMemory(chatId, next);
+    await seedCacheRange(chatId, [48, 49, 50, 51, 100]);
+    await mod.saveStateVectors(chatId, [{ floor: 50, atomId: 'atom-50-0', vector: [3, 4] }], 'test');
+    for (const n of [48, 49, 50, 51, 100]) await mod.chunkVectorsTable.update([chatId, 'c-' + n + '-0'], { vector: new Float32Array([n]).buffer });
     const tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
-    host.context.chat[1].mes += ' ordinary correction';
-    const fail = () => { throw new Error('L1 storage unavailable'); };
-    mod.chunkVectorsTable.hook('deleting', fail);
-    t.after(() => mod.chunkVectorsTable.hook('deleting').unsubscribe(fail));
-    if (recovery === 'runtime-only') host.mode = 'old';
-    await assert.rejects(mod.synchronizeSourceCaches(tracker, host.context));
-    assert.deepEqual(ext().storySummary.json, before.json);
-    mod.chunkVectorsTable.hook('deleting').unsubscribe(fail);
-    host.mode = 'save';
-    if (recovery === 'reload') {
-        await host.context.saveMetadata(); // The host persists the pending cleanup boundary, not the plugin.
-        reloadSourceRecovery();
-        assert.equal((await mod.rollbackSummaryIfNeeded()).status, 'not_needed');
-    } else {
-        assert.equal((await mod.synchronizeSourceCaches(tracker, host.context)).status, 'synced');
-        assert.equal(tracker.inspect(host.context), null);
-    }
-    assert.deepEqual(ext().storySummary.json, before.json);
-    assert.deepEqual(ext().storySummary.summaryHistory, before.summaryHistory);
-    assert.equal(ext().storySummary.lastSummarizedMesId, before.lastSummarizedMesId);
-    assert.equal(ext().storySummary.sourceInvalidFromFloor, undefined);
-    assert.equal(ext().storySummary.sourceRollbackFromFloor, undefined);
-    assert.equal(mod.isSummaryConsumable(ext().storySummary, host.context.chat.length), true);
-    assert.deepEqual((await mod.chunksTable.where('chatId').equals(chatId).toArray()).map(row => row.floor), [0]);
-    assert.equal((await mod.getAllStateVectors(chatId)).some(vector => vector.floor === 1), false);
+    [chat[49], chat[50]] = [chat[50], chat[49]];
+    await mod.synchronizeSourceCaches(tracker, host.context, { kind: 'move', floor: 50 });
+    assert.equal((await mod.chunksTable.get([chatId, 'c-50-0'])).text, 'floor 49');
+    assert.deepEqual(ext().stateAtoms.map(a => a.floor), [49]);
+    if (done) tracker.retain(host.context, { kind: 'edit', floor: 50 });
+    chat.splice(50, tail ? 51 : 1);
+    await mod.synchronizeSourceCaches(tracker, host.context, { kind: 'delete', remaining: chat.length });
     await host.context.saveMetadata();
-    assert.deepEqual(disk(), ext());
+    await assertMemoryAfterSourceReopen();
+    assert.deepEqual(ext().stateAtoms.map(a => [a.floor, a.atomId, a.semantic]), [[49, 'atom-49-0', 'the key']]);
+    assert.equal(ext().l0Index.byFloor[49].atoms, 1);
+    assert.deepEqual([...new Float32Array((await mod.stateVectorsTable.get([chatId, 'atom-49-0'])).vector)], [3, 4]);
+    const byFloor = await mod.chunksTable.where('chatId').equals(chatId).sortBy('floor');
+    assert.deepEqual(byFloor.map(row => row.text), (tail ? [48, 50] : [48, 50, 51, 100]).map(n => 'floor ' + n));
+    for (const row of byFloor) assert.deepEqual([...new Float32Array((await mod.chunkVectorsTable.get([chatId, row.chunkId])).vector)], [Number(row.text.split(' ')[1])]);
 });
 
-for (const mixed of [false, true]) test(`failed real swipe remains recoverable after reload without over-rolling L2 (earlier cache failure: ${mixed})`, async t => {
-    const baseline = await generatedSourceRecoveryFixture();
-    const chatId = host.context.chatId;
-    await seedCacheRange(chatId, [0, 1, 3, 25]);
+// The host can still carry the last completed operation until its next save.
+// A fresh page must immediately recover the same memory without another upload.
+async function assertMemoryAfterSourceReopen() {
+    const expected = structuredClone(ext()), io = [host.writes, host.reads];
+    reloadSourceRecovery();
     const tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
-    const failure = t.mock.method(mod.stateVectorsTable, 'where', () => { throw new Error('state cache offline'); });
-    if (mixed) {
-        host.context.chat[1].mes += ' earlier ordinary edit';
-        await assert.rejects(mod.synchronizeSourceCaches(tracker, host.context));
-    }
-    host.context.chat[25].swipe_id = 1;
-    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context)).status, 'failed');
-    assert.equal(ext().storySummary.lastSummarizedMesId, 25);
-    assert.equal(disk().storySummary.sourceRollbackFromFloor, 25);
+    await mod.synchronizeSourceCaches(tracker, host.context);
+    // Load normalization can restamp updatedAt. Compare every memory field
+    // and the exact outstanding queue, without fixing the wall clock.
+    const actual = structuredClone(ext());
+    delete expected.storySummary.updatedAt;
+    delete actual.storySummary.updatedAt;
+    assert.deepEqual(actual, expected);
+    assert.deepEqual([host.writes, host.reads], io);
+}
+
+// A failed database move must survive a page restart; retrying it twice must
+// never shift records twice. Empty/short reload observations cannot enlarge it.
+test('middle deletion resumes the exact saved move after a database failure and reopen', async t => {
+    await seedAnchors();
+    const { chatId, chat } = host.context;
+    await seedCacheRange(chatId, chat.map((_, i) => i));
+    const before = await mod.getAllChunks(chatId);
+    let tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
+    chat.splice(2, 1);
+    const failure = t.mock.method(mod.stateVectorsTable, 'where', () => { throw Error('fixture offline'); });
+    await assert.rejects(mod.synchronizeSourceCaches(tracker, host.context, { kind: 'delete', remaining: 23 }));
+    assert.deepEqual(await mod.getAllChunks(chatId), before);
+    assert.deepEqual(disk().storySummary.sourceOperations[0].move.removed, [2]);
     failure.mock.restore();
     reloadSourceRecovery();
-    assert.equal((await mod.rollbackSummaryIfNeeded()).status, 'rolled_back');
-    assert.equal(ext().storySummary.lastSummarizedMesId, 23);
-    assert.deepEqual(ext().storySummary.json, baseline);
-    assert.equal(ext().storySummary.sourceInvalidFromFloor, undefined);
-    assert.equal(ext().storySummary.sourceRollbackFromFloor, undefined);
-    assert.equal(mod.isSummaryConsumable(ext().storySummary, host.context.chat.length), true);
-    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([chatId, mixed ? 1 : 25]).count(), 0);
-    assert.deepEqual(disk(), ext());
+    tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
+    await mod.synchronizeSourceCaches(tracker, host.context);
+    await mod.synchronizeSourceCaches(tracker, host.context);
+    assert.equal(await mod.chunksTable.count(), 23);
+    assert.equal((await mod.chunksTable.get([chatId, 'c-2-0'])).text, 'floor 3');
+    assert.equal((await mod.chunksTable.get([chatId, 'c-22-0'])).text, 'floor 23');
+    await assertMemoryAfterSourceReopen();
+    assert.equal((await mod.chunksTable.get([chatId, 'c-2-0'])).text, 'floor 3');
 });
 
-test('an imported baseline retains the actual swipe boundary after reload without re-clearing healthy caches', async () => {
-    const original = await importFixture();
-    const chatId = host.context.chatId;
-    await seedCacheRange(chatId, [0, 1, 3, 23]);
-    const tracker = mod.createMessageSourceTracker(); tracker.reset(host.context);
-    host.context.chat[1].swipe_id = 1;
-    assert.equal((await mod.synchronizeSourceCaches(tracker, host.context)).status, 'failed');
-    assert.equal(ext().storySummary.sourceInvalidFromFloor, undefined);
-    assert.equal(await mod.chunksTable.where('[chatId+floor]').equals([chatId, 3]).count(), 1);
-    const cacheBefore = await Promise.all(mod.db.tables.map(table => table.toArray()));
-    reloadSourceRecovery();
-    const result = await mod.rollbackSummaryIfNeeded();
-    assert.equal(result.status, 'failed');
-    assert.equal(result.reason, 'source_boundary_invalid');
-    assert.equal(ext().storySummary.sourceRollbackFromFloor, 1);
-    assert.deepEqual(ext().storySummary.json, original);
-    assert.equal(mod.isSummaryConsumable(ext().storySummary, host.context.chat.length), false);
-    assert.deepEqual(await Promise.all(mod.db.tables.map(table => table.toArray())), cacheBefore);
-    assert.deepEqual(disk(), ext());
+// Losing a paid vector or moving it twice costs the user the original embedding.
+test('moving dense floors across decimal boundaries is atomic and keeps every vector byte', async t => {
+    const chatId = host.context.chatId, table = mod.chunkVectorsTable;
+    const rows = [];
+    for (const floor of [8, 9, 10, 98, 99, 100, 140]) for (let i = 0; i < 35; i++) {
+        rows.push({ chatId, chunkId: 'c-' + floor + '-' + i, vector: new Uint32Array([floor, i, 0xffeeddcc]).buffer });
+    }
+    await table.bulkAdd(rows);
+    const op = [{ id: 'several-batches', move: { length: 141, removed: [8], dependent: [] } }];
+    const write = table.bulkAdd.bind(table);
+    let batches = 0;
+    const fail = t.mock.method(table, 'bulkAdd', values => {
+        if (++batches === 3) throw Error('interrupted move');
+        return write(values);
+    });
+    await assert.rejects(mod.applySourceOperations(chatId, op, null, true), /interrupted move/);
+    fail.mock.restore();
+    assert.deepEqual(await table.bulkGet(rows.map(row => [chatId, row.chunkId])), rows);
+    for (let attempt = 0; attempt < 2; attempt++) await mod.applySourceOperations(chatId, op, null, true);
+    const expected = rows.filter(row => new Uint32Array(row.vector)[0] !== 8).map(row => {
+        const [floor, i] = new Uint32Array(row.vector);
+        return { ...row, chunkId: 'c-' + (floor - 1) + '-' + i };
+    });
+    assert.equal(await table.count(), expected.length);
+    assert.deepEqual(await table.bulkGet(expected.map(row => [chatId, row.chunkId])), expected);
 });
 
 test('manual L2 undo does not claim pending raw-source caches were cleaned', async () => {

@@ -15,6 +15,8 @@ import {
 } from '../reasoning-capabilities.js';
 import { isReasoningOutputVisible } from '../reasoning-config.js';
 import { prepareGeminiRelayRequest } from './gemini-relay.js';
+import { NATIVE_SIMPLE } from '../provider-resolution.js';
+import { assertSimpleNativeCallBatch, decodeSimpleNativeResult, prepareSimpleNativeTools } from './simple-native-tools.js';
 import {
     accumulateStreamedAssistantSnapshot,
     applyOpenAICompatibleReasoningControls,
@@ -85,12 +87,14 @@ export class SillyTavernOpenAICompatibleAdapter {
             this.config,
             task.reasoning,
         ),
+        simpleNative = !taggedMode && this.config.toolMode === NATIVE_SIMPLE ? prepareSimpleNativeTools(task) : undefined,
     ) {
         const reasoning = effectiveReasoning;
         const messages = taggedMode
             ? buildTaggedMessages(task, this.config.model)
             : buildNativeMessages(task, this.config.model);
-        const prepared = prepareGeminiRelayRequest(this.config.model, task.tools, messages, taggedMode);
+        const wireTools = simpleNative?.tools ?? task.tools;
+        const prepared = prepareGeminiRelayRequest(this.config.model, wireTools, messages, taggedMode);
         const effectiveTask = {
             ...task,
             tools: prepared.tools,
@@ -174,7 +178,7 @@ export class SillyTavernOpenAICompatibleAdapter {
         await this.hostClient.streamHostChatCompletion(payload, (event) => {
             lastModel = event?.model || lastModel;
             const choice = event?.choices?.[0] || {};
-            accumulateStreamedAssistantSnapshot(assistantSnapshot, choice);
+            accumulateStreamedAssistantSnapshot(assistantSnapshot, choice, options.simpleNative);
 
             if (choice.finish_reason) {
                 lastFinishReason = choice.finish_reason;
@@ -203,6 +207,7 @@ export class SillyTavernOpenAICompatibleAdapter {
             onResponseAccepted: options.onResponseAccepted,
         });
 
+        if (options.simpleNative) assertSimpleNativeCallBatch(assistantSnapshot.tool_calls);
         assertSignedToolCallsIntact(assistantSnapshot);
         const standardToolCalls = getStreamedSnapshotToolCalls(assistantSnapshot);
         const { thinkTagged, cleanedText } = cleanTextForToolMode(
@@ -233,6 +238,7 @@ export class SillyTavernOpenAICompatibleAdapter {
         );
         const choice = response.choices?.[0] || {};
         const message = choice.message || {};
+        if (options.simpleNative) assertSimpleNativeCallBatch(message.tool_calls);
         assertSignedToolCallsIntact(message);
         const thoughts = extractThoughtsFromMessage(message, choice);
         const standardToolCalls = buildToolCallResultsFromOpenAI(message.tool_calls || []);
@@ -264,6 +270,7 @@ export class SillyTavernOpenAICompatibleAdapter {
         const toolMode = this.config.toolMode || 'native';
         const isTaggedMode = toolMode === 'tagged-json' && Array.isArray(task.tools) && task.tools.length > 0;
         const hasTools = Array.isArray(task.tools) && task.tools.length > 0;
+        const simpleNative = toolMode === NATIVE_SIMPLE ? prepareSimpleNativeTools(task) : undefined;
         const run = async (payload, options = {}) => {
             const { taggedMode } = options;
             let requestInspection = null;
@@ -276,10 +283,11 @@ export class SillyTavernOpenAICompatibleAdapter {
                         onRequest,
                         onResponseAccepted: options.onResponseAccepted,
                         taggedMode,
+                        simpleNative,
                     })
-                    : await this.nonStreamingChat(task, payload, effectiveReasoning, { onRequest, taggedMode });
+                    : await this.nonStreamingChat(task, payload, effectiveReasoning, { onRequest, taggedMode, simpleNative });
                 return {
-                    ...result,
+                    ...decodeSimpleNativeResult(result, simpleNative),
                     requestInspection,
                 };
             } catch (error) {
@@ -289,12 +297,12 @@ export class SillyTavernOpenAICompatibleAdapter {
                 throw error;
             }
         };
-        const payload = this.buildPayload(task, isTaggedMode, effectiveReasoning);
+        const payload = this.buildPayload(task, isTaggedMode, effectiveReasoning, simpleNative);
 
         try {
             return await run(payload, { taggedMode: isTaggedMode });
         } catch (error) {
-            if (task.allowToolProtocolFallback === false
+            if (simpleNative || task.allowToolProtocolFallback === false
                 || isTaggedMode
                 || !hasTools
                 || !isMalformedNativeToolHostError(error)) {

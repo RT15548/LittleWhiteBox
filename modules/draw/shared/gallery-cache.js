@@ -13,7 +13,7 @@ import { IMAGE_SAVE_LABEL_HTML } from './image-save-ui.js';
 import { saveImageToServer, getImageFolderName as getChatCharacterName } from './image-save.js';
 import { normalizeMediaUrl } from './media-url.js';
 import { parseBase64Image, base64ToBlob } from './preview-image-url.js';
-import { GALLERY_METADATA_INDEX, withGalleryMetadata, galleryMetadataFromKey } from './gallery-metadata.js';
+import { GALLERY_METADATA_INDEX, BONUS_HISTORY_INDEX, bonusHistoryKey, withGalleryMetadata, galleryMetadataFromKey } from './gallery-metadata.js';
 import { createGalleryImageWindow } from './gallery-image-window.js';
 import { getSafeViewportStyles, observeViewport } from '../../../shared/common/viewport.js';
 import { getImageChatIdentity } from './chat-image-persistence.js';
@@ -33,7 +33,7 @@ const deleteCurrentGalleryImageEvent = observeAsyncCallback(deleteCurrentGallery
 const DB_NAME = 'xb_novel_draw_previews';
 const DB_STORE = 'previews';
 const DB_SELECTIONS_STORE = 'selections';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const CACHE_TTL = 5 * 60 * 1000;
 const PREVIEW_CACHE_LIMIT = 64;
 const PREVIEW_OBJECT_URL_LIMIT = 128;
@@ -404,12 +404,16 @@ export async function openDB() {
             // Released v1-v3 rows have inline base64. Upgrade one row at a time;
             // an aborted upgrade leaves the original database intact.
             const previews = e.target.transaction.objectStore(DB_STORE);
-            if (!previews.indexNames.contains(GALLERY_METADATA_INDEX)) {
-                previews.createIndex(GALLERY_METADATA_INDEX, GALLERY_METADATA_INDEX);
+            const needsGalleryKeys = !previews.indexNames.contains(GALLERY_METADATA_INDEX);
+            if (needsGalleryKeys) previews.createIndex(GALLERY_METADATA_INDEX, GALLERY_METADATA_INDEX);
+            previews.createIndex(BONUS_HISTORY_INDEX, BONUS_HISTORY_INDEX);
+            if (e.oldVersion > 0) {
                 previews.openCursor().onsuccess = event => {
                     const cursor = event.target.result;
                     if (!cursor) return;
-                    cursor.update(withGalleryMetadata(cursor.value));
+                    const record = cursor.value;
+                    // v4 images already have gallery keys; only backfill successful bonus rows.
+                    if (needsGalleryKeys || bonusHistoryKey(record)) cursor.update(withGalleryMetadata(record));
                     cursor.continue();
                 };
             }
@@ -505,6 +509,7 @@ export async function exportPortablePreviewsForSlots(slotIds = []) {
             postPrompt: preview.postPrompt ?? null,
             orientation: preview.orientation ?? null,
             vibeNames: String(preview.vibeNames || ''),
+            ...(preview.easterEgg === true ? { easterEgg: true, presetId: String(preview.presetId || '') } : {}),
             timestamp: Number(preview.timestamp) || Date.now(),
         });
         selections.push({ slotId, selectedImgId: imgId });
@@ -618,6 +623,8 @@ export async function storePreview(opts) {
         providerMetadata,
         presetId = '',
         vibeNames = '',
+        swipeIndex = null,
+        easterEgg = false,
     } = opts;
     const ctx = getContext();
     const resolvedChatId = String(chatId || ctx.chatId || (ctx.characterId || 'unknown'));
@@ -627,13 +634,15 @@ export async function storePreview(opts) {
 
     // Compare the service's original image, before the user's optional gallery compression.
     const requested = providerMetadata?.requestedOutputFormat;
-    const compress = base64 && getSharedDrawSettings()?.saveAsJpeg;
+    const sharedSettings = base64 ? getSharedDrawSettings() : null;
+    const compress = base64 && sharedSettings?.saveAsJpeg;
     const original = base64 && (requested || compress) ? parseBase64Image(base64) : null;
     const formatNotice = formatOpenAiImageMismatch(requested, original?.mime);
     let workingBase64 = base64;
     if (compress && original?.data) {
         try {
-            workingBase64 = await convertImageToJpeg(`data:${original.mime};base64,${original.data}`);
+            workingBase64 = await convertImageToJpeg(`data:${original.mime};base64,${original.data}`,
+                { keepMetadata: sharedSettings.saveAsJpegMetadata === true });
         } catch (e) {
             console.warn(GALLERY_JPEG_COPY.conversionFailed, e);
             drawNotify.warning(GALLERY_JPEG_COPY.conversionFailed);
@@ -656,6 +665,8 @@ export async function storePreview(opts) {
                     continuityChars: Array.isArray(continuityChars) ? continuityChars : null,
                     ...(providerMetadata ? { providerMetadata } : {}),
                     vibeNames: String(vibeNames || ''),
+                    swipeIndex: swipeIndex != null && Number.isFinite(Number(swipeIndex)) ? Number(swipeIndex) : null,
+                    easterEgg: easterEgg === true,
                     // Only creation grants automatic placement; a late result cannot restore it.
                     placement: attachment ?? null,
                     timestamp: Date.now(),
@@ -698,6 +709,8 @@ export async function storeFailedPlaceholder(opts) {
         postPrompt: opts.postPrompt ?? null,
         orientation: opts.orientation ?? null,
         vibeNames: opts.vibeNames || '',
+        presetId: opts.presetId,
+        easterEgg: opts.easterEgg,
         providerMetadata: opts.providerMetadata,
     });
 }
@@ -1371,7 +1384,9 @@ async function convertLegacyPreviews({ onProgress } = {}) {
                 continue;
             }
             const original = record.base64;
-            const converted = await convertImageToJpeg(original);
+            const converted = await convertImageToJpeg(original, {
+                keepMetadata: getSharedDrawSettings()?.saveAsJpegMetadata === true,
+            });
             if (!isJpegBase64(converted) || converted.length >= original.length) {
                 stats.skipped++;
                 continue;
@@ -1920,4 +1935,32 @@ export function destroyGalleryCache() {
         db = null;
     }
     dbOpening = null;
+}
+
+// 彩蛋防撞车：取本聊天最近几次成功彩蛋的标题，供规划器避开重复题材。
+export async function getRecentEasterEggTitles({ chatId, beforeMessageId = null, limit = 10 } = {}) {
+    const database = await openDB();
+    const wantedChatId = String(chatId ?? '');
+    const before = Number(beforeMessageId);
+    const hasBefore = beforeMessageId != null && Number.isFinite(before);
+    return new Promise((resolve, reject) => {
+        try {
+            const titles = new Set();
+            const tx = database.transaction(DB_STORE, 'readonly');
+            const range = IDBKeyRange.bound([wantedChatId], [wantedChatId, []]);
+            const request = tx.objectStore(DB_STORE).index(BONUS_HISTORY_INDEX).openKeyCursor(range, 'prev');
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (!cursor) return;
+                const [, , floor, title] = cursor.key;
+                if (!(hasBefore && Number(floor) >= before)) titles.add(title);
+                if (titles.size < Math.max(1, limit)) cursor.continue();
+            };
+            request.onerror = () => reject(request.error);
+            tx.onabort = () => reject(tx.error);
+            tx.oncomplete = () => resolve([...titles]);
+        } catch (e) {
+            reject(e);
+        }
+    });
 }

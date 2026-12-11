@@ -17,6 +17,7 @@ test('D1: fresh settings default to 3.0 without migrating existing users', () =>
         const extension_settings = existing ? { LittleWhiteBox: existing } : {};
         runInNewContext(source.slice(init.start, init.end), { extension_settings, EXT_ID: 'LittleWhiteBox',
             createDefaultTemplateSettings: () => ({}), createDefaultXiaobaiOsSettings: () => ({}),
+            createDefaultVariablesPanelSettings: () => ({}), TTS_OFF: 'disabled',
         });
         if (existing) {assert.equal(extension_settings.LittleWhiteBox, existing);}
         assert.equal(extension_settings.LittleWhiteBox.variablesMode, existing?.variablesMode ?? (existing ? undefined : '3.0'));

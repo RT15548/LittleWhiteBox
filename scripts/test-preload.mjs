@@ -5,7 +5,7 @@ import { registerHooks } from 'node:module';
 // its real installation layout; imports and implementation still come from this checkout.
 const checkout = new URL('../', import.meta.url);
 const installation = 'https://tavern.test/scripts/extensions/third-party/LittleWhiteBox/';
-const browserModules = new Set(['core/build-assets.js', 'modules/draw/shared/drawing-runtime-client.js']
+const browserModules = new Set(['core/build-assets.js', 'shared/server-plugin/runtime-headers.js']
     .map(file => new URL(file, checkout).href));
 const localUrl = url => url?.startsWith(installation) ? new URL(url.slice(installation.length), checkout).href : url;
 registerHooks({

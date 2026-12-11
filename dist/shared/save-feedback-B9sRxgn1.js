@@ -1,0 +1,1 @@
+function i(r){let e={status:"idle"},t=null;function u(){t!==null&&clearTimeout(t),t=null}function s(c){u(),e=c,r(e),e.status==="success"&&(t=setTimeout(()=>s({status:"idle"}),1800))}return{get current(){return e},set:s,resetSuccess(){e.status==="success"&&s({status:"idle"})},destroy:u}}export{i as t};

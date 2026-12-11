@@ -7,6 +7,7 @@ import { createAdministratorImages } from '../apps/administrator/storage/images.
 import { extensionFolderPath } from '../../../core/constants.js';
 import { createAgentApiModule } from '../apps/agent-api/module.js';
 import { createProductionBankModule } from '../apps/bank/production-module.js';
+import { createCryptoTradingModule } from '../apps/crypto-trading/module.js';
 import { createProductionDiceModule } from '../apps/dice/production-module.js';
 import { upgradeDiceUserFile } from '../apps/dice/upgrade/partition-v1.js';
 import { createProductionFourthWallModule } from '../apps/fourth-wall/production-module.js';
@@ -159,6 +160,7 @@ export function createProductionBootstrap(
         createProductionMessagesModule(mainGeneration, settings),
         createProductionLearningModule(learningRepository, promptContext),
         createWalletModule(),
+        createCryptoTradingModule(),
         createProductionShopModule({
             getChatIdentity: getSillyTavernChatIdentity,
             captureChatSurface: getSillyTavernChatSurface,

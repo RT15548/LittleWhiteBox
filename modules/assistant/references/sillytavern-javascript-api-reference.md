@@ -1,18 +1,17 @@
 # SillyTavern JavaScript API Reference
-> 1.18 基线整理 · 从源代码抽取与人工对照补完 · 共 168 个 API
+> [宿主版本基线](stscript-reference.md)
 
-本文档用于回答一个更实用的问题：SillyTavern 1.18 前端公开给扩展与插件侧使用的 JavaScript API 有哪些，它们大致是什么、能不能作为新代码入口。
+本文档覆盖 SillyTavern 公开给扩展的前端 API，以及小白助手执行脚本时提供的入口。
 
 当前覆盖范围：
-- `ctx.*`：`st.extensions.getContext()` 返回的上下文对象。
+- `ctx.*`：小白助手脚本先写 `const ctx = getContext();`，即可通过 `ctx` 访问文档列出的当前酒馆数据和方法。
 - `st.script.*`：`script.js` 等前端主模块导出，适合读运行时状态或调用主前端方法。
 - `st.extensions.*`：扩展系统相关导出，例如模板渲染、扩展字段写入、扩展菜单、API URL 等。
 - `st.slash.*`：Slash 命令执行与帮助入口，以及命令注册相关导出。
 
 命名空间关系：
-- `ctx` 不是独立全局，而是 `st.extensions.getContext()` 的返回值。
-- 很多 `ctx.*` 条目本质上是对 `st.script.*` 或 `st.extensions.*` 的再封装；新代码优先选语义更直接、废弃说明更少的入口。
-- 如果一个能力只在 `st.extensions.*` 或 `st.slash.*` 里存在，不要假设它一定也会出现在 `ctx.*`。
+- 标为「仅扩展开发」的接口供扩展代码调用。
+- 每个助手 API 条目的标题列出可用的完整路径；源文件和签名说明酒馆内部的实现。
 
 使用建议：
 - 优先看有明确函数签名的条目，再看变量/对象条目。
@@ -21,7 +20,12 @@
 - 如果一个条目同时存在新旧两种名字，优先使用命名更清晰、说明更完整、未标废弃的那一个。
 
 ## APIs
-### `accountStorage`
+### `getContext`
+
+返回当前助手脚本可用的酒馆上下文。下文用 `ctx` 表示这个返回值。
+
+---
+### `ctx.accountStorage`
 **源文件**: `scripts\util\AccountStorage.js:145`
 **文档**:
 ```javascript
@@ -34,7 +38,7 @@
 export const accountStorage = new AccountStorage();
 ```
 ---
-### `chat`
+### `ctx.chat` · `st.script.chat`
 **源文件**: `script.js:410`
 **文档**:
 ```javascript
@@ -45,7 +49,7 @@ export const accountStorage = new AccountStorage();
 export let chat = [];
 ```
 ---
-### `characters`
+### `ctx.characters` · `st.script.characters`
 **源文件**: `script.js:426`
 **文档**:
 ```javascript
@@ -56,7 +60,7 @@ export let chat = [];
 export let characters = [];
 ```
 ---
-### `groups`
+### `ctx.groups`
 **源文件**: `scripts\group-chats.js`
 **类型**: 变量/对象
 **说明**:
@@ -67,21 +71,21 @@ export let characters = [];
 
 **使用建议**: 需要枚举、查找、判断群组状态时读取它；需要真正切换群组会话时看 `openGroupChat()`。
 ---
-### `name1`
+### `ctx.name1` · `st.script.name1`
 **源文件**: `script.js:407`
 **签名**:
 ```javascript
 export let name1 = default_user_name;
 ```
 ---
-### `name2`
+### `ctx.name2` · `st.script.name2`
 **源文件**: `script.js:408`
 **签名**:
 ```javascript
 export let name2 = systemUserName;
 ```
 ---
-### `characterId`
+### `ctx.characterId`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -92,7 +96,7 @@ export let name2 = systemUserName;
 
 **使用建议**: 需要“当前角色是谁”时读取它；需要切换角色时看 `selectCharacterById()`，不要把它当可调用 API。
 ---
-### `groupId`
+### `ctx.groupId`
 **源文件**: `scripts\group-chats.js`
 **类型**: 变量/对象
 **说明**:
@@ -103,7 +107,7 @@ export let name2 = systemUserName;
 
 **使用建议**: 需要“当前群组是谁”时读取它；需要切换群组时看 `openGroupChat()`，不要把它当可调用 API。
 ---
-### `chatId`
+### `ctx.chatId`
 **源文件**: `scripts\group-chats.js`
 **类型**: 变量/对象
 **说明**:
@@ -114,21 +118,21 @@ export let name2 = systemUserName;
 
 **使用建议**: 需要当前会话标识时读取它；不要把它当成主动加载聊天的函数。
 ---
-### `getCurrentChatId`
+### `ctx.getCurrentChatId` · `st.script.getCurrentChatId`
 **源文件**: `script.js:540`
 **签名**:
 ```javascript
 export function getCurrentChatId()
 ```
 ---
-### `getRequestHeaders`
+### `ctx.getRequestHeaders` · `st.script.getRequestHeaders`
 **源文件**: `script.js:645`
 **签名**:
 ```javascript
 export function getRequestHeaders({ omitContentType = false } = {})
 ```
 ---
-### `getContext`
+### 仅扩展开发：`SillyTavern.getContext()`
 **源文件**: `scripts\st-context.js:114`
 **签名**:
 ```javascript
@@ -138,7 +142,7 @@ export function getContext()
 
 **使用建议**: 需要 `ctx.xxx` 时先从这里理解来源；如果只是要少量能力，优先直接使用更窄的 `st.script.*`、`st.extensions.*` 或 `st.slash.*` 命名空间。
 ---
-### `getApiUrl`
+### `st.extensions.getApiUrl`
 **源文件**: `scripts\extensions.js:48`
 **签名**:
 ```javascript
@@ -148,14 +152,14 @@ const getApiUrl = () => extension_settings.apiUrl;
 
 **使用建议**: 只有在确实要对接 SillyTavern Extras 扩展服务时再读它；普通聊天生成、Slash 调用、上下文读取都不需要碰它。
 ---
-### `reloadCurrentChat`
+### `ctx.reloadCurrentChat` · `st.script.reloadCurrentChat`
 **源文件**: `script.js:1674`
 **签名**:
 ```javascript
 export const reloadCurrentChat = reloadChatMutex.update.bind(reloadChatMutex);
 ```
 ---
-### `renameChat`
+### `ctx.renameChat` · `st.script.renameChat`
 **源文件**: `script.js:10628`
 **文档**:
 ```javascript
@@ -170,14 +174,19 @@ export const reloadCurrentChat = reloadChatMutex.update.bind(reloadChatMutex);
 export async function renameChat(oldFileName, newName)
 ```
 ---
-### `saveSettingsDebounced`
+### `ctx.saveSettingsDebounced` · `st.script.saveSettingsDebounced`
 **源文件**: `script.js:469`
 **签名**:
 ```javascript
 export const saveSettingsDebounced = debounce((loopCounter = 0) => saveSettings(loopCounter), DEFAULT_SAVE_EDIT_TIMEOUT);
 ```
 ---
-### `onlineStatus`
+### `st.script.saveCharacterDebounced`
+
+延迟触发角色编辑器的保存操作。
+
+---
+### `ctx.onlineStatus`
 **源文件**: `script.js:600`
 **签名**:
 ```javascript
@@ -187,7 +196,7 @@ export let online_status = 'no_connection';
 
 **使用建议**: 只在需要判断“当前是否连通某后端”时读取它。
 ---
-### `chatMetadata`
+### `ctx.chatMetadata`
 **源文件**: `script.js:453`
 **文档**:
 ```javascript
@@ -198,14 +207,14 @@ export let online_status = 'no_connection';
 export let chat_metadata = {};
 ```
 ---
-### `saveMetadataDebounced`
+### `ctx.saveMetadataDebounced` · `st.extensions.saveMetadataDebounced`
 **源文件**: `scripts\extensions.js:76`
 **签名**:
 ```javascript
 export function saveMetadataDebounced()
 ```
 ---
-### `cancelDebouncedMetadataSave`
+### `st.extensions.cancelDebouncedMetadataSave`
 **源文件**: `scripts\extensions.js:81`
 **签名**:
 ```javascript
@@ -215,7 +224,7 @@ export function cancelDebouncedMetadataSave()
 
 **使用建议**: 只有在你明确要中止一次尚未执行的 metadata 自动保存时才调用；普通保存流程不要先取消再手动补一套。
 ---
-### `streamingProcessor`
+### `ctx.streamingProcessor` · `st.script.streamingProcessor`
 **源文件**: `script.js:455`
 **文档**:
 ```javascript
@@ -226,7 +235,7 @@ export function cancelDebouncedMetadataSave()
 export let streamingProcessor = null;
 ```
 ---
-### `eventSource`
+### `ctx.eventSource` · `st.script.eventSource`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -237,7 +246,7 @@ export let streamingProcessor = null;
 
 **使用建议**: 监听事件时配合 `eventTypes` 使用；不要把它当普通配置对象。
 ---
-### `eventTypes`
+### `ctx.eventTypes`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -248,7 +257,7 @@ export let streamingProcessor = null;
 
 **使用建议**: 新代码监听事件时优先使用 `eventTypes`；`event_types` 只在兼容旧代码时识别。
 ---
-### `addOneMessage`
+### `ctx.addOneMessage` · `st.script.addOneMessage`
 **源文件**: `script.js:2477`
 **文档**:
 ```javascript
@@ -270,15 +279,15 @@ export let streamingProcessor = null;
 export function addOneMessage(mes, { type = undefined, insertAfter = null, scroll = true, insertBefore = null, forceId = null, showSwipes = true } = {})
 ```
 ---
-### `deleteLastMessage`
+### `ctx.deleteLastMessage` · `st.script.deleteLastMessage`
 **源文件**: `script.js:1603`
 **签名**:
 ```javascript
 export async function deleteLastMessage()
 ```
 ---
-### `deleteMessage`
-**源文件**: `script.js:1616`
+### `ctx.deleteMessage` · `st.script.deleteMessage`
+**源文件**: `script.js:1639`
 **文档**:
 ```javascript
 /**
@@ -286,14 +295,17 @@ export async function deleteLastMessage()
  * @param {number} id The ID of the message to delete.
  * @param {number} [swipeDeletionIndex] Deletes the swipe with that index.
  * @param {boolean} [askConfirmation=false] Whether to ask for confirmation before deleting.
+ * @param {boolean} [deleteToolCalls=true] When deleting a character reply, also deletes consecutive tool-call messages immediately before it.
  */
 ```
 **签名**:
 ```javascript
-export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfirmation = false)
+export async function deleteMessage(id, swipeDeletionIndex = undefined, askConfirmation = false, deleteToolCalls = true)
 ```
+
+删除整条回复并保留紧邻的工具调用楼层时，第四个参数传 `false`。只删除滑动变体时，该参数不影响结果。
 ---
-### `generate`
+### `ctx.generate`
 **源文件**: `script.js:4207`
 **文档**:
 ```javascript
@@ -314,7 +326,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
 **使用建议**: 需要走酒馆标准生成流程时用它；如果只是静默生成、原始生成或更底层请求，优先看 `generateQuietPrompt`、`generateRaw`、`sendGenerationRequest`。
 ---
-### `sendStreamingRequest`
+### `ctx.sendStreamingRequest` · `st.script.sendStreamingRequest`
 **源文件**: `script.js:6058`
 **文档**:
 ```javascript
@@ -331,7 +343,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 export async function sendStreamingRequest(type, data, options = {})
 ```
 ---
-### `sendGenerationRequest`
+### `ctx.sendGenerationRequest` · `st.script.sendGenerationRequest`
 **源文件**: `script.js:6027`
 **文档**:
 ```javascript
@@ -349,7 +361,7 @@ export async function sendStreamingRequest(type, data, options = {})
 export async function sendGenerationRequest(type, data, options = {})
 ```
 ---
-### `stopGeneration`
+### `ctx.stopGeneration` · `st.script.stopGeneration`
 **源文件**: `script.js:5518`
 **文档**:
 ```javascript
@@ -362,14 +374,14 @@ export async function sendGenerationRequest(type, data, options = {})
 export function stopGeneration()
 ```
 ---
-### `tokenizers`
+### `ctx.tokenizers`
 **源文件**: `scripts\tokenizers.js:16`
 **签名**:
 ```javascript
 export const tokenizers = {
 ```
 ---
-### `getTextTokens`
+### `ctx.getTextTokens`
 **源文件**: `scripts\tokenizers.js:1130`
 **文档**:
 ```javascript
@@ -385,7 +397,7 @@ export const tokenizers = {
 export function getTextTokens(tokenizerType, str)
 ```
 ---
-### `getTokenCount`
+### `ctx.getTokenCount`
 **源文件**: `scripts\tokenizers.js:499`
 **文档**:
 ```javascript
@@ -402,7 +414,7 @@ export function getTextTokens(tokenizerType, str)
 export function getTokenCount(str, padding = undefined)
 ```
 ---
-### `getTokenCountAsync`
+### `ctx.getTokenCountAsync`
 **源文件**: `scripts\tokenizers.js:443`
 **文档**:
 ```javascript
@@ -418,7 +430,7 @@ export function getTokenCount(str, padding = undefined)
 export async function getTokenCountAsync(str, padding = undefined)
 ```
 ---
-### `extensionPrompts`
+### `ctx.extensionPrompts`
 **源文件**: `script.js:625`
 **签名**:
 ```javascript
@@ -428,7 +440,7 @@ export let extension_prompts = {};
 
 **使用建议**: 需要查看当前有哪些扩展提示被挂进上下文时读取它；需要写入时看 `setExtensionPrompt()`。
 ---
-### `setExtensionPrompt`
+### `ctx.setExtensionPrompt` · `st.script.setExtensionPrompt`
 **源文件**: `script.js:8821`
 **文档**:
 ```javascript
@@ -448,7 +460,7 @@ export let extension_prompts = {};
 export function setExtensionPrompt(key, value, position, depth, scan = false, role = extension_prompt_roles.SYSTEM, filter = null)
 ```
 ---
-### `updateChatMetadata`
+### `ctx.updateChatMetadata` · `st.script.updateChatMetadata`
 **源文件**: `script.js:8873`
 **文档**:
 ```javascript
@@ -463,7 +475,7 @@ export function setExtensionPrompt(key, value, position, depth, scan = false, ro
 export function updateChatMetadata(newValues, reset)
 ```
 ---
-### `saveChat`
+### `ctx.saveChat` · `st.script.saveChat`
 **源文件**: `script.js:9307`
 **签名**:
 ```javascript
@@ -473,14 +485,14 @@ export async function saveChatConditional()
 
 **使用建议**: 把它理解成“保存当前聊天”的上下文 API；看到签名名不一致时，不要误判为条目失效。
 ---
-### `openCharacterChat`
+### `ctx.openCharacterChat` · `st.script.openCharacterChat`
 **源文件**: `script.js:7649`
 **签名**:
 ```javascript
 export async function openCharacterChat(file_name)
 ```
 ---
-### `openGroupChat`
+### `ctx.openGroupChat`
 **源文件**: `scripts\group-chats.js:2194`
 **文档**:
 ```javascript
@@ -496,14 +508,14 @@ export async function openCharacterChat(file_name)
 export async function openGroupChat(groupId, chatId)
 ```
 ---
-### `saveMetadata`
+### `ctx.saveMetadata` · `st.script.saveMetadata`
 **源文件**: `script.js:9303`
 **签名**:
 ```javascript
 export async function saveMetadata()
 ```
 ---
-### `sendSystemMessage`
+### `ctx.sendSystemMessage` · `st.script.sendSystemMessage`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -514,7 +526,7 @@ export async function saveMetadata()
 
 **使用建议**: 只有在确实要生成系统提示、帮助、通知类消息时再考虑它；常规聊天消息不要走这里。
 ---
-### `activateSendButtons`
+### `ctx.activateSendButtons` · `st.script.activateSendButtons`
 **源文件**: `script.js:6976`
 **文档**:
 ```javascript
@@ -527,7 +539,7 @@ export async function saveMetadata()
 export function activateSendButtons()
 ```
 ---
-### `deactivateSendButtons`
+### `ctx.deactivateSendButtons` · `st.script.deactivateSendButtons`
 **源文件**: `script.js:6990`
 **文档**:
 ```javascript
@@ -540,7 +552,7 @@ export function activateSendButtons()
 export function deactivateSendButtons()
 ```
 ---
-### `saveReply`
+### `ctx.saveReply` · `st.script.saveReply`
 **源文件**: `script.js:6543`
 **文档**:
 ```javascript
@@ -569,7 +581,7 @@ export function deactivateSendButtons()
 export async function saveReply({ type, getMessage, fromStreaming = false, title = '', swipes = [], reasoning = '', imageUrls = [], reasoningSignature = null })
 ```
 ---
-### `substituteParams`
+### `ctx.substituteParams` · `st.script.substituteParams`
 **源文件**: `script.js:2907`
 **文档**:
 ```javascript
@@ -595,7 +607,7 @@ export async function saveReply({ type, getMessage, fromStreaming = false, title
 export function substituteParams(content, options = {})
 ```
 ---
-### `substituteParamsExtended`
+### `ctx.substituteParamsExtended` · `st.script.substituteParamsExtended`
 **源文件**: `script.js:2741`
 **文档**:
 ```javascript
@@ -614,42 +626,42 @@ export function substituteParamsExtended(content, additionalMacro = {}, postProc
 
 **替代方案**: 直接使用 `substituteParams(content, options)`，把附加宏和后处理函数放进新参数对象里。
 ---
-### `SlashCommandParser`
+### `st.slash.SlashCommandParser`
 **源文件**: `scripts\slash-commands\SlashCommandParser.js:43`
 **签名**:
 ```javascript
 export class SlashCommandParser {
 ```
 ---
-### `SlashCommand`
+### `st.slash.SlashCommand`
 **源文件**: `scripts\slash-commands\SlashCommand.js:29`
 **签名**:
 ```javascript
 export class SlashCommand {
 ```
 ---
-### `SlashCommandArgument`
+### `st.slash.SlashCommandArgument`
 **源文件**: `scripts\slash-commands\SlashCommandArgument.js:22`
 **签名**:
 ```javascript
 export class SlashCommandArgument {
 ```
 ---
-### `SlashCommandNamedArgument`
+### `st.slash.SlashCommandNamedArgument`
 **源文件**: `scripts\slash-commands\SlashCommandArgument.js:82`
 **签名**:
 ```javascript
 export class SlashCommandNamedArgument extends SlashCommandArgument {
 ```
 ---
-### `SlashCommandEnumValue`
+### 仅扩展开发：`SlashCommandEnumValue`
 **源文件**: `scripts\slash-commands\SlashCommandEnumValue.js:42`
 **签名**:
 ```javascript
 export class SlashCommandEnumValue {
 ```
 ---
-### `ARGUMENT_TYPE`
+### `st.slash.ARGUMENT_TYPE`
 **源文件**: `scripts\slash-commands\SlashCommandArgument.js:10`
 **文档**:
 ```javascript
@@ -660,7 +672,7 @@ export class SlashCommandEnumValue {
 export const ARGUMENT_TYPE = {
 ```
 ---
-### `executeSlashCommandsWithOptions`
+### `st.slash.executeSlashCommandsWithOptions`
 **源文件**: `scripts\slash-commands.js`
 **类型**: 变量/对象
 **说明**:
@@ -671,7 +683,7 @@ export const ARGUMENT_TYPE = {
 
 **使用建议**: 需要执行 STscript 或 slash 文本时优先使用它；它比 `executeSlashCommands` 更适合新代码。
 ---
-### `registerSlashCommand`
+### `st.slash.registerSlashCommand`
 **源文件**: `scripts\slash-commands.js`
 **类型**: 变量/对象
 **说明**:
@@ -682,7 +694,7 @@ export const ARGUMENT_TYPE = {
 
 **使用建议**: 新扩展优先使用 `SlashCommandParser`、`SlashCommand`、`SlashCommandArgument`、`SlashCommandNamedArgument` 这一整套对象式注册方式。
 ---
-### `executeSlashCommands`
+### `st.slash.executeSlashCommands`
 **源文件**: `scripts\slash-commands.js`
 **类型**: 变量/对象
 **说明**:
@@ -693,7 +705,7 @@ export const ARGUMENT_TYPE = {
 
 **替代方案**: 优先使用 `executeSlashCommandsWithOptions()`，这样更容易控制执行来源和行为。
 ---
-### `getSlashCommandsHelp`
+### `st.slash.getSlashCommandsHelp`
 **源文件**: `scripts\slash-commands.js:111`
 **签名**:
 ```javascript
@@ -703,7 +715,7 @@ const getSlashCommandsHelp = parser.getHelpString.bind(parser);
 
 **使用建议**: 需要先确认命令是否存在、名称怎么写、帮助文案怎么显示时用它；需要精准参数语义时还是回到专门参考文档或对应源码。
 ---
-### `timestampToMoment`
+### `ctx.timestampToMoment`
 **源文件**: `scripts\utils.js:1079`
 **文档**:
 ```javascript
@@ -719,7 +731,7 @@ const getSlashCommandsHelp = parser.getHelpString.bind(parser);
 export function timestampToMoment(timestamp)
 ```
 ---
-### `registerMacro`
+### `ctx.registerMacro`
 **源文件**: `scripts\macros.js:42`
 **文档**:
 ```javascript
@@ -736,7 +748,7 @@ export class MacrosParser {
 
 **使用建议**: 把它理解成“历史兼容区域”；新代码优先看 `macros` 命名空间，而不是继续围绕 `registerMacro` 设计。
 ---
-### `unregisterMacro`
+### `ctx.unregisterMacro`
 **源文件**: `scripts\macros.js:42`
 **文档**:
 ```javascript
@@ -753,7 +765,7 @@ export class MacrosParser {
 
 **使用建议**: 新代码优先沿 `macros` 命名空间查找注销能力，不要把这个类签名误判成真正的推荐调用方式。
 ---
-### `registerFunctionTool`
+### `ctx.registerFunctionTool`
 **源文件**: `scripts\tool-calling.js:241`
 **文档**:
 ```javascript
@@ -766,7 +778,7 @@ export class MacrosParser {
 export class ToolManager {
 ```
 ---
-### `unregisterFunctionTool`
+### `ctx.unregisterFunctionTool`
 **源文件**: `scripts\tool-calling.js:241`
 **文档**:
 ```javascript
@@ -779,7 +791,7 @@ export class ToolManager {
 export class ToolManager {
 ```
 ---
-### `isToolCallingSupported`
+### `ctx.isToolCallingSupported`
 **源文件**: `scripts\tool-calling.js:241`
 **文档**:
 ```javascript
@@ -792,7 +804,7 @@ export class ToolManager {
 export class ToolManager {
 ```
 ---
-### `canPerformToolCalls`
+### `ctx.canPerformToolCalls`
 **源文件**: `scripts\tool-calling.js:241`
 **文档**:
 ```javascript
@@ -805,7 +817,7 @@ export class ToolManager {
 export class ToolManager {
 ```
 ---
-### `ToolManager`
+### `ctx.ToolManager`
 **源文件**: `scripts\tool-calling.js:241`
 **文档**:
 ```javascript
@@ -818,7 +830,7 @@ export class ToolManager {
 export class ToolManager {
 ```
 ---
-### `registerDebugFunction`
+### `ctx.registerDebugFunction`
 **源文件**: `scripts\power-user.js:1475`
 **文档**:
 ```javascript
@@ -835,7 +847,7 @@ export class ToolManager {
 export function registerDebugFunction(functionId, name, description, func)
 ```
 ---
-### `renderExtensionTemplate`
+### `ctx.renderExtensionTemplate` · `st.extensions.renderExtensionTemplate`
 **源文件**: `scripts\extensions.js:112`
 **文档**:
 ```javascript
@@ -858,7 +870,7 @@ export function renderExtensionTemplate(extensionName, templateId, templateData 
 
 **替代方案**: 优先使用 `renderExtensionTemplateAsync()`，避免把同步渲染当默认路径。
 ---
-### `renderExtensionTemplateAsync`
+### `ctx.renderExtensionTemplateAsync` · `st.extensions.renderExtensionTemplateAsync`
 **源文件**: `scripts\extensions.js:124`
 **文档**:
 ```javascript
@@ -876,14 +888,14 @@ export function renderExtensionTemplate(extensionName, templateId, templateData 
 export function renderExtensionTemplateAsync(extensionName, templateId, templateData = {}, sanitize = true, localize = true)
 ```
 ---
-### `registerDataBankScraper`
+### `ctx.registerDataBankScraper`
 **源文件**: `scripts\scrapers.js:30`
 **签名**:
 ```javascript
 export class ScraperManager {
 ```
 ---
-### `callPopup`
+### `ctx.callPopup` · `st.script.callPopup`
 **源文件**: `script.js:8962`
 **文档**:
 ```javascript
@@ -906,7 +918,7 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
 
 **替代方案**: 优先使用 `callGenericPopup()` 配合 `POPUP_TYPE`。
 ---
-### `callGenericPopup`
+### `ctx.callGenericPopup`
 **源文件**: `scripts\popup.js:859`
 **文档**:
 ```javascript
@@ -925,7 +937,7 @@ export function callPopup(text, type, inputValue = '', { okButton, rows, wide, w
 export function callGenericPopup(content, type, inputValue = '', popupOptions = {})
 ```
 ---
-### `showLoader`
+### `ctx.showLoader`
 **源文件**: `scripts\loader.js:23`
 **文档**:
 ```javascript
@@ -952,7 +964,7 @@ export function showLoader()
 
 **替代方案**: 优先使用 `loader` 或 `showActionLoader()` 这一类新加载器接口。
 ---
-### `hideLoader`
+### `ctx.hideLoader`
 **源文件**: `scripts\loader.js:51`
 **文档**:
 ```javascript
@@ -980,7 +992,7 @@ export async function hideLoader()
 
 **替代方案**: 优先保存新加载器返回的 handle，并调用它自己的隐藏方法。
 ---
-### `mainApi`
+### `ctx.mainApi`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -991,14 +1003,14 @@ export async function hideLoader()
 
 **使用建议**: 只在需要根据当前后端分支处理逻辑时读取它；不要把它误认为一个可调用 API 模块。
 ---
-### `extensionSettings`
+### `ctx.extensionSettings`
 **源文件**: `scripts\extensions.js:128`
 **签名**:
 ```javascript
 export const extension_settings = {
 ```
 ---
-### `ModuleWorkerWrapper`
+### `ctx.ModuleWorkerWrapper` · `st.extensions.ModuleWorkerWrapper`
 **源文件**: `scripts\extensions.js`
 **类型**: 变量/对象
 **说明**:
@@ -1009,14 +1021,14 @@ export const extension_settings = {
 
 **使用建议**: 只有在扩展需要放进 Worker 隔离运行时才继续沿它查；普通扩展逻辑可先忽略。
 ---
-### `getTokenizerModel`
+### `ctx.getTokenizerModel`
 **源文件**: `scripts\tokenizers.js:569`
 **签名**:
 ```javascript
 export function getTokenizerModel()
 ```
 ---
-### `generateQuietPrompt`
+### `ctx.generateQuietPrompt` · `st.script.generateQuietPrompt`
 **源文件**: `script.js:3005`
 **文档**:
 ```javascript
@@ -1042,7 +1054,7 @@ export function getTokenizerModel()
 export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = false, skipWIAN = false, quietImage = null, quietName = null, responseLength = null, forceChId = null, jsonSchema = null, removeReasoning = true, trimToSentence = false } = {})
 ```
 ---
-### `generateRaw`
+### `ctx.generateRaw` · `st.script.generateRaw`
 **源文件**: `script.js:4040`
 **文档**:
 ```javascript
@@ -1058,7 +1070,7 @@ export async function generateQuietPrompt({ quietPrompt = '', quietToLoud = fals
 export async function generateRaw({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, trimNames = true, prefill = '', jsonSchema = null } = {})
 ```
 ---
-### `generateRawData`
+### `ctx.generateRawData` · `st.script.generateRawData`
 **源文件**: `script.js:3918`
 **文档**:
 ```javascript
@@ -1074,7 +1086,7 @@ export async function generateRaw({ prompt = '', api = null, instructOverride = 
 export async function generateRawData({ prompt = '', api = null, instructOverride = false, quietToLoud = false, systemPrompt = '', responseLength = null, prefill = '', jsonSchema = null } = {})
 ```
 ---
-### `writeExtensionField`
+### `ctx.writeExtensionField` · `st.extensions.writeExtensionField`
 **源文件**: `scripts\extensions.js:1768`
 **文档**:
 ```javascript
@@ -1091,7 +1103,7 @@ export async function generateRawData({ prompt = '', api = null, instructOverrid
 export async function writeExtensionField(characterId, key, value)
 ```
 ---
-### `writeExtensionFieldBulk`
+### `ctx.writeExtensionFieldBulk` · `st.extensions.writeExtensionFieldBulk`
 **源文件**: `scripts\extensions.js:2143`
 **文档**:
 ```javascript
@@ -1108,7 +1120,7 @@ export async function writeExtensionFieldBulk(avatars, key, value, { filterPath 
 
 **使用建议**: 只有在确实要对一批角色卡统一写扩展字段时再用它；单角色更新优先 `writeExtensionField()`，这样影响范围更可控。
 ---
-### `getThumbnailUrl`
+### `ctx.getThumbnailUrl` · `st.script.getThumbnailUrl`
 **源文件**: `script.js:7453`
 **文档**:
 ```javascript
@@ -1125,7 +1137,7 @@ export async function writeExtensionFieldBulk(avatars, key, value, { filterPath 
 export function getThumbnailUrl(type, file, t = false)
 ```
 ---
-### `selectCharacterById`
+### `ctx.selectCharacterById` · `st.script.selectCharacterById`
 **源文件**: `script.js:871`
 **文档**:
 ```javascript
@@ -1145,8 +1157,8 @@ export function getThumbnailUrl(type, file, t = false)
 export async function selectCharacterById(id, { switchMenu = true } = {})
 ```
 ---
-### `messageFormatting`
-**源文件**: `script.js:1751`
+### `ctx.messageFormatting` · `st.script.messageFormatting`
+**源文件**: `script.js:1800`
 **文档**:
 ```javascript
 /**
@@ -1158,22 +1170,40 @@ export async function selectCharacterById(id, { switchMenu = true } = {})
  * @param {number} messageId Message index in chat array
  * @param {Partial<DOMPurify.Config>} [sanitizerOverrides] DOMPurify sanitizer option overrides
  * @param {boolean} [isReasoning] If the message is reasoning output
- * @returns {string} HTML string
+ * @returns {string} Formatted and sanitized HTML string
  */
 ```
 **签名**:
 ```javascript
 export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, sanitizerOverrides = {}, isReasoning = false)
 ```
+
+格式化会经过已注册的[消息格式化钩子](#消息格式化钩子)。
+
 ---
-### `shouldSendOnEnter`
+
+### 消息格式化钩子
+
+**仅扩展开发**。扩展通过 `SillyTavern.getContext().messageFormatter` 获得格式化器（`scripts/message-formatter.js`）。
+
+- `addHook(fn, { stage, order } = {})` 在扩展初始化时注册一次同步转换。`fn(text, info)` 返回转换后的字符串；`info` 提供 `ch_name`、`isSystem`、`isUser`、`messageId`、`isReasoning` 和 `stage`。
+- `stage` 可用格式化器的 `stage.BEFORE_REGEX`、`stage.AFTER_REGEX` 或 `stage.AFTER_MARKDOWN`（默认）；三个阶段都在 HTML 清理前。相同阶段按 `order` 从小到大执行，默认 `order.NORMAL`（50）。
+- `format(...)` 执行完整的格式化流程，参数与 `ctx.messageFormatting` 相同。
+
+---
+### `st.script.reloadMarkdownProcessor`
+
+用当前设置重新创建酒馆的 Markdown 转换器。
+
+---
+### `ctx.shouldSendOnEnter`
 **源文件**: `scripts\RossAscends-mods.js:149`
 **签名**:
 ```javascript
 export function shouldSendOnEnter()
 ```
 ---
-### `isMobile`
+### `ctx.isMobile`
 **源文件**: `scripts\RossAscends-mods.js:143`
 **文档**:
 ```javascript
@@ -1187,7 +1217,7 @@ export function shouldSendOnEnter()
 export function isMobile()
 ```
 ---
-### `t`
+### `ctx.t`
 **源文件**: `scripts\i18n.js:81`
 **文档**:
 ```javascript
@@ -1215,7 +1245,7 @@ export function isMobile()
 export function t(strings, ...values)
 ```
 ---
-### `translate`
+### `ctx.translate`
 **源文件**: `scripts\i18n.js:101`
 **文档**:
 ```javascript
@@ -1237,14 +1267,14 @@ export function t(strings, ...values)
 export function translate(text, key = null)
 ```
 ---
-### `getCurrentLocale`
+### `ctx.getCurrentLocale`
 **源文件**: `scripts\i18n.js:15`
 **签名**:
 ```javascript
 export const getCurrentLocale = () => localeFile;
 ```
 ---
-### `addLocaleData`
+### `ctx.addLocaleData`
 **源文件**: `scripts\i18n.js:22`
 **文档**:
 ```javascript
@@ -1259,7 +1289,7 @@ export const getCurrentLocale = () => localeFile;
 export function addLocaleData(localeId, data)
 ```
 ---
-### `tags`
+### `ctx.tags`
 **源文件**: `scripts\tags.js`
 **类型**: 变量/对象
 **说明**:
@@ -1270,7 +1300,7 @@ export function addLocaleData(localeId, data)
 
 **使用建议**: 需要读取已有标签时看它；需要通过标签定位关系时结合 `tagMap`。
 ---
-### `tagMap`
+### `ctx.tagMap`
 **源文件**: `scripts\tags.js`
 **类型**: 变量/对象
 **说明**:
@@ -1281,7 +1311,7 @@ export function addLocaleData(localeId, data)
 
 **使用建议**: 需要查“某个对象挂了哪些标签”或“某个标签关联了哪些对象”时优先看它。
 ---
-### `menuType`
+### `ctx.menuType`
 **源文件**: `script.js:564`
 **文档**:
 ```javascript
@@ -1298,7 +1328,7 @@ export let menu_type = '';
 
 **使用建议**: 需要判断当前 UI 处于哪个菜单上下文时读取它；不要把它当切换菜单的方法。
 ---
-### `createCharacterData`
+### `ctx.createCharacterData`
 **源文件**: `script.js:569`
 **签名**:
 ```javascript
@@ -1308,7 +1338,7 @@ export let create_save = {
 
 **使用建议**: 把它理解成“角色创建相关数据结构/入口”，不要把当前签名字面量当成最终调用方式。
 ---
-### `event_types`
+### `ctx.event_types` · `st.script.event_types`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -1319,14 +1349,14 @@ export let create_save = {
 
 **使用建议**: 新代码优先使用 `eventTypes`；阅读旧扩展时再识别 `event_types`。
 ---
-### `Popup`
+### `ctx.Popup`
 **源文件**: `scripts\popup.js:144`
 **签名**:
 ```javascript
 export class Popup {
 ```
 ---
-### `POPUP_TYPE`
+### `ctx.POPUP_TYPE`
 **源文件**: `scripts\popup.js:9`
 **文档**:
 ```javascript
@@ -1337,7 +1367,7 @@ export class Popup {
 export const POPUP_TYPE = {
 ```
 ---
-### `POPUP_RESULT`
+### `ctx.POPUP_RESULT`
 **源文件**: `scripts\popup.js:24`
 **文档**:
 ```javascript
@@ -1348,7 +1378,7 @@ export const POPUP_TYPE = {
 export const POPUP_RESULT = {
 ```
 ---
-### `chatCompletionSettings`
+### `ctx.chatCompletionSettings`
 **源文件**: `scripts\openai.js`
 **类型**: 变量/对象
 **说明**:
@@ -1359,7 +1389,7 @@ export const POPUP_RESULT = {
 
 **使用建议**: 需要读当前聊天补全配置时再看它；不要把它误认为请求发送器。
 ---
-### `textCompletionSettings`
+### `ctx.textCompletionSettings`
 **源文件**: `scripts\textgen-settings.js:143`
 **签名**:
 ```javascript
@@ -1369,7 +1399,7 @@ export const textgenerationwebui_settings = {
 
 **使用建议**: 需要读文本补全后端和参数配置时再看它；不要把它误认为请求函数。
 ---
-### `powerUserSettings`
+### `ctx.powerUserSettings`
 **源文件**: `scripts\power-user.js:125`
 **签名**:
 ```javascript
@@ -1379,21 +1409,21 @@ export const power_user = {
 
 **使用建议**: 只有在处理 Power User 相关行为或格式化偏好时再读取它。
 ---
-### `getCharacters`
+### `ctx.getCharacters` · `st.script.getCharacters`
 **源文件**: `script.js:1290`
 **签名**:
 ```javascript
 export async function getCharacters()
 ```
 ---
-### `getOneCharacter`
+### `ctx.getOneCharacter` · `st.script.getOneCharacter`
 **源文件**: `script.js:1219`
 **签名**:
 ```javascript
 export async function getOneCharacter(avatarUrl)
 ```
 ---
-### `getCharacterCardFields`
+### `ctx.getCharacterCardFields` · `st.script.getCharacterCardFields`
 **源文件**: `script.js:3397`
 **文档**:
 ```javascript
@@ -1409,14 +1439,14 @@ export async function getOneCharacter(avatarUrl)
 export function getCharacterCardFields({ chid = undefined } = {})
 ```
 ---
-### `getCharacterSource`
+### `ctx.getCharacterSource` · `st.script.getCharacterSource`
 **源文件**: `script.js:1243`
 **签名**:
 ```javascript
 export function getCharacterSource(chId = this_chid)
 ```
 ---
-### `importFromExternalUrl`
+### `ctx.importFromExternalUrl`
 **源文件**: `scripts\utils.js:2861`
 **文档**:
 ```javascript
@@ -1433,7 +1463,7 @@ export function getCharacterSource(chId = this_chid)
 export async function importFromExternalUrl(url, { preserveFileName = null } = {})
 ```
 ---
-### `importTags`
+### `ctx.importTags`
 **源文件**: `scripts\tags.js`
 **类型**: 变量/对象
 **说明**:
@@ -1444,7 +1474,7 @@ export async function importFromExternalUrl(url, { preserveFileName = null } = {
 
 **使用建议**: 如果问题是“标签有哪些”，优先看 `tags` 和 `tagMap`；如果问题是“怎么导入标签”，再关注它。
 ---
-### `uuidv4`
+### `ctx.uuidv4`
 **源文件**: `scripts\utils.js:1862`
 **文档**:
 ```javascript
@@ -1460,7 +1490,7 @@ export async function importFromExternalUrl(url, { preserveFileName = null } = {
 export function uuidv4()
 ```
 ---
-### `humanizedDateTime`
+### `ctx.humanizedDateTime`
 **源文件**: `scripts\RossAscends-mods.js:169`
 **文档**:
 ```javascript
@@ -1475,7 +1505,7 @@ export function uuidv4()
 export function humanizedDateTime(timestamp = Date.now())
 ```
 ---
-### `updateMessageBlock`
+### `ctx.updateMessageBlock` · `st.script.updateMessageBlock`
 **源文件**: `script.js:1959`
 **文档**:
 ```javascript
@@ -1492,7 +1522,7 @@ export function humanizedDateTime(timestamp = Date.now())
 export function updateMessageBlock(messageId, message, { rerenderMessage = true } = {})
 ```
 ---
-### `appendMediaToMessage`
+### `ctx.appendMediaToMessage` · `st.script.appendMediaToMessage`
 **源文件**: `script.js:2142`
 **文档**:
 ```javascript
@@ -1508,7 +1538,7 @@ export function updateMessageBlock(messageId, message, { rerenderMessage = true 
 export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROLL_BEHAVIOR.ADJUST)
 ```
 ---
-### `ensureMessageMediaIsArray`
+### `ctx.ensureMessageMediaIsArray` · `st.script.ensureMessageMediaIsArray`
 **源文件**: `script.js:1976`
 **文档**:
 ```javascript
@@ -1522,7 +1552,7 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
 export function ensureMessageMediaIsArray(mes)
 ```
 ---
-### `getMediaDisplay`
+### `ctx.getMediaDisplay` · `st.script.getMediaDisplay`
 **源文件**: `script.js:2115`
 **文档**:
 ```javascript
@@ -1537,7 +1567,7 @@ export function ensureMessageMediaIsArray(mes)
 export function getMediaDisplay(mes)
 ```
 ---
-### `getMediaIndex`
+### `ctx.getMediaIndex` · `st.script.getMediaIndex`
 **源文件**: `script.js:2125`
 **文档**:
 ```javascript
@@ -1552,7 +1582,7 @@ export function getMediaDisplay(mes)
 export function getMediaIndex(mes)
 ```
 ---
-### `scrollChatToBottom`
+### `ctx.scrollChatToBottom` · `st.script.scrollChatToBottom`
 **源文件**: `script.js:2699`
 **文档**:
 ```javascript
@@ -1567,21 +1597,23 @@ export function getMediaIndex(mes)
 export function scrollChatToBottom({ waitForFrame } = {})
 ```
 ---
-### `scrollOnMediaLoad`
+### `ctx.scrollOnMediaLoad` · `st.script.scrollOnMediaLoad`
 **源文件**: `script.js:1530`
 **签名**:
 ```javascript
 export function scrollOnMediaLoad()
 ```
 ---
-### `macros`
+### `ctx.macros`
 **源文件**: `scripts\macros\macro-system.js:44`
 **签名**:
 ```javascript
 export const macros = {
 ```
+
+用 `ctx.macros.valueType` 为 `ctx.macros.register()` 的参数定义声明值类型，例如 `ctx.macros.valueType.STRING`。写在文本里的内置宏见 [STscript 的宏章节](stscript-reference.md#宏)。
 ---
-### `loader`
+### `ctx.loader`
 **源文件**: `scripts\action-loader.js:283`
 **文档**:
 ```javascript
@@ -1611,7 +1643,7 @@ export const macros = {
 export const loader = {
 ```
 ---
-### `loadWorldInfo`
+### `ctx.loadWorldInfo`
 **源文件**: `scripts\world-info.js:2036`
 **文档**:
 ```javascript
@@ -1629,7 +1661,7 @@ export const loader = {
 export async function loadWorldInfo(name)
 ```
 ---
-### `saveWorldInfo`
+### `ctx.saveWorldInfo`
 **源文件**: `scripts\world-info.js:4079`
 **文档**:
 ```javascript
@@ -1652,7 +1684,7 @@ export async function loadWorldInfo(name)
 export async function saveWorldInfo(name, data, immediately = false)
 ```
 ---
-### `reloadWorldInfoEditor`
+### `ctx.reloadWorldInfoEditor`
 **源文件**: `scripts\world-info.js:1040`
 **文档**:
 ```javascript
@@ -1667,21 +1699,21 @@ export async function saveWorldInfo(name, data, immediately = false)
 export function reloadEditor(file, loadIfNotSelected = false)
 ```
 ---
-### `updateWorldInfoList`
+### `ctx.updateWorldInfoList`
 **源文件**: `scripts\world-info.js:2061`
 **签名**:
 ```javascript
 export async function updateWorldInfoList()
 ```
 ---
-### `convertCharacterBook`
+### `ctx.convertCharacterBook`
 **源文件**: `scripts\world-info.js:5480`
 **签名**:
 ```javascript
 export function convertCharacterBook(characterBook)
 ```
 ---
-### `getWorldInfoPrompt`
+### `ctx.getWorldInfoPrompt`
 **源文件**: `scripts\world-info.js:892`
 **文档**:
 ```javascript
@@ -1699,7 +1731,7 @@ export function convertCharacterBook(characterBook)
 export async function getWorldInfoPrompt(chat, maxContext, isDryRun, globalScanData)
 ```
 ---
-### `getWorldInfoNames`
+### `ctx.getWorldInfoNames`
 **源文件**: `scripts\st-context.js:282`
 **类型**: 函数
 **说明**:
@@ -1710,7 +1742,7 @@ getWorldInfoNames: () => Array.isArray(world_names) ? [...world_names] : []
 
 **使用建议**: 只想知道当前有哪些世界书时优先用它；需要具体条目、提示拼接结果或完整内容时再看 `loadWorldInfo()` / `getWorldInfoPrompt()`。
 ---
-### `CONNECT_API_MAP`
+### `ctx.CONNECT_API_MAP` · `st.script.CONNECT_API_MAP`
 **源文件**: `script.js`
 **类型**: 变量/对象
 **说明**:
@@ -1721,7 +1753,7 @@ getWorldInfoNames: () => Array.isArray(world_names) ? [...world_names] : []
 
 **使用建议**: 只有在做按后端类型分支的兼容逻辑时再看它；一般问题先看 `mainApi` 就够了。
 ---
-### `getTextGenServer`
+### `ctx.getTextGenServer`
 **源文件**: `scripts\textgen-settings.js:350`
 **文档**:
 ```javascript
@@ -1736,7 +1768,7 @@ getWorldInfoNames: () => Array.isArray(world_names) ? [...world_names] : []
 export function getTextGenServer(type = null)
 ```
 ---
-### `extractMessageFromData`
+### `ctx.extractMessageFromData` · `st.script.extractMessageFromData`
 **源文件**: `script.js:6187`
 **文档**:
 ```javascript
@@ -1752,7 +1784,7 @@ export function getTextGenServer(type = null)
 export function extractMessageFromData(data, activeApi = null)
 ```
 ---
-### `getPresetManager`
+### `ctx.getPresetManager`
 **源文件**: `scripts\preset-manager.js:83`
 **文档**:
 ```javascript
@@ -1766,8 +1798,10 @@ export function extractMessageFromData(data, activeApi = null)
 ```javascript
 export function getPresetManager(apiId = '')
 ```
+
+返回的管理器提供异步 `selectPreset(value)`。后续操作依赖新预设时，先等待该 Promise；`value` 是预设选项的值。
 ---
-### `getChatCompletionModel`
+### `ctx.getChatCompletionModel`
 **源文件**: `scripts\openai.js:1678`
 **文档**:
 ```javascript
@@ -1782,14 +1816,14 @@ export function getPresetManager(apiId = '')
 export function getChatCompletionModel(settings = null)
 ```
 ---
-### `printMessages`
+### `ctx.printMessages` · `st.script.printMessages`
 **源文件**: `script.js:1473`
 **签名**:
 ```javascript
 export async function printMessages()
 ```
 ---
-### `clearChat`
+### `ctx.clearChat` · `st.script.clearChat`
 **源文件**: `script.js:1582`
 **文档**:
 ```javascript
@@ -1804,7 +1838,7 @@ export async function printMessages()
 export async function clearChat({ clearData = false } = {})
 ```
 ---
-### `ChatCompletionService`
+### `ctx.ChatCompletionService`
 **源文件**: `scripts\custom-request.js:420`
 **文档**:
 ```javascript
@@ -1817,7 +1851,7 @@ export async function clearChat({ clearData = false } = {})
 export class ChatCompletionService {
 ```
 ---
-### `TextCompletionService`
+### `ctx.TextCompletionService`
 **源文件**: `scripts\custom-request.js:78`
 **文档**:
 ```javascript
@@ -1830,7 +1864,7 @@ export class ChatCompletionService {
 export class TextCompletionService {
 ```
 ---
-### `ConnectionManagerRequestService`
+### `ctx.ConnectionManagerRequestService`
 **源文件**: `scripts\extensions\shared.js:380`
 **文档**:
 ```javascript
@@ -1843,7 +1877,7 @@ export class TextCompletionService {
 export class ConnectionManagerRequestService {
 ```
 ---
-### `updateReasoningUI`
+### `ctx.updateReasoningUI`
 **源文件**: `scripts\reasoning.js:233`
 **文档**:
 ```javascript
@@ -1859,7 +1893,7 @@ export class ConnectionManagerRequestService {
 export function updateReasoningUI(messageIdOrElement, { reset = false } = {})
 ```
 ---
-### `parseReasoningFromString`
+### `ctx.parseReasoningFromString`
 **源文件**: `scripts\reasoning.js:1382`
 **文档**:
 ```javascript
@@ -1880,7 +1914,7 @@ export function updateReasoningUI(messageIdOrElement, { reset = false } = {})
 export function parseReasoningFromString(str, { strict = true } = {}, template = null)
 ```
 ---
-### `getReasoningTemplateByName`
+### `ctx.getReasoningTemplateByName`
 **源文件**: `scripts\reasoning.js:1365`
 **文档**:
 ```javascript
@@ -1896,7 +1930,7 @@ export function parseReasoningFromString(str, { strict = true } = {}, template =
 export function getReasoningTemplateByName(name)
 ```
 ---
-### `unshallowCharacter`
+### `ctx.unshallowCharacter` · `st.script.unshallowCharacter`
 **源文件**: `script.js:7512`
 **文档**:
 ```javascript
@@ -1911,7 +1945,7 @@ export function getReasoningTemplateByName(name)
 export async function unshallowCharacter(characterId)
 ```
 ---
-### `unshallowGroupMembers`
+### `ctx.unshallowGroupMembers`
 **源文件**: `scripts\group-chats.js:1378`
 **文档**:
 ```javascript
@@ -1926,7 +1960,7 @@ export async function unshallowCharacter(characterId)
 export async function unshallowGroupMembers(groupId)
 ```
 ---
-### `getExtensionManifest`
+### `ctx.getExtensionManifest` · `st.extensions.getExtensionManifest`
 **源文件**: `scripts\extensions.js:524`
 **文档**:
 ```javascript
@@ -1943,7 +1977,7 @@ export function getExtensionManifest(name)
 
 **使用建议**: 需要查看某个扩展的显示名、版本、 hook、设置面板能力时读取它；判断启用态、安装态时最好结合扩展系统其它状态一起看。
 ---
-### `openThirdPartyExtensionMenu`
+### `ctx.openThirdPartyExtensionMenu` · `st.extensions.openThirdPartyExtensionMenu`
 **源文件**: `scripts\extensions.js:1819`
 **文档**:
 ```javascript
@@ -1962,7 +1996,17 @@ export function getExtensionManifest(name)
 export async function openThirdPartyExtensionMenu(suggestUrl = '')
 ```
 ---
-### `swipe.left`
+### `st.extensions.runGenerationInterceptors`
+
+执行扩展的生成前处理。传入聊天数组、上下文大小和生成类型；等待结果，`true` 表示应停止生成。
+
+---
+### `ctx.swipe.state`
+
+读取当前滑动变体的操作状态。
+
+---
+### `ctx.swipe.left`
 **源文件**: `script.js:10338`
 **文档**:
 ```javascript
@@ -1984,14 +2028,14 @@ export async function swipe_left(event, { source, repeated, message } = {})
 
 **替代方案**: 新代码优先使用 `swipe.to(...)`；只有在明确就是“向左一步”语义时再考虑旧入口。
 ---
-### `swipe.right`
+### `ctx.swipe.right`
 **源文件**: `script.js:10352`
 **签名**:
 ```javascript
 export async function swipe_right(event = null, { source, repeated, message } = {})
 ```
 ---
-### `swipe.to`
+### `ctx.swipe.to`
 **源文件**: `script.js:9849`
 **文档**:
 ```javascript
@@ -2013,7 +2057,7 @@ export async function swipe_right(event = null, { source, repeated, message } = 
 export async function swipe(event, direction, { source, repeated, message = chat[chat.length - 1], forceMesId, forceSwipeId, forceDuration } = {})
 ```
 ---
-### `swipe.show`
+### `ctx.swipe.show`
 **源文件**: `script.js:9208`
 **文档**:
 ```javascript
@@ -2026,7 +2070,7 @@ export async function swipe(event, direction, { source, repeated, message = chat
 export function showSwipeButtons()
 ```
 ---
-### `swipe.hide`
+### `ctx.swipe.hide`
 **源文件**: `script.js:9218`
 **文档**:
 ```javascript
@@ -2041,7 +2085,7 @@ export function showSwipeButtons()
 export function hideSwipeButtons({ hideCounters = false } = {})
 ```
 ---
-### `swipe.refresh`
+### `ctx.swipe.refresh`
 **源文件**: `script.js:9145`
 **文档**:
 ```javascript
@@ -2058,7 +2102,7 @@ export function hideSwipeButtons({ hideCounters = false } = {})
 export function refreshSwipeButtons(updateCounters = false, fade = true)
 ```
 ---
-### `swipe.isAllowed`
+### `ctx.swipe.isAllowed`
 **源文件**: `script.js:9057`
 **文档**:
 ```javascript
@@ -2072,21 +2116,21 @@ export function refreshSwipeButtons(updateCounters = false, fade = true)
 export function isSwipingAllowed()
 ```
 ---
-### `variables.get`
+### `ctx.variables.local.get`
 **源文件**: `scripts\variables.js:22`
 **签名**:
 ```javascript
 export function getLocalVariable(name, args = {})
 ```
 ---
-### `variables.set`
+### `ctx.variables.local.set`
 **源文件**: `scripts\variables.js:48`
 **签名**:
 ```javascript
 export function setLocalVariable(name, value, args = {})
 ```
 ---
-### `variables.del`
+### `ctx.variables.local.del`
 **源文件**: `scripts\variables.js:592`
 **文档**:
 ```javascript
@@ -2101,28 +2145,28 @@ export function setLocalVariable(name, value, args = {})
 export function deleteLocalVariable(name)
 ```
 ---
-### `variables.add`
+### `ctx.variables.local.add`
 **源文件**: `scripts\variables.js:136`
 **签名**:
 ```javascript
 export function addLocalVariable(name, value)
 ```
 ---
-### `variables.inc`
+### `ctx.variables.local.inc`
 **源文件**: `scripts\variables.js:196`
 **签名**:
 ```javascript
 export function incrementLocalVariable(name)
 ```
 ---
-### `variables.dec`
+### `ctx.variables.local.dec`
 **源文件**: `scripts\variables.js:204`
 **签名**:
 ```javascript
 export function decrementLocalVariable(name)
 ```
 ---
-### `variables.has`
+### `ctx.variables.local.has`
 **源文件**: `scripts\variables.js:422`
 **文档**:
 ```javascript
@@ -2137,21 +2181,21 @@ export function decrementLocalVariable(name)
 export function existsLocalVariable(name)
 ```
 ---
-### `global.get`
+### `ctx.variables.global.get`
 **源文件**: `scripts\variables.js:83`
 **签名**:
 ```javascript
 export function getGlobalVariable(name, args = {})
 ```
 ---
-### `global.set`
+### `ctx.variables.global.set`
 **源文件**: `scripts\variables.js:105`
 **签名**:
 ```javascript
 export function setGlobalVariable(name, value, args = {})
 ```
 ---
-### `global.del`
+### `ctx.variables.global.del`
 **源文件**: `scripts\variables.js:608`
 **文档**:
 ```javascript
@@ -2166,28 +2210,28 @@ export function setGlobalVariable(name, value, args = {})
 export function deleteGlobalVariable(name)
 ```
 ---
-### `global.add`
+### `ctx.variables.global.add`
 **源文件**: `scripts\variables.js:166`
 **签名**:
 ```javascript
 export function addGlobalVariable(name, value)
 ```
 ---
-### `global.inc`
+### `ctx.variables.global.inc`
 **源文件**: `scripts\variables.js:200`
 **签名**:
 ```javascript
 export function incrementGlobalVariable(name)
 ```
 ---
-### `global.dec`
+### `ctx.variables.global.dec`
 **源文件**: `scripts\variables.js:208`
 **签名**:
 ```javascript
 export function decrementGlobalVariable(name)
 ```
 ---
-### `global.has`
+### `ctx.variables.global.has`
 **源文件**: `scripts\variables.js:431`
 **文档**:
 ```javascript
@@ -2202,7 +2246,7 @@ export function decrementGlobalVariable(name)
 export function existsGlobalVariable(name)
 ```
 ---
-### `symbols.ignore`
+### `ctx.symbols.ignore`
 **源文件**: `scripts\constants.js:25`
 **文档**:
 ```javascript
@@ -2218,7 +2262,7 @@ export function existsGlobalVariable(name)
 export const IGNORE_SYMBOL = Symbol.for('ignore');
 ```
 ---
-### `constants.unset`
+### `ctx.constants.unset`
 **源文件**: `scripts\extensions.js:2052`
 **文档**:
 ```javascript
@@ -2235,7 +2279,7 @@ export const UNSET_VALUE = '__@@UNSET@@__';
 
 **使用建议**: 只在 `writeExtensionFieldBulk()` 这类明确支持删除语义的接口里使用它；不要把它混进普通业务数据或用户可见配置。
 ---
-### `maxContext`
+### `ctx.maxContext`
 **源文件**: `scripts\st-context.js:130`
 **类型**: 变量
 **说明**:
@@ -2247,7 +2291,7 @@ maxContext: Number(max_context)
 
 **使用建议**: 需要按当前上下文上限估算 token 或裁剪内容时读取它；不要把它当可写配置。
 ---
-### `registerHelper`
+### `ctx.registerHelper`
 **源文件**: `scripts\st-context.js:174`
 **类型**: 函数（已废弃）
 **说明**:

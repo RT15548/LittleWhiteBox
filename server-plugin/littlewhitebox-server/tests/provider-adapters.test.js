@@ -5,7 +5,7 @@ const { afterEach, test } = require('node:test');
 
 const comfyui = require('../../../modules/draw/server/providers/comfyui/adapter.js');
 const sdWebUi = require('../../../modules/draw/server/providers/sd-webui/adapter.js');
-const { readResponseBuffer } = require('../../../modules/draw/server/providers/upstream.js');
+const { parseTimeout, readResponseBuffer } = require('../../../modules/draw/server/providers/upstream.js');
 
 const ORIGINAL_FETCH = global.fetch;
 const ORIGINAL_DATE_NOW = Date.now;
@@ -394,7 +394,7 @@ test('ComfyUI treats a completed history entry without status_str as finished', 
 
 test('NovelAI adapter validates each transport and returns normalized image results', async () => {
     const novelai = require('../../../modules/draw/server/providers/novelai/adapter.js');
-    const options = { parseTimeout: Number, parseUrl: String };
+    const options = { parseTimeout, parseUrl: String };
     const url = 'https://api.novelai.test/ai/generate-image-stream';
 
     assert.match(novelai.normalize({ key: 'k' }, [{ request: { transport: 'carrier-pigeon', url, payload: {} }, timeout: 1000 }], options).error, /transport is invalid/);
@@ -409,7 +409,7 @@ test('NovelAI adapter validates each transport and returns normalized image resu
         options,
     );
     assert.equal(normalized.error, undefined);
-    assert.deepEqual(normalized.context, { key: 'k', insecure: true });
+    assert.deepEqual(normalized.context, { key: 'k', insecure: true, retryDelayMs: null });
     assert.deepEqual(normalized.items.map(item => item.kind), ['msgpack-stream', 'legacy-image']);
 
     const clientPath = require.resolve('../../../modules/draw/server/providers/novelai/client.js');

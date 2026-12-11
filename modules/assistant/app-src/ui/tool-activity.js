@@ -1,6 +1,8 @@
 import { describeToolCall, isWebTool, TOOL_NAMES } from '../tooling.js';
 import { isAssistantWithoutReply } from '../state/message-history.js';
-import { deliveryActivityLabels } from '../../plugins/delivery/history.js';
+import { deliveredText } from '../../plugins/delivery/history.js';
+import { TOOL_DELIVER } from '../../plugins/delivery/protocol.js';
+import { DELIVERY_COPY } from '../../plugins/delivery/copy.js';
 import { ACTIVITY_COPY } from './activity-copy.js';
 import { COPY as CARD_COPY } from '../../../card-workspace/copy.js';
 
@@ -65,11 +67,18 @@ export function isToolProcessStep(message) {
         && !(message.attachments?.length && isAssistantWithoutReply(message));
 }
 
+function submissionActivity(status, hasReceipt) {
+    if (status === 'preparing') return 'running';
+    if (status === 'not-executed' || status === 'skipped') return 'stopped';
+    if (hasReceipt && status === 'succeeded') return 'failed';
+    return Object.hasOwn(DELIVERY_COPY.submission, status) ? status : 'unconfirmed';
+}
+
 export function createToolActivityProjection(getActivity = () => null, getActions = () => []) {
     const calls = new WeakMap(), receipts = new WeakMap();
 
     function label(call) {
-        if (deliveryActivityLabels.has(call.name)) return deliveryActivityLabels.get(call.name);
+        if (DELIVERY_COPY.activity.has(call.name)) return DELIVERY_COPY.activity.get(call.name);
         const cached = calls.get(call);
         if (cached?.arguments === call.arguments) return cached.label;
         const args = parseRecord(call.arguments) || {};
@@ -99,18 +108,28 @@ export function createToolActivityProjection(getActivity = () => null, getAction
             const results = new Map();
             for (let next = index + 1; messages[next]?.role === 'tool'; next++) {
                 const result = messages[next];
-                results.set(result.toolCallId, result);
+                results.set(result.toolCallId, next);
             }
             for (const call of message.toolCalls || []) {
-                const result = results.get(call.id);
-                const value = result && result.toolName === call.name ? outcome(result)
+                const resultIndex = results.get(call.id);
+                const candidate = messages[resultIndex];
+                const result = candidate?.toolName === call.name ? candidate : null;
+                let value = result ? outcome(result)
                     : { status: getActivity(call) || 'unconfirmed', note: '' };
+                let title, attention;
+                if (call.name === TOOL_DELIVER) {
+                    if (result && deliveredText(messages, resultIndex) !== undefined) continue;
+                    const status = submissionActivity(value.status, !!result);
+                    value = { status, note: '' };
+                    title = DELIVERY_COPY.submission[status];
+                    attention = status === 'failed' || status === 'stopped' || status === 'unconfirmed';
+                }
                 counts.total++;
                 if (value.status === 'succeeded') counts.succeeded++;
                 else if (value.status === 'failed') counts.failed++;
                 else counts.unresolved++;
-                rows.push({ key: call, type: 'tool', label: label(call), ...value,
-                    actions: result && result.toolName === call.name ? getActions(call, parseRecord(result.content)) : [] });
+                rows.push({ key: call, type: 'tool', label: title ?? label(call), ...value, attention,
+                    actions: result ? getActions(call, parseRecord(result.content)) : [] });
             }
         }
         return { rows, counts };

@@ -2,7 +2,6 @@ import { VERTEX_PROVIDER } from '../vertex-config.js';
 import { getModelListAuthOptions, supportsModelListAuth } from '../model-list-auth.js';
 
 export const connectionFieldPrefix = scope => scope === 'main' ? 'xb-assistant' : `xb-assistant-${scope}`;
-export const isToolModeProvider = provider => provider === 'openai-compatible' || provider === 'sillytavern-openai-compatible';
 
 export function syncBaseUrlHint(root, provider, scope = 'main') {
     const hint = root.querySelector(`#${connectionFieldPrefix(scope)}-base-url-hint`);

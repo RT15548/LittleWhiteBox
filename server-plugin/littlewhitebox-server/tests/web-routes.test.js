@@ -3,16 +3,18 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
-const { registerWebRoutes } = require('../web/routes.js');
-const { WEB_BACKEND_ERROR_HEADER, WEB_REQUEST_BYTES } = require('../web/web-runtime.cjs');
+const { registerServiceRoutes } = require('../service-routes.js');
+const { bundle } = require('./runtime-fixture.js');
+const contract = import('../../../modules/agent-core/web/backend-contract.js');
 
 const credential = 'server-fixture-key';
 const input = { apiKey: credential, payload: { query: 'reference', numResults: 3, contents: { highlights: true } } };
-function harness(options) {
+const runtime = { api: bundle.createRuntime(), retain() {}, release() {} };
+function harness() {
     let route;
-    registerWebRoutes({ post(_path, handler) { route = handler; } }, options);
+    registerServiceRoutes({ post(path, handler) { if (path.startsWith('/v1/web/')) route = handler; } }, async () => runtime);
     const req = Object.assign(new EventEmitter(), { complete: true, user: { profile: { handle: 'fixture' } },
-        params: { operation: 'search' }, body: input });
+        params: { provider: 'exa', operation: 'search' }, body: input });
     const res = Object.assign(new EventEmitter(), { headers: {}, writableEnded: false,
         setHeader(name, value) { this.headers[name] = value; },
         status(code) { this.statusCode = code; return this; },
@@ -42,6 +44,7 @@ test('web routes use the fixed Exa API, return source data and forward no Tavern
 });
 
 test('authentication, input limit, unsupported operations and arbitrary destinations fail before upstream', async t => {
+    const { WEB_BACKEND_ERROR_HEADER, WEB_REQUEST_BYTES } = await contract;
     t.mock.method(globalThis, 'fetch', () => assert.fail('invalid request reached Exa'));
     const cases = [
         [h => { h.req.user = null; }, 'web_backend_access_denied', 403],

@@ -4,9 +4,9 @@ import { createAssistantRuntime } from '../app-src/runtime.js';
 import { commitUserTurn } from '../app-src/context/handoff.js';
 import { TOOL_NAMES, getAssistantToolDefinitions, formatToolResultDisplay } from '../app-src/tooling.js';
 import { toolOutcome } from '../app-src/ui/tool-activity.js';
-import { getWebSearchToolDefinition, getWebFetchToolDefinition } from '../../agent-core/web/tools.js';
 import { TOOL_RESULT_PAGE_CHARS } from '../../agent-core/runtime/tool-result-pages.js';
 import { estimateConversationTokens } from '../../agent-core/runtime/context-tokens.js';
+import { WEB_RESPONSE_BYTES } from '../../agent-core/web/http.js';
 
 // 验收：主助手和委托助手使用各自配置获得同一搜索/读取契约，未配置时不暴露；代价：协议错误、错误计费。
 // 验收：正文、来源及部分失败证据完整进入下一轮与会话，失败不冒充成功；代价：证据丢失和错误结论。
@@ -49,7 +49,7 @@ function runtimeHarness(t, { config = settings('tavily'), delegateConfig = setti
         post() { assert.fail('Web tools must not dispatch to the workspace host'); },
     });
     return { run, state, requests, saved, runtime, queues, start: () => runtime.runAssistantLoop(run),
-        selectDelegate: next => { delegateConfig = next; } };
+        selectMain: next => { config = next; }, selectDelegate: next => { delegateConfig = next; } };
 }
 
 // Switching presets must not mix protocols or spend the next preset's search credit on an in-flight job.
@@ -105,15 +105,21 @@ test('a thought-only final-answer reminder keeps the transcript separate from th
     assert.equal(searches, 1);
 });
 
-test('both web definitions share the existing contracts and respect the selected channel with JS always available', () => {
-    const expected = [getWebSearchToolDefinition(), getWebFetchToolDefinition()];
+test('only the configured channel exposes its native retrieval parameters', () => {
     for (const provider of ['tavily', 'exa']) {
             for (const configured of [true, false]) {
                 const providerConfig = { ...settings(provider, configured ? 'fixture-only' : ''),
                     [`${provider === 'tavily' ? 'exa' : 'tavily'}ApiKey`]: 'other-channel-only' };
                 const tools = getAssistantToolDefinitions({ providerConfig });
-                const contracts = definitions => definitions.map(({ function: { name, parameters } }) => ({ name, parameters }));
-                assert.deepEqual(contracts(tools.filter(tool => expected.some(item => item.function.name === tool.function.name))), configured ? contracts(expected) : []);
+                const search = tools.find(tool => tool.function.name === TOOL_NAMES.WEB_SEARCH)?.function.parameters.properties;
+                const fetch = tools.find(tool => tool.function.name === TOOL_NAMES.WEB_FETCH)?.function.parameters.properties;
+                assert.equal(Boolean(search), configured);
+                assert.equal(Boolean(fetch), configured);
+                if (configured) {
+                    assert.equal('include_images' in search, provider === 'tavily');
+                    assert.equal('contents' in search, provider === 'exa');
+                    assert.equal('subpages' in fetch, provider === 'exa');
+                }
                 assert.equal(tools.some(tool => tool.function.name === TOOL_NAMES.RUN_JAVASCRIPT_API), true);
                 assert.equal(tools.some(tool => tool.function.name === TOOL_NAMES.WRITE), true);
             }
@@ -121,6 +127,59 @@ test('both web definitions share the existing contracts and respect the selected
 });
 
 for (const provider of ['tavily', 'exa']) {
+    // 付费契约：模型选择的选项原样送达，省略不代填，搜索与取图只访问当次渠道的检索端点。
+    test(`${provider}: native options, image-only pages and channel selection survive the paid round trip`, async t => {
+        const exa = provider === 'exa', image = 'https://example.org/alpine.png', sites = ['example.org'];
+        const many = Array.from({ length: 5 }, (_, i) => `https://example.org/photo-${i}`);
+        const terms = { query: 'alpine' }, filters = exa
+            ? { numResults: 3, type: 'auto', includeDomains: sites, contents: { extras: { richImageLinks: 1 } } }
+            : { max_results: 3, search_depth: 'basic', chunks_per_source: 2, include_domains: sites, include_images: true, include_image_descriptions: true };
+        const fetchArgs = exa ? { urls: many, extras: { imageLinks: 1 } } : { urls: many, include_images: true };
+        const requests = [], expected = [terms, { ...terms, ...filters }, { ...terms, [exa ? 'numResults' : 'max_results']: 12 }, fetchArgs];
+        t.mock.method(globalThis, 'fetch', async (url, request) => {
+            const { api_key, ...body } = JSON.parse(request.body);
+            const i = requests.push(url) - 1;
+            assert.equal(url, `https://api.${exa ? 'exa.ai' : 'tavily.com'}/${i < 3 ? 'search' : exa ? 'contents' : 'extract'}`);
+            assert.deepEqual(body, expected[i]);
+            assert.equal(api_key ?? request.headers['x-api-key'] ?? request.headers.Authorization, !exa && i === 3 ? 'Bearer initial-key' : 'initial-key');
+            if (i < 3) return Response.json(exa
+                ? { results: [{ url: many[0], extras: { richImageLinks: [{ url: image, alt: 'Alps' }] } }],
+                    output: { content: 'Alps', grounding: [{ citations: [{ url: many[0] }] }] } }
+                : { images: [{ url: image, description: 'Alps' }], answer: 'Alps', results: [{ url: many[0], images: [image] }] });
+            return Response.json({ results: many.map(url => exa ? { url, extras: { imageLinks: [image] } } : { url, images: [image] }),
+                statuses: many.map(id => ({ id, status: 'success' })) });
+        });
+        const search = args => call(TOOL_NAMES.WEB_SEARCH, args);
+        const h = runtimeHarness(t, { config: settings(provider, 'initial-key'), steps: [
+            () => { h.selectMain(settings(exa ? 'tavily' : 'exa', 'other-key')); return search(terms); },
+            () => search(expected[1]),
+            task => { const r = latestToolResult(task);
+                assert.equal(exa ? r.results[0].extras.richImageLinks[0].url : r.images[0].url, image);
+                assert.equal(exa ? r.output.grounding[0].citations[0].url : r.answer, exa ? many[0] : 'Alps');
+                return search(expected[2]); },
+            call(TOOL_NAMES.WEB_FETCH, fetchArgs),
+            task => { const r = latestToolResult(task);
+                assert.equal(r.ok, true); assert.equal(r.results.length, many.length);
+                assert.equal((exa ? r.results[4].extras.imageLinks : r.results[4].images)[0], image);
+                return done; },
+        ] });
+        await h.start();
+        assert.equal(requests.length, expected.length);
+        assert.equal(JSON.stringify(h.state.messages).includes('initial-key'), false);
+    });
+
+    test(`${provider}: other-channel, routing, and independent research arguments never spend a credit`, async t => {
+        let paidCalls = 0;
+        t.mock.method(globalThis, 'fetch', () => { paidCalls++; return Response.json({ results: [] }); });
+        const deepSearch = provider === 'exa' ? [{ type: 'deep' }, { type: 'deep-lite' }, { type: 'deep-reasoning' }, { additionalQueries: ['mountains'] }] : [];
+        for (const extra of [{ [provider === 'exa' ? 'include_images' : 'numResults']: 1 }, { endpoint: '/research' }, { effort: 'auto' }, { api_key: 'override' }, ...deepSearch]) {
+            const h = runtimeHarness(t, { config: settings(provider), steps: [call(TOOL_NAMES.WEB_SEARCH, { query: 'alpine', ...extra }), done] });
+            await h.start();
+            assert.equal(JSON.parse(h.state.messages.find(m => m.role === 'tool').content).error, 'invalid_tool_input');
+        }
+        assert.equal(paidCalls, 0);
+    });
+
     for (const role of ['main', 'delegate']) {
         test(`${role}: ${provider} search then fetch delivers complete sources to the next model round`, async t => {
             const config = settings(provider, `${role}-fixture-secret`), network = [];
@@ -136,7 +195,7 @@ for (const provider of ['tavily', 'exa']) {
                 assert.deepEqual(body.urls, [urls[0]]);
                 if (provider === 'tavily') assert.equal(options.headers.Authorization, `Bearer ${config.tavilyApiKey}`);
                 else assert.equal(options.headers['x-api-key'], config.exaApiKey);
-                return Response.json({ results: [{ url: urls[0], title: 'Guide', raw_content: text, text }],
+                return Response.json({ results: [{ url: urls[0], title: 'Guide', [provider === 'exa' ? 'text' : 'raw_content']: text }],
                     statuses: [{ id: urls[0], status: 'success' }] });
             });
             const steps = [call(TOOL_NAMES.WEB_SEARCH, { query: 'reference' }), call(TOOL_NAMES.WEB_FETCH, { urls: [urls[0]] }), done];
@@ -204,6 +263,69 @@ test('provider failure preserves diagnostics, redacts credentials and does not r
     assert.equal(result.error, 'web_http_failed');
     assert.equal(JSON.stringify(harness.state.messages).includes('fixture-secret'), false);
     assert.equal(toolOutcome(result, TOOL_NAMES.WEB_FETCH).status, 'failed');
+    assert.equal(calls, 1);
+});
+
+// 付费契约：lite 不支持的参数必须在请求前报告；普通模式找图、lite 取摘录应各自只请求一次。
+test('Exa rejects incompatible lite options locally and sends only the selected valid searches', async t => {
+    const network = [];
+    t.mock.method(globalThis, 'fetch', async (_url, request) => {
+        network.push(JSON.parse(request.body)); return Response.json({ results: [] });
+    });
+    const search = args => call(TOOL_NAMES.WEB_SEARCH, { query: 'mountains', ...args });
+    for (const [args, fields] of [
+        [{ contents: { extras: { richImageLinks: 3 } } }, ['contents.extras']],
+        [{ outputSchema: { type: 'text' }, contents: { maxAgeHours: 0 } }, ['outputSchema', 'contents.maxAgeHours']],
+    ]) {
+        const h = runtimeHarness(t, { config: settings('exa'), steps: [search({ type: 'lite', ...args }), done] });
+        await h.start();
+        const result = latestToolResult(h.requests.at(-1));
+        assert.equal(result.executed, false);
+        assert.deepEqual(result.fields, fields);
+    }
+    assert.equal(network.length, 0);
+    const valid = [{ type: 'lite', contents: { highlights: true } }, { type: 'auto', contents: { extras: { richImageLinks: 3 } } }];
+    await runtimeHarness(t, { config: settings('exa'), steps: [...valid.map(search), done] }).start();
+    assert.deepEqual(network, valid.map(args => ({ query: 'mountains', ...args })));
+});
+
+// 证据契约：同一批中缺正文的页面不能冒充成功；仍保留其图片和其他已读页面，不重新购买。
+for (const provider of ['exa', 'tavily']) test(provider + ': a missing requested body preserves other evidence without claiming a successful read', async t => {
+    const exa = provider === 'exa', image = 'https://example.org/mountain.jpg', key = exa ? 'text' : 'raw_content';
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        return Response.json({ results: [{ url: urls[0], [key]: '  ', ...(exa ? { extras: { imageLinks: [image] } } : { images: [image] }) },
+            { url: urls[1], [key]: text }], statuses: urls.map(id => ({ id, status: 'success' })) });
+    });
+    for (const args of [exa ? { text: true } : {}, exa ? { text: {}, extras: { imageLinks: 1 } } : { format: 'text', include_images: true }]) {
+        const h = runtimeHarness(t, { config: settings(provider), steps: [call(TOOL_NAMES.WEB_FETCH, { urls, ...args }), done] });
+        await h.start();
+        const result = latestToolResult(h.requests.at(-1));
+        assert.equal(toolOutcome(result, TOOL_NAMES.WEB_FETCH).status, 'partial');
+        assert.deepEqual(result.results.map(page => page.url), [urls[1]]);
+        assert.deepEqual(result.failedUrls, [urls[0]]);
+        assert.equal(result.failures[0].code, 'web_empty_text');
+        const available = result.failures[0].available;
+        assert.deepEqual(exa ? available.extras.imageLinks : available.images, [image]);
+    }
+    assert.equal(calls, 2);
+});
+
+// 付费契约：超出传输上限只能返回一次失败，不能留下假分页或自动发送第二次请求。
+test('an oversized paid response produces no evidence or continuation and is not retried', async t => {
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        return Response.json({ results: [{ url: urls[0], text: 'a'.repeat(WEB_RESPONSE_BYTES) }] });
+    });
+    const h = runtimeHarness(t, { config: settings('exa'), steps: [call(TOOL_NAMES.WEB_FETCH, { urls: [urls[0]], text: true }), done] });
+    await h.start();
+    const result = latestToolResult(h.requests.at(-1));
+    assert.equal(result.error, 'web_response_too_large');
+    assert.equal(result.responseLimitBytes, WEB_RESPONSE_BYTES);
+    assert.equal(result.results, undefined);
+    assert.equal(result.data, undefined);
     assert.equal(calls, 1);
 });
 

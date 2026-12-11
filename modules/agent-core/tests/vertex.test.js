@@ -124,8 +124,8 @@ test('token expiry refreshes and OAuth failure is not retried or echoed', async 
 
 test('Vertex configuration survives main/delegate persistence without crossing providers', () => {
     const saved = normalizeAgentConfig({ currentPresetName: 'main', presets: {
-        main: standard, separate: { provider: 'google', model: 'separate', apiKey: 'separate-key' },
-    }, delegateConfig: express });
+        main: standard, separate: { provider: 'google', model: 'separate', apiKey: 'separate-key' }, delegate: express,
+    }, delegatePresetName: 'delegate' });
     const restored = normalizeAgentConfig(JSON.parse(JSON.stringify(saved)));
     const main = resolveActiveProviderConfig(restored);
     const delegate = resolveActiveProviderConfig(restored, { role: 'delegate' });

@@ -11,7 +11,7 @@ import { requestFloors, getMemoryToolProjection } from './generate/placement-hos
 // 4) Prompt 注入：extension_prompts + IN_CHAT + depth（动态计算，最小为2）
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { getContext } from "../../../../../extensions.js";
+import { getContext } from './data/memory-context.js';
 import { loadSharedAgentSettings, saveSharedAgentSettings } from '../agent-core/settings-repository.js';
 import { pullModelsForProvider } from '../agent-core/model-list.js';
 import {
@@ -22,6 +22,7 @@ import {
     getExtensionPromptMaxDepth,
     chat_metadata,
 } from "../../../../../../script.js";
+import * as chatHost from "../../../../../../script.js";
 import { EXT_ID, extensionFolderPath } from "../../core/constants.js";
 import { getSafeViewportStyles, observeViewport } from '../../shared/common/viewport.js';
 import { xbLog, CacheRegistry } from "../../core/debug-core.js";
@@ -78,8 +79,6 @@ import {
 } from "./data/chat-toggle.js";
 import {
     getSummaryStore,
-    invalidateSummaryAnchors,
-    rollbackSummaryIfNeeded,
     rollbackSummaryOnce,
     clearSummaryData,
     getRollbackOnceTargetEndMesId,
@@ -88,13 +87,19 @@ import {
     getPublishedSummaryStore,
     extractRelationshipsFromFacts,
 } from "./data/store.js";
-import { commitSummaryMemory, readSummaryMemory, readPublishedSummaryMemory, assertMemoryWritable, getMemoryCommitState, getPendingMemoryCommit, waitForMemoryCommit } from './data/memory-commit.js';
+import { commitSummaryMemory, readSummaryMemory, readPublishedSummaryMemory, getPublishedSummaryMemory, assertMemoryWritable, getMemoryCommitState, getPendingMemoryCommit, waitForMemoryCommit, stageDreamEventSources } from './data/memory-commit.js';
+import { createDreamRuntime } from './dream/runtime.js';
+import { watchNativeDreamCopy } from './dream/native-copy.js';
+import { observeDreamHttpSave } from './dream/save-proof.js';
+import { createDreamSourcePlan } from './dream/source-plan.js';
+import { createDreamHostView } from './dream/host-view.js';
+import { DREAM_FRAME } from './dream/protocol.js';
+import { readMemorySources, projectSummarySources, pendingChunkBoundary } from './data/source-read.js';
 import { usesStoryRecall } from './generate/recall-policy.js';
 import { prepareImportedSummary, readSummaryPackageData, SUMMARY_MEMORY_PACKAGE } from './data/summary-import.js';
 import { createFactIdAllocator } from './data/fact-identity.js';
 import { mergeEditedFactsWithTimestamps } from './data/fact-edits.js';
 import { memorySaveError } from './data/memory-copy.js';
-import { hasActiveAnchorHistoryFromFloor } from './data/anchor-invalidation.js';
 import { normalizeCharacterAliases, replaceCharacterAliases } from "./data/character-aliases.js";
 import { stampEditedCharacters } from "./data/character-edits.js";
 import { normalizeEventMemoryRole, projectEditedSummaryEvents } from "./data/events.js";
@@ -104,6 +109,7 @@ import { projectStoryCharacters } from "./prompt-characters.js";
 import { getAutoSummaryPlan } from './generate/summary-trigger.js';
 import { buildEventVectorText, selectMissingEventVectorPairs } from './vector/pipeline/event-vector-input.js';
 import { createHideStateController, countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY } from './hide-state.js';
+import { removesSuffix } from './data/source-operation.js';
 
 // prompt text builder
 import {
@@ -127,7 +133,7 @@ import { createSummaryGenerationCancelledError, isSummaryGenerationCancelledErro
 
 // vector service
 import { getEngineFingerprint } from "./vector/utils/embedder.js";
-import { embedForStorage, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings } from './vector/runtime/embedding-receipts.js';
+import { embedForStorage, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings, hasOriginalEmbeddingReceipts, renameStoredEmbeddings } from './vector/runtime/embedding-receipts.js';
 import { testL0Service } from "./vector/llm/llm-service.js";
 import { testRerankService } from "./vector/llm/reranker.js";
 import { buildVectorIntegrityIssues } from "./vector/integrity-policy.js";
@@ -156,15 +162,16 @@ import {
     getStorageStats,
 } from "./vector/storage/chunk-store.js";
 
-import {
-    getChunkBuildStatus,
-    syncOnMessageDeleted,
-} from "./vector/pipeline/chunk-builder.js";
+import { getChunkBuildStatus } from "./vector/pipeline/chunk-builder.js";
+import { cachedOwnerIds, renameOwnerCache } from './vector/storage/owner-lifecycle.js';
+import { displayChatOwner, renameOwnerBackup } from './vector/storage/vector-io.js';
+import { adoptLegacyCache } from './vector/storage/legacy-owner.js';
+import { getMemorySourceEnd } from './data/memory-source-end.js';
 import { runVectorMaintenance } from "./vector/pipeline/vector-workflow.js";
 import { isL0FloorDeferred } from './vector/pipeline/l0-eligibility.js';
 import { createVectorMaintenanceScheduler } from './vector/pipeline/maintenance-scheduler.js';
 import { repairMissingChunks } from "./vector/pipeline/chunk-repair.js";
-import { maintainChunks } from './vector/pipeline/chunk-maintenance.js';
+import { maintainChunks, noteChunkInspection } from './vector/pipeline/chunk-maintenance.js';
 import {
     incrementalExtractAtoms,
     getL0VectorBuildStatus,
@@ -179,7 +186,6 @@ import {
     getStateAtomsCount,
     getStateVectorsCount,
     saveStateVectors,
-    getL0Index,
 } from "./vector/storage/state-store.js";
 
 // vector io
@@ -213,7 +219,7 @@ import {
     waitForVectorWrites,
 } from "./vector/runtime/maintenance-coordinator.js";
 
-import { invalidateLexicalIndex, warmupIndex, addEventDocuments, addChunkDocuments, clearChunkDocuments, removeEventDocuments, removeDocumentsByFloor, removeDocumentsFromFloor, replaceEventDocuments } from "./vector/retrieval/lexical-index.js";
+import { invalidateLexicalIndex, warmupIndex, addEventDocuments, addChunkDocuments, clearChunkDocuments, removeEventDocuments, removeDocumentsByFloor, replaceEventDocuments } from "./vector/retrieval/lexical-index.js";
 import { trackVectorActivity } from './vector/runtime/vector-activity.js';
 import { checkVectorCacheConsistency, recordVectorCacheDiagnostic } from './vector/storage/package/service.js';
 import { orphanVectorIds } from './vector/utils/vector-source.js';
@@ -222,7 +228,9 @@ import { getChatIdentity } from './data/chat-identity.js';
 import { applySummarySectionEdit } from './data/section-edits.js';
 import { applyGraphChoices, getArchiveCharacters } from './data/relation-graph.js';
 import { sameMemory } from './maintenance/domain.js';
-import { retainSourceChange, synchronizeSourceCaches } from './data/source-sync.js';
+import { confirmEmptyDeletion, savedChatIsEmpty, retainSourceChange, synchronizeSourceCaches } from './data/source-sync.js';
+import { observeDelname } from './data/delname.js';
+import { initializeBranchMemory } from './data/branch-memory.js';
 import { observeAsyncCallback, observeBackgroundTask } from '../../shared/common/async-errors.js';
 
 const handleFrameMessageEvent = observeAsyncCallback(handleFrameMessage, { source: import.meta.url, operation: "handleFrameMessage" });
@@ -373,6 +381,7 @@ export async function setStorySummaryEnabledForCurrentChat(enabled) {
         await saveChatSummaryState(context);
 
         if (getContext()?.chatId === targetChatId && events) {
+            if (nextEnabled) messageSources.reset(getContext());
             await handleChatChanged();
         }
     } catch (error) {
@@ -490,7 +499,7 @@ const vectorMaintenanceScheduler = createVectorMaintenanceScheduler({
     getContext,
     isStale: isChatStale,
     getQuietWaitMs: getBackgroundQuietWaitMs,
-    waitForReady: waitForAfterAiReady,
+    waitForReady: (owner, signal) => getContext()?.chatId === owner && waitForAfterAiReady(getContext().hostChatId, signal),
     run: maybeRunDelayedVectorMaintenance,
 });
 let vectorIntegrityTimer = null;
@@ -995,7 +1004,8 @@ async function generateVectorsNow(vectorCfg, targetChatId, writeSession) {
         const { chatId, chat } = getContext();
         if (!chatId || !chat?.length) return;
         const chatSnapshot = [...chat];
-        const atoms = structuredClone(getStateAtoms());
+        const endFloor = getMemorySourceEnd(chatSnapshot);
+        const atoms = structuredClone(getStateAtoms().filter(atom => atom.floor <= endFloor));
         const sourceEvents = structuredClone(getSummaryStore()?.json?.events || []);
         const isTargetActive = () => getContext()?.chatId === targetChatId && activeChatId === targetChatId;
 
@@ -1020,7 +1030,7 @@ async function generateVectorsNow(vectorCfg, targetChatId, writeSession) {
             clearChunkDocuments(chatId);
             await clearEventVectors(chatId);
             await clearStateVectors(chatId);
-            await updateMeta(chatId, { lastChunkFloor: -1, fingerprint });
+            await updateMeta(chatId, { lastChunkFloor: -1, fingerprint, legacyChecked: true, legacyHeld: null });
         });
         if (isCancelled()) return;
 
@@ -1080,7 +1090,7 @@ async function generateVectorsNow(vectorCfg, targetChatId, writeSession) {
         if (isCancelled() || !isTargetActive()) return;
 
         const allChunks = [];
-        for (let floor = 0; floor < chatSnapshot.length; floor++) {
+        for (let floor = 0; floor <= endFloor; floor++) {
             if (isCancelled()) break;
 
             const message = chatSnapshot[floor];
@@ -1165,7 +1175,7 @@ async function generateVectorsNow(vectorCfg, targetChatId, writeSession) {
 
         // Full rebuild completed: vector boundary should match latest floor.
         if (isCancelled() || !isTargetActive()) return;
-        await writeSession.commit(() => updateMeta(chatId, { lastChunkFloor: chatSnapshot.length - 1 }));
+        await writeSession.commit(() => updateMeta(chatId, { lastChunkFloor: endFloor }));
         await recordVectorCacheDiagnostic('after-rebuild', { targetChatId, signal: operationSignal });
 
         await sendVectorStatsToFrame();
@@ -1340,7 +1350,7 @@ async function handleClearVectors() {
                     clearChunkDocuments(targetChatId);
                     await clearStateVectors(targetChatId);
                     // Reset boundary and fingerprint together for the next incremental build.
-                    await updateMeta(targetChatId, { lastChunkFloor: -1, fingerprint: null });
+                    await updateMeta(targetChatId, { lastChunkFloor: -1, fingerprint: null, legacyChecked: true, legacyHeld: null });
                     forgetStoredEmbeddings(receiptChatId);
                 });
                 return true;
@@ -1466,6 +1476,8 @@ async function maybeRunDelayedVectorMaintenance(scheduledChatId = null) {
                         vectorConfig: vectorCfg,
                         targetChatId: chatId,
                         chatSnapshot,
+                        appendOwner: getContext().chatMetadata,
+                        changedFloors: pendingEntry?.floors,
                         signal: writeSession.signal,
                         commit: writeSession.commit,
                         shouldCancel: () => !isVectorWriteSessionCurrent(writeSession),
@@ -1597,6 +1609,30 @@ async function maybeRunDelayedVectorMaintenance(scheduledChatId = null) {
     }
 }
 
+let legacyPreparation;
+async function prepareOwnerCache() {
+    const context = getContext();
+    if (!context.hostChatId || !context.chat?.length || !messageSources.isLoaded(context)) return;
+    const { chatId, chatMetadata } = context;
+    if (getPublishedSummaryMemory().storySummary.sourceOperations?.length) return;
+    const prior = legacyPreparation?.chatId === chatId && legacyPreparation.metadata === chatMetadata ? legacyPreparation : null;
+    if (prior && context.chat.length <= prior.nextFloor) return prior.promise;
+    const entry = { chatId, metadata: chatMetadata, nextFloor: Infinity };
+    const assertCurrent = () => {
+        const current = getContext();
+        if (current.chatId !== chatId || current.chatMetadata !== chatMetadata || !messageSources.isLoaded(current)) throw createAbortError();
+    };
+    entry.promise = adoptLegacyCache(context, getPublishedSummaryMemory(), assertCurrent, null, prior?.nextFloor ?? 0).then(async result => {
+        entry.nextFloor = result?.nextFloor ?? Infinity;
+        if (result?.copied) { await clearRecallRuntime(chatId); assertCurrent(); invalidateLexicalIndex(); }
+    }).catch(error => {
+        if (legacyPreparation === entry) legacyPreparation = null;
+        throw error;
+    });
+    legacyPreparation = entry;
+    return entry.promise;
+}
+
 async function warmupActiveVectorCache(assertCurrent = () => {}) {
     assertCurrent();
     if (!isStorySummaryEnabledForCurrentChat()) return;
@@ -1613,6 +1649,8 @@ async function warmupActiveVectorCache(assertCurrent = () => {}) {
         return;
     }
     if (!chatId) return;
+    await prepareOwnerCache();
+    assertCurrent();
     // The runtime owns session-scoped vectors; this does not create a resident cache.
     const result = await warmRecallRuntime(chatId, { reason: 'active-chat-warmup' });
     assertCurrent();
@@ -1704,9 +1742,10 @@ function buildEventLexicalSignature(event) {
     return `${event?.title || ""} ${participants} ${event?.summary || ""}`.trim();
 }
 
-async function collectMissingEventVectorPairs(chatId, events, fingerprint) {
+async function collectMissingEventVectorPairs(chatId, events, fingerprint, heldIds) {
     const existingVectors = await getEventVectorDescriptors(chatId);
-    return selectMissingEventVectorPairs(events, existingVectors, fingerprint);
+    const held = new Set(heldIds);
+    return selectMissingEventVectorPairs(events.filter(event => !held.has(event.id)), existingVectors, fingerprint);
 }
 
 async function autoVectorizeMissingEventsNow(store, execution, writeSession) {
@@ -1728,7 +1767,7 @@ async function autoVectorizeMissingEventsInner(store, execution, writeSession, a
     assertSummaryExecutionActive(execution);
     if (meta?.fingerprint && meta.fingerprint !== fingerprint) return;
 
-    const pairs = await collectMissingEventVectorPairs(chatId, events, fingerprint);
+    const pairs = await collectMissingEventVectorPairs(chatId, events, fingerprint, meta?.legacyHeld?.events);
     activity.update({ total: pairs.length, state: 'embedding' });
     assertSummaryExecutionActive(execution);
 
@@ -1814,7 +1853,8 @@ async function repairMissingEventVectorsInner(targetChatId, writeSession, onProg
             const currentIds = new Set((getSummaryStore()?.json?.events || []).map(event => event.id));
             await deleteEventVectorsByIds(targetChatId, obsoleteIds.filter(id => !currentIds.has(id)));
         });
-        const pairs = selectMissingEventVectorPairs(events, descriptors, fingerprint);
+        const held = new Set(meta?.legacyHeld?.events);
+        const pairs = selectMissingEventVectorPairs(events.filter(event => !held.has(event.id)), descriptors, fingerprint);
         activity.update({ total: pairs.length, state: 'embedding' });
         onProgress?.(0, pairs.length);
         if (!pairs.length) return { success: true, repaired: 0 };
@@ -2140,7 +2180,7 @@ async function checkVectorIntegrity(options = {}) {
     }
     let missingEventPairs = [];
     if (!meta.fingerprint || meta.fingerprint === fingerprint) {
-        missingEventPairs = await collectMissingEventVectorPairs(chatId, sourceEvents, fingerprint);
+        missingEventPairs = await collectMissingEventVectorPairs(chatId, sourceEvents, fingerprint, meta?.legacyHeld?.events);
     }
     if (!isCurrent()) {
         reschedule();
@@ -2162,6 +2202,7 @@ async function checkVectorIntegrity(options = {}) {
         return;
     }
     if (!isCurrent()) { reschedule(); return; }
+    noteChunkInspection(getContext().chatMetadata, chatId, cacheCheck);
     const previousFailures = vectorRecoveryFailure?.chatId === chatId ? vectorRecoveryFailure.failures : [];
     const layers = planVectorRecovery({ readOnly, fingerprintMismatch, cacheCheck, l0Status: l0VectorStatus,
         metadataFailure: previousFailures.some(failure => failure.result.code === 'metadata_write_failed'),
@@ -2223,6 +2264,16 @@ async function checkVectorIntegrity(options = {}) {
 
 let stopOverlayViewport = null;
 
+function setDreamFullScreen(enabled) {
+    const overlay = document.getElementById('xiaobaix-story-summary-overlay');
+    if (!overlay) return;
+    const overrides = { inset: '0px', shadow: 'none', surface: '#000', bleed: '0 0 0 100vmax #000' };
+    for (const [key, value] of Object.entries(overrides)) {
+        if (enabled) overlay.style.setProperty(`--xb-dream-${key}`, value);
+        else overlay.style.removeProperty(`--xb-dream-${key}`);
+    }
+}
+
 function createOverlay() {
     if (overlayCreated) return;
     overlayCreated = true;
@@ -2232,6 +2283,7 @@ function createOverlay() {
             position: fixed !important; left: 0 !important;
             width: 100vw !important;
             z-index: 99999 !important; display: none; overflow: hidden !important;
+            box-shadow: var(--xb-dream-bleed, none) !important;
         ">
             <div class="xb-ss-backdrop" style="
                 position: absolute !important; inset: 0 !important;
@@ -2239,13 +2291,14 @@ function createOverlay() {
                 backdrop-filter: blur(4px) !important;
             "></div>
             <div class="xb-ss-frame-wrap" style="
-                position: absolute !important; inset: 12px !important; z-index: 1 !important;
+                position: absolute !important; inset: var(--xb-dream-inset, 12px) !important; z-index: 1 !important;
             ">
                 <iframe id="xiaobaix-story-summary-iframe" class="xiaobaix-iframe"
                     src="${iframePath}"
                     style="width:100% !important; height:100% !important; border:none !important;
-                           border-radius:12px !important; box-shadow:0 0 30px rgba(0,0,0,.4) !important;
-                           background:#fafafa !important;">
+                           border-radius:var(--xb-dream-inset, 12px) !important;
+                           box-shadow:var(--xb-dream-shadow, 0 0 30px rgba(0,0,0,.4)) !important;
+                           background:var(--xb-dream-surface, #fafafa) !important;">
                 </iframe>
             </div>
         </div>
@@ -2267,6 +2320,7 @@ function showOverlay() {
 }
 
 function hideOverlay() {
+    dreamView.close();
     stopOverlayViewport?.();
     stopOverlayViewport = null;
     removeBackupManagerModal();
@@ -2309,9 +2363,10 @@ function addSummaryBtnToMessage(mesId) {
     msg.querySelector(".flex-container.flex1.alignitemscenter")?.appendChild(btn);
 }
 
-export function configureStorySummaryRuntime({ ownsMessageButtons: nextOwnership = true, saveChatState } = {}) {
+export function configureStorySummaryRuntime({ ownsMessageButtons: nextOwnership = true, saveChatState, observeDreamSave } = {}) {
     messageButtonOwnership.configure(nextOwnership);
     if (saveChatState) saveChatSummaryState = saveChatState;
+    if (observeDreamSave) dreamSaveObserver = observeDreamSave;
 }
 
 export function mountStorySummaryButton(message, mesId) {
@@ -2466,10 +2521,10 @@ function buildFramePayload(store) {
 }
 
 function downloadSummaryMemoryPackage() {
-    const { chatId } = getContext();
+    const { chatId, hostChatId } = getContext();
     if (!chatId) throw new Error(SUMMARY_TRANSFER_COPY.noChat);
     const payload = buildSummaryExportPackage(getSummaryStore());
-    const name = String(chatId).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80);
+    const name = String(hostChatId || chatId).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80);
     const timestamp = payload.exportedAt.replace(/[:.]/g, '-');
     const filename = `memory_${name}_${timestamp}.json`;
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' }));
@@ -2769,7 +2824,7 @@ async function importSummaryMemoryPackage(rawText, targetChatId = '', targetChat
     const next = prepareImportedSummary(previous, importedJson, (chat?.length || 0) - 1);
     const sourceBasis = messageSources.capture(getContext());
     await commitSummaryMemory(chatId, next, { previous, resolvesSourceInvalidity: true, validate: assertImportActive, invalidate: async () => {
-        await updateMeta(chatId, { lastChunkFloor: -1, fingerprint: null });
+        await updateMeta(chatId, { lastChunkFloor: -1, fingerprint: null, legacyChecked: true, legacyHeld: null });
         await clearAllChunks(chatId);
         await clearEventVectors(chatId);
         await clearStateVectors(chatId);
@@ -2808,7 +2863,14 @@ export function getStorySummaryForEna() {
 }
 
 export function getStorySummaryMemoryText() {
-    return formatStorySummaryMemoryText(getPublishedSummaryStore());
+    return formatStorySummaryMemoryText(getSourceBoundSummary());
+}
+
+function getSourceBoundSummary() {
+    const { chat } = getContext();
+    if (!getSummaryStore()) return null;
+    const { storySummary, stateAtoms } = getPublishedSummaryMemory();
+    return projectSummarySources(storySummary, stateAtoms, chat || []);
 }
 
 /**
@@ -2821,7 +2883,7 @@ export function getStorySummaryL2EventText({
     maxCharacters = 20_000,
 } = {}) {
     if (!isStorySummaryEnabledForCurrentChat()) return "";
-    return formatStorySummaryL2Events(getPublishedSummaryStore()?.json?.events, {
+    return formatStorySummaryL2Events(getSourceBoundSummary()?.json?.events, {
         throughMessageIndex,
         maxCharacters,
     });
@@ -2830,7 +2892,7 @@ export function getStorySummaryL2EventText({
 /** Optional read-only character continuity; never exposes the underlying store. */
 export function getStorySummaryCharacters(options = {}) {
     if (!isStorySummaryEnabledForCurrentChat()) return [];
-    return projectStoryCharacters(getPublishedSummaryStore(), {
+    return projectStoryCharacters(getSourceBoundSummary(), {
         ...options,
         currentMessageIndex: getContext().chat.length - 1,
     });
@@ -2961,7 +3023,7 @@ const hideState = createHideStateController({
     getState: () => {
         const context = getContext();
         const ui = getHideUiSettings();
-        const store = getPublishedSummaryStore();
+        const store = getSourceBoundSummary();
         return {
             chatId: context.chatId,
             chat: context.chat,
@@ -2974,7 +3036,8 @@ const hideState = createHideStateController({
             keepVisibleCount: ui.keepVisibleCount,
         };
     },
-    readVectorBoundary: async chatId => (await getMeta(chatId)).lastChunkFloor,
+    readVectorBoundary: async chatId => Math.min((await getMeta(chatId)).lastChunkFloor,
+        pendingChunkBoundary(getPublishedSummaryStore(), getContext().chat.length)),
     renderMessage: (id, hidden) => {
         const element = document.querySelector(`#chat .mes[mesid="${id}"]`);
         if (element) element.setAttribute('is_system', String(hidden));
@@ -3269,6 +3332,8 @@ async function handleFrameMessage(event) {
     if (!isTrustedMessage(event, iframe, "LittleWhiteBox-StoryFrame")) return;
 
     const data = event.data;
+    if (data.type === DREAM_FRAME.request) return dreamView.request(data);
+    if (data.type === DREAM_FRAME.close) return dreamView.closeFromFrame(data);
     if (data.type === 'SUMMARY_AGENT_SETTINGS') {
         try {
             let result;
@@ -3979,16 +4044,23 @@ async function handleManualGenerate(mesId, config) {
 // 消息事件
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function handleChatChanged(scheduledChatId = getContext()?.chatId || '', { reload = false } = {}) {
+async function handleChatChanged(scheduledChatId = getContext()?.chatId || '', { reload = false, parent } = {}) {
     if (!events) return;
     if (isChatStale(scheduledChatId)) return;
+    const identity = getChatIdentity(getContext());
     clearDeferredBackgroundTasks();
     lastRecallLogText = "";
     postToFrame({ type: 'RECALL_LOG', text: '' });
     postToFrame({ type: 'SUMMARY_STATUS', statusText: '' });
     notifySummaryState();
     await waitForVectorWrites();
-    if (isChatStale(scheduledChatId)) return;
+    if (isChatStale(scheduledChatId) || getChatIdentity(getContext()) !== identity) return;
+    const branch = getContext();
+    if (branch.chatMetadata?.main_chat && isStorySummaryEnabledForCurrentChat()) {
+        try { await initializeBranchMemory(branch, parent, getContext, () => getMemoryCommitState() === 'ready'); }
+        catch (error) { xbLog.warn(MODULE_ID, 'branch_memory_read_failed', error); }
+        if (getContext().chatMetadata !== branch.chatMetadata || isChatStale(scheduledChatId)) return;
+    }
     const { chat } = getContext();
     activeChatId = getContext().chatId || null;
     notifyStorySummaryChatState();
@@ -4002,46 +4074,13 @@ async function handleChatChanged(scheduledChatId = getContext()?.chatId || '', {
 
     logRecallRuntimeCheckpoint("chatChanged:before-retain", `chat=${activeChatId || "-"} length=${Array.isArray(chat) ? chat.length : 0}`);
     await retainRecallRuntimeOnly(activeChatId);
-    if (isChatStale(scheduledChatId)) return;
-    const rollback = await runVectorWriteTask(
-        {
-            chatId: scheduledChatId,
-            kind: 'chat-change-rollback',
-            scope: VECTOR_WRITE_SCOPES.CONSISTENCY,
-        },
-        async () => {
-            if (!await waitForMemoryCommit(undefined, { recover: false })) return { status: 'deferred' };
-            if (isChatStale(scheduledChatId)) return { status: 'stale' };
-            if (!messageSources.isLoaded(getContext())) return { status: 'deferred' };
-            const source = messageSources.capture(getContext());
-            const result = await rollbackSummaryIfNeeded();
-            if (result.status === 'deferred' || !messageSources.isLoaded(getContext())) return { status: 'deferred' };
-            // Loaded-chat edits invalidate only this length-based reconciliation,
-            // not a completed rollback or the remaining chat initialization.
-            if (result.status !== 'failed' && !isChatStale(scheduledChatId) && messageSources.isCurrent(source, getContext())) {
-                try {
-                    await reconcileVectorFloorsOnLoad(scheduledChatId, source.sources.length);
-                } catch (error) {
-                    await clearHideState();
-                    throw error;
-                }
-            }
-            return result;
-        },
-    ).catch(error => {
-        if (!isChatStale(scheduledChatId)) reportMemorySaveFailure(error);
-        xbLog.error(MODULE_ID, SUMMARY_FEEDBACK_COPY.vectorMaintenance.loadFailed, error);
-        return null;
-    });
-    if (isChatStale(scheduledChatId)) return;
-    if (!rollback || rollback.status === 'deferred') return;
-    if (rollback.status === 'failed') {
-        notifyStorySummaryChatState();
-        reportMemorySaveFailure({ code: rollback.reason, uncertain: getMemoryCommitState() === 'unconfirmed' });
-        return;
-    }
+    if (isChatStale(scheduledChatId) || getChatIdentity(getContext()) !== identity || !messageSources.isLoaded(getContext())) return;
 
     const store = getSummaryStore();
+    if (store?.sourceOperations?.length) {
+        await synchronizeCurrentSources(scheduledChatId);
+        if (isChatStale(scheduledChatId) || getSummaryStore() !== store) return;
+    }
 
     await applyHideState();
     // Waiting for a commit may outlive this chat or a same-ID metadata reload.
@@ -4071,79 +4110,57 @@ async function handleChatChanged(scheduledChatId = getContext()?.chatId || '', {
     }), { source: import.meta.url, operation: "handleChatChanged" });
     logRecallRuntimeCheckpoint("chatChanged:after-warm-request", `chat=${activeChatId || "-"}`);
 
-    scheduleVectorIntegrityCheck();
+    scheduleVectorIntegrityCheck(undefined, { readOnly: true });
     notifyStorySummaryChatState();
 }
 
-/**
- * 把派生数据与实际聊天长度对齐：丢弃 floor >= newLength 的 L1 chunk、L0 atom、
- * L0 索引与状态向量。纯粹由聊天长度推导，幂等。
- */
-async function truncateVectorDataFromFloor(chatId, newLength) {
-    if (!chatId || !(newLength >= 0)) return;
-    await syncOnMessageDeleted(chatId, newLength);
-    await invalidateSummaryAnchors(chatId, newLength, 'source_changed', { persistence: 'host' });
+let pendingEmptyDeletion;
+async function handleMessageDeleted(chatId, remaining, reloading) {
+    if (reloading || isChatStale(chatId)) return { status: 'deferred' };
+    if (remaining !== 0) return synchronizeCurrentSources(chatId, 'delete', null, { remaining, reloading });
+    pendingEmptyDeletion?.abort();
+    const request = pendingEmptyDeletion = new AbortController();
+    try {
+        const confirmedEmpty = await confirmEmptyDeletion(messageSources, getContext(), getContext, request.signal);
+        if (!confirmedEmpty || request.signal.aborted) return { status: 'deferred' };
+        return synchronizeCurrentSources(chatId, 'delete', null, { remaining, reloading, confirmedEmpty });
+    } finally {
+        if (pendingEmptyDeletion === request) pendingEmptyDeletion = null;
+    }
 }
-
-/**
- * 加载时对账，覆盖尚未完成的删除同步，以及
- * 宿主崩溃、功能关闭期间被清空、第三方直接 emit 等遗留的越界派生数据。
- *
- * 调用方通过原文追踪器确认加载状态后取长度；排队期间可能再次重载，
- * 不能仅凭任务来自 CHAT_CHANGED，就把临时空数组当成真实删除。
- * 先用 lastChunkFloor 与内存中的 atom 楼层做廉价判定，没有越界就不碰 DB。
- */
-async function reconcileVectorFloorsOnLoad(chatId, chatLength) {
-    if (!chatId || !(chatLength >= 0)) return false;
-    const meta = await getMeta(chatId);
-    const overflowChunks = (meta?.lastChunkFloor ?? -1) >= chatLength;
-    const overflowAtoms = getStateAtoms().some((atom) => Number(atom?.floor) >= chatLength);
-    // L0Index 必须单独看：status=empty/fail 的楼层没有 atom，getStateAtoms 查不出来。
-    // 留着的话，以后复用同一楼层时会被 tryQueueFloor 当作已处理直接跳过。
-    // chatLength 为 0 时这三条合起来就是"存在任何派生数据"，无需另开特例。
-    const overflowIndex = Object.keys(getL0Index()?.byFloor || {})
-        .some((key) => Number(key) >= chatLength);
-    const overflowHistory = hasActiveAnchorHistoryFromFloor(getSummaryStore(), chatLength);
-    if (!overflowChunks && !overflowAtoms && !overflowIndex && !overflowHistory) return false;
-
-    xbLog.warn(MODULE_ID, `加载对账：丢弃 floor >= ${chatLength} 的派生数据 chat=${chatId}`);
-    await truncateVectorDataFromFloor(chatId, chatLength);
-    return true;
-}
-
-function handleMessageDeleted(chatId) { return synchronizeCurrentSources(chatId, 'delete'); }
 function handleMessageSwiped(chatId, floor) { return synchronizeCurrentSources(chatId, 'swipe', Number(floor)); }
-function handleMessageUpdated(chatId, floor) { return synchronizeCurrentSources(chatId, 'edit', Number(floor)); }
 
-async function synchronizeCurrentSources(chatId, kind = 'observed', floor = null) {
+async function synchronizeCurrentSources(chatId, kind = 'observed', floor = null, evidence = {}) {
     if (isChatStale(chatId) || !isStorySummaryEnabledForCurrentChat()) return { status: 'stale' };
-    const change = retainSourceChange(messageSources, getContext(), { kind, floor });
+    const identity = getChatIdentity(getContext());
+    const change = retainSourceChange(messageSources, getContext(), { kind, floor, ...evidence });
     if (!messageSources.isLoaded(getContext())) return { status: 'deferred' };
-    if (!change) return { status: 'unchanged' };
-    for (const changedFloor of change.anchorFloors) rememberVectorMaintenance(chatId, changedFloor, 'source_changed');
+    if (!change && !getPublishedSummaryMemory().storySummary.sourceOperations?.length) return { status: 'unchanged' };
+    if (change?.historyFromFloor != null) {
+        cancelPendingHide();
+        cancelEmbeddingWriteTasks('Chat content changed');
+    }
+    for (const changedFloor of change?.anchorFloors || []) rememberVectorMaintenance(chatId, changedFloor, 'source_changed');
     // retainSourceChange already retired live anchors; only background cache work queues.
-    // Reply replacement/continuation preserves an adopted round; historical edits do not.
-    if (kind === 'edit') recallReuse.invalidate();
-    else recallReuse.historyChanged(getContext(), change.historyFromFloor);
+    // Explicit replacements advance recall's source boundary; ordinary edits do not enter this writer.
+    if (change) recallReuse.historyChanged(getContext(), change.historyFromFloor);
     const outcome = await runVectorWriteTask(
         { chatId, kind: 'source-sync', scope: VECTOR_WRITE_SCOPES.CONSISTENCY },
         () => synchronizeSourceCaches(messageSources, getContext(), {
-            // The native event was retained above. Replaying it after a queue
-            // wait could mistake a later reload's empty array for that deletion.
+            retained: true,
             getCurrentContext: getContext,
-            isCurrent: () => !isChatStale(chatId) && isStorySummaryEnabledForCurrentChat(),
+            isCurrent: () => !isChatStale(chatId) && getChatIdentity(getContext()) === identity
+                && isStorySummaryEnabledForCurrentChat(),
         }),
     );
-    if (isChatStale(chatId)) return { status: 'stale' };
+    if (isChatStale(chatId) || getChatIdentity(getContext()) !== identity) return { status: 'stale' };
     // The write may have committed before a newer edit made its source snapshot
     // stale. Publish those real cache changes even while retaining the next job.
-    if (['not_needed', 'rolled_back'].includes(outcome?.result?.status)) {
-        if (outcome.change.fromFloor !== null) removeDocumentsFromFloor(outcome.change.fromFloor, chatId);
-        else for (const editedFloor of outcome.change.editedFloors) removeDocumentsByFloor(editedFloor, chatId);
-        if (outcome.result.status === 'rolled_back') {
-            replaceEventDocuments(getPublishedSummaryStore()?.json?.events || [], chatId);
-        }
-        scheduleLexicalWarmup();
+    const operations = outcome?.change?.operations;
+    if (outcome?.status === 'recovered' || operations?.some(op => op.swap || op.move && !removesSuffix(op.move))) invalidateLexicalIndex();
+    else if (operations?.length) {
+        removeDocumentsByFloor(operations.flatMap(op => op.move?.removed ?? [op.floor]), chatId);
+        if (outcome.result?.status === 'rolled_back') replaceEventDocuments(getPublishedSummaryStore()?.json?.events || [], chatId);
     }
     if (!outcome || outcome.status === 'stale') {
         scheduleAutoL0Backfill(AUTO_L0_BACKFILL_DELAY_MS, chatId);
@@ -4151,11 +4168,11 @@ async function synchronizeCurrentSources(chatId, kind = 'observed', floor = null
     }
     if (outcome.status === 'deferred') return outcome;
     if (outcome.status === 'failed') {
-        await clearHideState();
+        await applyHideState();
         const error = { code: outcome.result?.reason, uncertain: getMemoryCommitState() === 'unconfirmed' };
         throw Object.assign(new Error(memorySaveError(error)), error);
     }
-    if (outcome.status === 'unchanged') return outcome;
+    if (!outcome.change) return outcome;
     scheduleAutoL0Backfill(AUTO_L0_BACKFILL_DELAY_MS, chatId);
     await applyHideState({ full: outcome.change.fromFloor !== null || outcome.change.editedFloors.length !== 1,
         messageId: outcome.change.editedFloors[0] });
@@ -4203,6 +4220,7 @@ async function ensureCurrentSources(signal, { requireSummary = true, recover = t
         const error = { code: getSummaryStore()?.summaryInvalid ? 'summary_history_invalid' : 'source_boundary_invalid' };
         throw Object.assign(new Error(memorySaveError(error)), error);
     }
+    if (getVectorConfig()?.enabled) await prepareOwnerCache();
     await ensureHideOwnership(signal);
 }
 
@@ -4260,12 +4278,36 @@ const RECALL_REASONS_THAT_ABORT_GENERATION = new Set([
 ]);
 
 const recallReuse = createRecallReuse();
+const dreamHost = Object.hasOwn(chatHost, 'streamingProcessor') && typeof chatHost.syncMesToSwipe === 'function';
+let dreamSaveObserver = observeDreamHttpSave;
+const dream = createDreamRuntime({
+    getContext,
+    getStream: () => chatHost.streamingProcessor,
+    bindEvents: stageDreamEventSources,
+    onConfirmed: owner => dreamView.changed(owner),
+    observeSave: (...args) => dreamSaveObserver(...args),
+    onError: error => xbLog.warn(MODULE_ID, '记忆梦境写入失败', error),
+});
+const dreamView = createDreamHostView({
+    getContext,
+    getIdentity: getChatIdentity,
+    getMemory: () => {
+        const { storySummary, stateAtoms } = getPublishedSummaryMemory();
+        return { events: storySummary?.json?.events ?? [], atoms: stateAtoms };
+    },
+    read: dream.read,
+    chunkAt: (message, index) => chunkMessage(0, message).find(chunk => chunk.chunkIdx === index),
+    send: postToFrame,
+    report: error => xbLog.error(MODULE_ID, 'dream_view_failed', error),
+    fullScreen: setDreamFullScreen,
+});
 // AFTER_COMMANDS provides the initiating signal; the native interceptor does not.
 let recallSourceSignal = null;
 
 const recallPrefetch = createRecallPrefetchCoordinator({
     getContext,
-    prepare: prepareMemoryPrompt,
+    prepare: (type, signal, diagnostics, withQueryEmbedding) =>
+        prepareMemoryPrompt(type, signal, diagnostics, withQueryEmbedding, dreamHost),
     createRetryNotice: createRecallRetryNotice,
     pollMs: 16,
     maxAgeMs: () => getVectorConfig().recallTimeoutSec * 1000,
@@ -4323,7 +4365,7 @@ async function changeRecallData(chatId, change) {
  * safe to start immediately after the host pushes the real USER object while
  * save/render continue in parallel.
  */
-async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagnostics(getContext()?.chatId, type), withQueryEmbedding) {
+async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagnostics(getContext()?.chatId, type), withQueryEmbedding, captureDream = false) {
     const T0 = performance.now();
     let preparedChatId = null;
     let reuseTicket = null;
@@ -4362,22 +4404,33 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     const { chat, chatId } = context;
     preparedChatId = chatId || null;
     const chatLen = Array.isArray(chat) ? chat.length : 0;
-    const reuse = recallReuse.prepare(context, type);
+    if (!chatLen) return finish('empty_chat');
+    if (!messageSources.isLoaded(context)) return finish('loading_chat');
+
+    const ownsRead = messageSources.captureRead(context);
+    getSummaryStore();
+    const { storySummary, stateAtoms } = getPublishedSummaryMemory();
+    const sourceRead = readMemorySources({ chat, store: storySummary, atoms: stateAtoms });
+    if (sourceRead.changed) recallReuse.invalidate();
+    const reuse = recallReuse.prepare(context, type, sourceRead.store?.json ?? null);
     reuseTicket = reuse.ticket;
     if (reuse.memory) {
         diagnostics.stage = 'reuse';
-        const { text, boundary, role } = reuse.memory;
+        const { text, boundary, role, dreamSourcePlan } = reuse.memory;
         return finish('reused', {
             text, boundary, role,
+            dreamSourcePlan,
             reuseMemory: reuse.memory,
         });
     }
-    if (chatLen === 0) return finish('empty_chat');
 
     // Single-chat regenerate has already removed the old answer in the host.
     const excludeLastAi = type === 'swipe';
     const vectorCfg = getVectorConfig();
-    if (vectorCfg?.enabled) await ensureHideOwnership(signal);
+    if (vectorCfg?.enabled) {
+        await prepareOwnerCache();
+        await ensureHideOwnership(signal);
+    }
 
     // ★ 最后一道关卡：向量启用时，同步等待分词器就绪
     if (vectorCfg?.enabled && !isTokenizerReady()) {
@@ -4394,7 +4447,7 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     }
     if (signal?.aborted) return finish('aborted_after_tokenizer');
 
-    const store = getPublishedSummaryStore();
+    const store = sourceRead.store;
 
     // 确定注入边界
     // - 向量开：meta.lastChunkFloor（若无则回退 lastSummarizedMesId）
@@ -4405,8 +4458,12 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     if (vectorCfg?.enabled) {
         const meta = chatId ? await getMeta(chatId) : null;
         if (signal?.aborted) return finish('aborted_after_boundary_read');
-        boundary = meta?.lastChunkFloor ?? -1;
+        boundary = Math.min(meta?.lastChunkFloor ?? -1, pendingChunkBoundary(storySummary, chatLen));
         if (boundary < 0) boundary = store?.lastSummarizedMesId ?? -1;
+        if (boundary < 0 && !store?.pendingImportBoundary) {
+            const limit = pendingChunkBoundary(storySummary, chatLen);
+            for (const atom of sourceRead.atoms) if (atom.floor <= limit) boundary = Math.max(boundary, atom.floor);
+        }
     } else {
         boundary = store?.lastSummarizedMesId ?? -1;
     }
@@ -4424,23 +4481,34 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
     // 构建注入文本
     let text = "";
     let notice = null;
+    let dreamSourcePlan;
     const T_BuildPrompt = performance.now();
     if (vectorCfg?.enabled && !usePendingCanonicalSummary) {
         const r = await buildVectorPromptText(excludeLastAi, {
             signal,
             diagnostics,
             withQueryEmbedding,
+            sourceRead,
+            captureDreamSources: captureDream && type !== 'impersonate',
         });
         if (signal?.aborted) {
             return finish('aborted_after_build');
         }
         text = r?.text || "";
         notice = r?.notice || null;
+        if (captureDream && type !== 'impersonate') {
+            try {
+                if (r?.dreamAdmission) dreamSourcePlan = createDreamSourcePlan(r.dreamAdmission, context, chunkMessage);
+            } catch (error) {
+                xbLog.warn(MODULE_ID, '记忆梦境来源校验失败', error);
+            }
+        }
     } else {
         diagnostics.stage = 'canonical-summary';
-        text = buildNonVectorPromptText() || "";
+        text = buildNonVectorPromptText(store) || "";
     }
     timing.buildPrompt = Math.round(performance.now() - T_BuildPrompt);
+    if (!ownsRead(getContext())) return finish('source_changed');
 
     // 获取用户配置的 role
     const cfg = getSummaryPanelConfig();
@@ -4452,6 +4520,7 @@ async function prepareMemoryPrompt(type, signal, diagnostics = createRecallDiagn
         notice,
         role,
         boundary,
+        dreamSourcePlan,
     });
 }
 
@@ -4503,6 +4572,7 @@ async function commitMemoryPrompt(prepared, signal, depthAt) {
         if (!prepared.reuseMemory) {
             recallReuse.adopt(prepared.reuseTicket, getContext(), {
                 text: prepared.text, boundary: prepared.boundary, role: prepared.role, report,
+                dreamSourcePlan: prepared.dreamSourcePlan,
             });
         }
         postToFrame({ type: 'RECALL_LOG', text: report });
@@ -4513,7 +4583,7 @@ async function commitMemoryPrompt(prepared, signal, depthAt) {
         MODULE_ID,
         `Prompt commit timing: write=${Math.round(performance.now() - T_WritePrompt)}ms`,
     );
-    return { text: prepared.text, recallLogText: lastRecallLogText };
+    return { text: prepared.text, recallLogText: lastRecallLogText, dreamSourcePlan: prepared.dreamSourcePlan };
 }
 
 // generate_interceptor 消费者：宿主在用户消息入楼渲染后、Prompt 组装前 await。
@@ -4573,6 +4643,9 @@ async function runStorySummaryRecallInterceptor(interceptorChat, _contextSize, a
         });
         if (!outcome.ok) return;
         const recallResult = outcome.value;
+        if (dreamHost && normalizedType !== 'impersonate') {
+            dream.adopt(normalizedType, runContext?.signal, recallResult?.dreamSourcePlan);
+        }
         joinStatus = String(recallResult?.text || '').trim() ? 'committed' : 'empty';
         if (String(recallResult?.text || '').trim()) {
             return selectBestStoryMemoryResult(recallResult);
@@ -4597,6 +4670,7 @@ function handleGenerationAfterCommands(type, params, isDryRun) {
     // 新 Generate 只作废旧计算，不碰上一轮 Prompt；Prompt 的唯一清理点
     // 仍是上面的 generate interceptor。
     cancelActiveRecall('superseded');
+    messageSources.beginGeneration(getContext(), type);
     recallSourceSignal = params?.signal || null;
     if (isStorySummaryEnabledForCurrentChat()) requestFloors.begin(getContext(), recallSourceSignal);
 
@@ -4638,24 +4712,12 @@ function runContentChangeSync(handler, ...args) {
     const context = getContext();
     const chatId = context?.chatId || null;
     if (!chatId || !isStorySummaryEnabledForCurrentChat()) return undefined;
-    const change = messageSources.inspect(context, { kind: handler === handleMessageDeleted ? 'delete' : 'observed' });
-    // A save-without-edit does not schedule maintenance. A real local edit
-    // invalidates future reuse, not this generation's already running recall.
-    if (!change) return undefined;
-    // Source changes retire caches, not the Agent reviewing the saved L2.
-    // Its live source reads and record-level writes retain their own boundaries.
-    if (handler === handleMessageUpdated) {
-        recallReuse.invalidate();
-    } else {
-        recallReuse.historyChanged(context, change.historyFromFloor);
-    }
-    cancelPendingHide({ resetProjection: handler !== handleMessageUpdated });
-    cancelEmbeddingWriteTasks('Chat content changed');
+    const identity = getChatIdentity(context);
     void handler(chatId, ...args).catch(async (error) => {
         // 派生数据同步失败时边界不可信。所有正文变更统一恢复原文，
         // 且异步失败绝不能落到已经切换的新聊天上。
-        if (!isChatStale(chatId)) {
-            await clearHideState();
+        if (!isChatStale(chatId) && getChatIdentity(getContext()) === identity) {
+            await applyHideState();
             reportMemorySaveFailure(error);
         }
         xbLog.error(MODULE_ID, "正文变更同步失败", error);
@@ -4684,6 +4746,8 @@ function notifyStorySummaryAfterAi(data, source) {
 
     if (source !== 'character_message_rendered') {
         if (!messageSources.observeCompletion(context, messageId)) return;
+        const before = messageSources.takeContinuation(context, messageId);
+        runContentChangeSync(synchronizeCurrentSources, before ? 'continue' : 'observed', messageId, { before });
     }
 
     // A continuation changes the same floor while send_date stays unchanged.
@@ -4696,7 +4760,7 @@ function notifyStorySummaryAfterAi(data, source) {
     }
 
     notifyAfterAiHint({
-        chatId,
+        chatId: context.hostChatId,
         messageId,
         source,
         kind: MODULE_ID,
@@ -4708,7 +4772,7 @@ function registerAfterAiGateHandler() {
     if (afterAiGateDispose) return;
     afterAiGateDispose = registerAfterAiHandler(MODULE_ID, async ({ chatId, messageId }) => {
         if (!isStorySummaryEnabledForCurrentChat()) return;
-        if (activeChatId !== chatId) return;
+        if (getContext()?.hostChatId !== chatId || activeChatId !== getContext().chatId) return;
         scheduleWithChatGuard(handleMessageReceived, 0, messageId);
     });
 }
@@ -4719,10 +4783,14 @@ function registerAfterAiGateHandler() {
  * shutdownRecallRuntime 又把新会话刚建立的 Runtime 关掉。
  */
 let storySummaryTeardown = null;
+let stopDelname;
 
 function handleChatChange() {
+    pendingEmptyDeletion?.abort();
     vectorMaintenanceScheduler.clear();
-    const reloaded = messageSources.switchChat(getContext());
+    const context = getContext();
+    const parent = context.chatMetadata?.main_chat && messageSources.branchParent(context);
+    const reloaded = messageSources.switchChat(context);
     embeddingConnection.cancel();
     serviceTests.cancel();
     memoryMaintenance.reset();
@@ -4732,6 +4800,7 @@ function handleChatChange() {
     cancelEmbeddingWriteTasks('Chat changed');
     cancelPendingHide();
     activeChatId = getContext().chatId || null;
+    if (context.chatMetadata?.main_chat) return handleChatChanged(activeChatId, { reload: reloaded, parent });
     if (reloaded) runContentChangeSync(synchronizeCurrentSources);
     scheduleWithChatGuard(chatId => handleChatChanged(chatId, { reload: !!reloaded }), 80);
 }
@@ -4746,6 +4815,13 @@ async function registerEvents() {
     memoryMaintenance.start();
     activeChatId = getContext().chatId || null;
     messageSources.reset(getContext());
+    stopDelname = observeDelname(getContext().SlashCommandParser?.commands.delname,
+        () => isStorySummaryEnabledForCurrentChat() && messageSources.watchCommandDelete(getContext()) || null, getContext,
+        async commandMove => {
+            const ctx = getContext();
+            if (!ctx.chat.length && (!commandMove(ctx) || !await savedChatIsEmpty(ctx))) return;
+            return synchronizeCurrentSources(ctx.chatId, 'command-delete', null, { commandMove });
+        });
     registerAfterAiGateHandler();
 
     CacheRegistry.register(MODULE_ID, {
@@ -4790,26 +4866,46 @@ async function registerEvents() {
 
     initButtonsForAll();
 
-    events.on(event_types.CHAT_CHANGED, handleChatChange);
-    events.on(event_types.MESSAGE_DELETED, () => {
-        requestFloors.refresh(getContext());
-        return runContentChangeSync(handleMessageDeleted);
+    events.on(event_types.CHAT_CHANGED, () => {
+        dreamView.close(true);
+        dream.clear();
+        return handleChatChange();
     });
-    events.on(event_types.MESSAGE_RECEIVED, (data) => notifyStorySummaryAfterAi(data, "message_received"));
-    events.on(event_types.MESSAGE_SENT, () => {
+    events.on(event_types.MESSAGE_DELETED, (remaining) => {
+        dreamView.changed(getContext().chatId);
         requestFloors.refresh(getContext());
+        return runContentChangeSync(handleMessageDeleted, remaining, chatHost.reloadChatMutex?.isBusy === true);
+    });
+    events.on(event_types.MESSAGE_RECEIVED, (data, type) => {
+        if (dreamHost && isStorySummaryEnabledForCurrentChat()) dream.receive(data, type);
+        notifyStorySummaryAfterAi(data, "message_received");
+    });
+    events.on(event_types.MESSAGE_SENT, floor => {
+        if (pendingEmptyDeletion) messageSources.observeFirstSent(getContext(), floor);
+        requestFloors.refresh(getContext());
+        runContentChangeSync(synchronizeCurrentSources);
         scheduleWithChatGuard(handleMessageSent, 150);
     });
-    events.on(event_types.MESSAGE_SWIPED, (messageId) => runContentChangeSync(handleMessageSwiped, messageId));
-    events.on(event_types.MESSAGE_SWIPE_DELETED, (data) => {
-        if (!isStorySummaryEnabledForCurrentChat()) return;
-        messageSources.observeSwipeDeleted(getContext(), data);
-        return runContentChangeSync(synchronizeCurrentSources);
+    events.on(event_types.MESSAGE_SWIPED, (messageId) => {
+        dreamView.changed(getContext().chatId);
+        return runContentChangeSync(handleMessageSwiped, messageId);
     });
-    // 只绑 MESSAGE_EDITED。宿主真实编辑（script.js messageEditDone、/messageupdate 等）
-    // 一定先发 MESSAGE_EDITED 再发 MESSAGE_UPDATED；而"打开编辑器又取消"只发 MESSAGE_UPDATED
-    // （script.js closeMessageEditor）。绑 MESSAGE_UPDATED 会让取消编辑也裁掉后续 L0/L1。
-    events.on(event_types.MESSAGE_EDITED, (messageId) => runContentChangeSync(handleMessageUpdated, messageId));
+    events.on(event_types.MESSAGE_SWIPE_DELETED, (data) => {
+        dreamView.changed(getContext().chatId);
+        if (!isStorySummaryEnabledForCurrentChat()) return;
+        return runContentChangeSync(handleMessageSwiped, data.messageId);
+    });
+    // An edit updates the starting text for a future swipe, without scheduling any memory work.
+    events.on(event_types.MESSAGE_EDITED, floor => {
+        dreamView.changed(getContext().chatId);
+        return messageSources.retain(getContext(), { kind: 'edit', floor });
+    });
+    // ST swaps the two message objects in its document click handler before saving.
+    // At window bubble the new mesid is visible. The tracker verifies both objects.
+    $(window).on('click.storySummaryMove', event => {
+        const floor = event.target.closest?.('.mes_edit_up, .mes_edit_down')?.closest('.mes[mesid]')?.getAttribute('mesid');
+        if (floor != null) runContentChangeSync(synchronizeCurrentSources, 'move', Number(floor));
+    });
     events.on(event_types.USER_MESSAGE_RENDERED, (data) => setTimeout(() => handleMessageRendered(data), 50));
     events.on(event_types.CHARACTER_MESSAGE_RENDERED, (data) => {
         notifyStorySummaryAfterAi(data, "character_message_rendered");
@@ -4833,6 +4929,7 @@ async function registerEvents() {
         GENERATE_INTERCEPTOR_ORDER.STORY_SUMMARY,
     );
     events.on(event_types.GENERATION_STOPPED, () => {
+        dream.cancel();
         const { chatId } = getContext();
         cancelActiveRecall('generation-stopped', {
             retainForJoin: true,
@@ -4855,9 +4952,13 @@ async function registerEvents() {
 }
 
 async function unregisterEvents() {
+    pendingEmptyDeletion?.abort();
+    stopDelname?.();
+    stopDelname = null;
     if (storySummaryTeardown) return storySummaryTeardown;
     // The master cleanup and the feature toggle can both request shutdown.
     if (!events) return;
+    $(window).off('.storySummaryMove');
     storySummaryTeardown = runStorySummaryTeardown();
     try {
         await storySummaryTeardown;
@@ -4881,6 +4982,7 @@ async function runStorySummaryTeardown() {
     cancelActiveSummaryExecution();
     activeSummaryExecution = null;
     cancelRecallAndClearPrompt('unregistered');
+    dream.clear();
     postToFrame({ type: 'RECALL_LOG', text: '' });
     postToFrame({ type: 'SUMMARY_STATUS', statusText: '' });
     invalidateLexicalIndex();
@@ -4927,6 +5029,7 @@ async function deactivateCurrentChatStorySummary() {
     clearDeferredBackgroundTasks();
     cancelPendingHide();
     cancelRecallAndClearPrompt('deactivated');
+    dream.clear();
     memoryMaintenance.cancel();
     cancelEmbeddingWriteTasks('Story Summary deactivated for current chat');
     lastRecallLogText = "";
@@ -4943,8 +5046,6 @@ async function deactivateCurrentChatStorySummary() {
 // ═══════════════════════════════════════════════════════════════════════════
 
 async function handleChatDeleted(chatId) {
-    // Host deletion events carry only a filename, not its character/group owner.
-    // Keep page-lifetime diagnostic history; a filename cannot identify its records.
     logRecallRuntimeCheckpoint("chatDeleted:clear-runtime", `chat=${chatId || "-"}`);
     clearWarningCooldownsForChat(chatId);
     // Drain existing writes before deleting their cache, including when summary
@@ -5090,8 +5191,7 @@ function showBackupManagerModal() {
             label.style.cssText = isNarrowViewport
                 ? 'grid-column:1 / -1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#333'
                 : 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#333';
-            label.title = f.chatId || f.filename;
-            label.textContent = f.chatId || f.filename;
+            label.title = label.textContent = displayChatOwner(f.chatId) || f.filename;
 
             const size = document.createElement('span');
             size.style.cssText = 'white-space:nowrap;color:#555';
@@ -5200,6 +5300,19 @@ async function initializeStorySummary() {
 }
 
 jQuery(() => {
-    initChatDeletionLifecycle(handleChatDeleted);
+    if (dreamHost) watchNativeDreamCopy(getContext);
+    // Native overswipes must isolate already-saved dream metadata even when
+    // Story Summary is turned off; this never starts a new recall.
+    if (dreamHost) getContext().eventSource.on(event_types.GENERATION_AFTER_COMMANDS, (type, _params, dryRun) => {
+        if (!dryRun && usesStoryRecall(type)) dream.begin(type);
+    });
+    initChatDeletionLifecycle(handleChatDeleted, () => cachedOwnerIds(), async (from, to, hasBackup = true) => {
+        await waitForVectorWrites();
+        const formerOwners = await renameOwnerCache(from, to, hasOriginalEmbeddingReceipts(from));
+        renameStoredEmbeddings(from, to, formerOwners);
+        if (hasBackup) await renameOwnerBackup(from, to);
+        legacyPreparation = null;
+        invalidateLexicalIndex();
+    }, async () => (await fetchManifest()).map(row => row.chatId).filter(Boolean));
     initializeStorySummary().catch(reportStartupFailure);
 });

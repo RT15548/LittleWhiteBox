@@ -5,8 +5,7 @@ import { TOOL_DEFINITIONS, TOOL_NAMES } from '../tooling.js';
 const schemas = new Map(TOOL_DEFINITIONS.map(({ function: tool }) => [tool.name, tool.parameters]));
 
 // Validate model calls only. UI/editor commands have their own internal arguments.
-export function assistantToolInputFailure(name, args) {
-    const schema = schemas.get(name);
+export function assistantToolInputFailure(name, args, schema = schemas.get(name)) {
     // The patch parser reports operation/edit locations and checks its mutually exclusive edit modes.
     if (!schema || name === TOOL_NAMES.APPLY_PATCH) return null;
     if (schema.properties?.scope?.enum === LOOKUP_SCOPES && typeof args?.scope === 'string') {

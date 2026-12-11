@@ -22,9 +22,10 @@ import { checkJavaScriptSyntax } from '../../../shared/common/script-syntax.js';
 // 宿主传递取消信号且不扫描聊天来检查 API；代价：取消失效、大聊天卡死。
 // API 抛出和返回的错误保留结构化原因，不携带请求配置；代价：错误修复、凭据泄露。
 const manifest = JSON.parse(await readFile(new URL('../st-jsapi-manifest.json', import.meta.url), 'utf8'));
-const args = code => ({ code, purpose: 'Check live state', expectedOutput: 'Evidence' });
-const run = (code, options = {}) => runtimeModule.runJavaScriptApi({ ...args(code), manifest, ...options });
-const analyze = code => runtimeModule.analyzeJavaScriptApiRequest({ code, manifest });
+const args = code => ({ code, purpose: 'Check live state' });
+const contextScript = body => 'const ctx = getContext();\n' + body;
+const run = (body, options = {}) => runtimeModule.runJavaScriptApi({ ...args(contextScript(body)), manifest, ...options });
+const analyze = body => runtimeModule.analyzeJavaScriptApiRequest({ code: contextScript(body), manifest });
 const deferred = () => {
     let resolve, reject;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -80,7 +81,7 @@ test('body diagnostics match strict execution and point inside the submitted sou
 test('script exceptions preserve null and undefined instead of replacing them with wrapper failures', async () => {
     for (const value of [null, undefined, 42]) {
         let caught = false;
-        try {await executeJavaScriptApi('throw ctx.value;', {ctx:{value},st:{}});}
+        try {await executeJavaScriptApi('throw getContext().value;', {ctx:{value},st:{}});}
         catch(error) {caught=true; assert.equal(error,value);}
         assert.equal(caught,true);
     }
@@ -115,7 +116,7 @@ test('ordinary data access, creation and JavaScript syntax have native results',
     const context = () => ({ chat: [{ mes: 'hello', is_user: false }], chatMetadata: { title: 'sample' } });
     for (const code of samples) {
         const ctx = context(), nativeCtx = context();
-        const expected = await new AsyncFunction('ctx', 'getContext', '"use strict";\n'+code)(nativeCtx, () => nativeCtx);
+        const expected = await new AsyncFunction('getContext', '"use strict";\n'+contextScript(code))(() => nativeCtx);
         const result = await run(code, { ctx });
         assert.equal(result.ok, true, `${code}\n${JSON.stringify(result.execution)}`);
         assert.deepEqual(result.output, expected === undefined ? '' : expected, code);
@@ -165,7 +166,7 @@ test('deletion, mutation helpers, aliases, callbacks and destructuring cannot be
 
 test('checking workspace text and filenames is read-only; saving or invoking an effectful callback is not', () => {
     const api = withAuthoringJsApiManifest(manifest);
-    const kind = code => runtimeModule.analyzeJavaScriptApiRequest({ code, manifest: api }).requestKind;
+    const kind = body => runtimeModule.analyzeJavaScriptApiRequest({ code: contextScript(body), manifest: api }).requestKind;
     assert.equal(kind('const source = await st.workspace.read("local/a.svg"); return source.includes("IH-COPY");'), 'read');
     assert.equal(kind('const names = await st.workspace.list(); return names.includes("local/a.svg");'), 'read');
     assert.equal(kind('return await st.workspace.write([{path:"local/a.svg",content:"x"}]);'), 'effect');
@@ -246,7 +247,8 @@ test('callback arguments preserve native receivers, values, spread and exception
             convert(value, index) { return [value, index ?? null, this?.factor ?? null]; },
             revive(key, value) { return key === 'a' ? value + 1 : value; },
             raise(value) { throw new Error(value); } });
-        const expected = await new AsyncFunction('ctx', '"use strict";\n' + code)(context());
+        const nativeCtx = context();
+        const expected = await new AsyncFunction('getContext', '"use strict";\n' + contextScript(code))(() => nativeCtx);
         const result = await run(code, { ctx: context() });
         assert.equal(result.ok, true, `${code}\n${JSON.stringify(result.execution)}`);
         assert.deepEqual(result.output, expected, code);
@@ -334,7 +336,7 @@ test('long scripts keep execution evidence and recovery advice ahead of paged di
     let writes = 0;
     const host = await loadHost({ saveMetadata() { writes++; } });
     const padding = '/*' + 'x'.repeat(TOOL_RESULT_PAGE_CHARS * 2) + '*/';
-    const execute = async code => projectToolFailure(results, await host(args(padding + code)));
+    const execute = async code => projectToolFailure(results, await host(args(padding + contextScript(code))));
     const refused = await execute('ctx.saveMetadata();');
     assert.equal(refused.executed, false);
     assert.equal(writes, 0);
@@ -357,14 +359,17 @@ test('real host reads only requested chat data and carries cancellation into the
     let reads=0,writes=0;
     const paused=deferred(),ready=deferred();
     const ctx={chat:Array.from({length:300},(_,i)=>({get mes(){reads++;return `message ${i}`;}})),
-        chatMetadata:{},getTokenCountAsync(){ready.resolve();return paused.promise;},saveMetadata(){writes++;}};
+        chatMetadata:{},privateFixture:'host-only',getTokenCountAsync(){ready.resolve();return paused.promise;},saveMetadata(){writes++;}};
     const host=await loadHost(ctx);
-    const receipt=await host(args('const id=1; return ctx.chat[id].mes;'));
+    const receipt=await host(args('const ctx = getContext(); const id=1; return ctx.chat[id].mes;'));
     assert.equal(receipt.ok,true);
     assert.equal(receipt.output,'message 1');
     assert.equal(reads,1);
+    const surface=await host(args('return [typeof ctx, typeof getContext().privateFixture];'));
+    assert.deepEqual(surface.output,['undefined','undefined']);
+    assert.ok(!manifest.allowedPaths.includes('st.extensions.getContext'), 'The extension module must not expose the raw host context');
     const controller=new AbortController();
-    const pending=host(args('await ctx.getTokenCountAsync("x"); await ctx.saveMetadata(); return null;'),{signal:controller.signal});
+    const pending=host(args(contextScript('await ctx.getTokenCountAsync("x"); await ctx.saveMetadata(); return null;')),{signal:controller.signal});
     await ready.promise; controller.abort();
     const cancelled=await pending;
     paused.resolve(1);

@@ -3,9 +3,16 @@ import { createEditGuard, installPanelEscape } from './panel-escape.js';
 import { mountThemeSwitch } from './theme-switch.js';
 import { GALLERY_JPEG_COPY } from './gallery-image-codec.js';
 import { IMAGE_SAVE_COPY } from './image-save-core.js';
+import { mountSelectionImageToggle } from './selection-image-control.js';
+
+const headerToggles = document.querySelector('.app-header .header-toggles');
+const hostDraw = window.parent.xiaobaixDraw;
+if (headerToggles && hostDraw) mountSelectionImageToggle(headerToggles, hostDraw);
 
 document.querySelectorAll('[data-gallery-jpeg-label]').forEach(element => { element.textContent = GALLERY_JPEG_COPY.label; });
 document.querySelectorAll('[data-gallery-jpeg-hint]').forEach(element => { element.textContent = `${GALLERY_JPEG_COPY.hint} ${GALLERY_JPEG_COPY.warning}`; });
+document.querySelectorAll('[data-gallery-jpeg-metadata-label]').forEach(element => { element.textContent = GALLERY_JPEG_COPY.keepMetadataLabel; });
+document.querySelectorAll('[data-gallery-jpeg-metadata-hint]').forEach(element => { element.textContent = GALLERY_JPEG_COPY.keepMetadataHint; });
 
 for (const [attribute, text] of [['auto-label', IMAGE_SAVE_COPY.autoLabel], ['auto-hint', IMAGE_SAVE_COPY.autoHint],
     ['folder-label', IMAGE_SAVE_COPY.folderLabel], ['folder-hint', IMAGE_SAVE_COPY.folderHint]]) {

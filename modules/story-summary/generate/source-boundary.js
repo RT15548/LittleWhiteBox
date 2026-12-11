@@ -19,5 +19,5 @@ export function getSummarySourceEnd(chat, requestedEnd, delayFloors = 0) {
         }
         end = Math.min(end, stableEnd);
     }
-    return end;
+    return Math.max(-1, end);
 }

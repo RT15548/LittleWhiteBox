@@ -1,7 +1,7 @@
 
 import { build } from 'esbuild';
 import { parseHTML } from 'linkedom';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { createIdentifier } from '../../../../../shared/common/identifier.js';
 import { Buffer } from 'node:buffer';
 import { setImmediate as yieldLoop } from 'node:timers/promises';
@@ -21,6 +21,7 @@ export async function fixture(sources, options = {}) {
  const host={ctx,counters,uuid:createIdentifier,events,window};
  globalThis.__drawJourneyReview=host;
  const idb=new IDBFactory();
+ globalThis.IDBKeyRange=IDBKeyRange;
  Object.assign(globalThis,{window,document,indexedDB:idb,BroadcastChannel:undefined,requestAnimationFrame:callback=>{frames.set(++frameId,callback);return frameId},cancelAnimationFrame:id=>frames.delete(id),MutationObserver:class{observe(){}disconnect(){}takeRecords(){return[]}},IntersectionObserver:class{constructor(callback){this.callback=callback;observers.push(this)}observe(){}unobserve(){}disconnect(){}},getComputedStyle:()=>({getPropertyValue:()=>''}),fetch:async()=>{if(mode==='read-fail')throw Error('read failed');return{ok:true,json:async()=>structuredClone(persisted)}},toastr:{error:(...v)=>counters.errors.push(v),warning:(...v)=>counters.warnings.push(v),info:()=>{}}});
  globalThis.Image=class{set src(v){this.value=v;queueMicrotask(()=>this.onload?.())}get src(){return this.value}decode(){return Promise.resolve()}};
  window.HTMLImageElement.prototype.decode=async()=>{};

@@ -1,5 +1,6 @@
 import { loadSharedAgentSettings } from '../../agent-core/settings-repository.js';
-import { resolveActiveProviderConfig, isSillyTavernProvider } from '../../agent-core/provider-resolution.js';
+import { resolveExecutionProviderConfig, isSillyTavernProvider } from '../../agent-core/provider-resolution.js';
+import { SUMMARY_AGENT_SCOPE } from './settings.js';
 import { buildProviderAssistantToolCallMessage, buildProviderToolResultMessage, resolveResultToolCalls, dropInvalidatedThinkingFromMessage } from '../../agent-core/runtime/protocol.js';
 import { getMemoryMaintenancePrompt, getMemoryChatPrompt, MEMORY_RESPONSE_REPAIR, MEMORY_SAVE_RECOVERY } from './prompt.js';
 import { memoryChatTools, MEMORY_TOOLS, READ_MAINTENANCE_TOOL, RECOVER_MAINTENANCE_SAVE_TOOL, GRAPH_VISIBILITY_TOOL } from './tools.js';
@@ -14,7 +15,7 @@ export { estimateMemoryChatContext } from './conversation.js';
 
 export async function createSharedMemoryAgent() {
     const settings = await loadSharedAgentSettings();
-    const config = resolveActiveProviderConfig(settings);
+    const config = resolveExecutionProviderConfig(settings, SUMMARY_AGENT_SCOPE);
     requireMemory(config.model?.trim() && (isSillyTavernProvider(config.provider) || config.baseUrl?.trim()), 'not_configured');
     const core = await import('../../agent-core/browser-entry.js');
     const { getRequestHeaders } = await import('../../../../../../../script.js');

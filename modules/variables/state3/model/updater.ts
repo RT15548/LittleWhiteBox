@@ -8,7 +8,7 @@ import { exposeVariableReads } from '../../var-commands.js';
 import { captureContext } from '../../shared/context-capture.js';
 import { passageText } from '../../shared/passage.js';
 import { buildUpdateTask } from './prompts.js';
-import { SUBMIT_TOOL } from './tools.js';
+import { SUBMIT_TOOL, writeExample } from './tools.js';
 import { readSettings } from '../runtime/settings.js';
 import { reject, diagnostic } from '../engine/diagnostics.js';
 import { modelSource } from '../definition/stages.js';
@@ -72,7 +72,7 @@ export function createState3Updater({ service, adapter, available, changed, rewo
     const setPhase = (value: string) => { phase = value; changed?.(); };
     const interrupt = () => { controller?.abort(); };
     const cancel = () => { pending = undefined; interrupt(); };
-    async function prepare(stage: UpdateStage, index?: number, signal?: AbortSignal) {
+    async function prepare(stage: UpdateStage, index?: number, signal?: AbortSignal, simpleNative = false) {
         available();
         const staged = await service.stage({ index, replace: true, signal });
         const ctx = getContext(), message = ctx.chat[staged.target.floor];
@@ -84,21 +84,26 @@ export function createState3Updater({ service, adapter, available, changed, rewo
         const userIndex = latestUserIndex(ctx.chat, staged.target.floor);
         const prior = stage === 'after' ? beforeFloorOutcome(snapshot, userIndex) : undefined;
         const preceding = prior ? { beforeUpdate: prior } : {};
-        const reservation = buildUpdateTask(compiled, staged.snapshot, { target: staged.target, messages: [], ...preceding }, stage);
+        const simple = simpleNative ? { example: await writeExample(compiled, staged.snapshot, stage, signal) } : undefined;
+        const reservation = buildUpdateTask(compiled, staged.snapshot, { target: staged.target, messages: [], ...preceding }, stage, simple);
         const context = await captureContext(ctx, { ...staged.target, message }, reservation,
             passageText, signal,
             () => exposeVariableReads(staged.snapshot, staged.roots));
         staged.assertCurrent();
         if (!adapter.isCurrent(snapshot)) {reject('stale-target');}
-        return { staged, inputDigest, task: buildUpdateTask(compiled, staged.snapshot, { ...context, ...preceding }, stage) };
+        return { staged, inputDigest, task: buildUpdateTask(compiled, staged.snapshot, { ...context, ...preceding }, stage, simple) };
     }
     return {
         cancel, interrupt,
         status: () => ({ phase, busy: Boolean(controller), index: activeIndex, retryIndex: retryIndex() }),
         async previewRequest({ signal, stage = 'after', index }: RunOptions & { index?: number } = {}) {
             if (stage === 'before' && index === undefined) {index = latestUserIndex(getContext().chat);}
-            const prepared = await prepare(stage, index, signal);
-            return prepared.task;
+            const api = readSettings().source;
+            const status = await window.xiaobaixAgent?.getStatus?.();
+            const prepared = await prepare(stage, index, signal, status?.[api].simpleNative);
+            const wireTools = await window.xiaobaixAgent?.previewWireTools?.(prepared.task, { api, signal });
+            const { simpleNative: _simpleNative, ...task } = prepared.task;
+            return { ...task, ...(wireTools ? { wireTools } : {}) };
         },
         async update({ stage = 'after', index, signal: outerSignal }: RunOptions & { index?: number } = {}): Promise<Result> {
             if (controller) {reject('commit-busy');}
@@ -155,9 +160,9 @@ export function createState3Updater({ service, adapter, available, changed, rewo
                     setPhase(result.ok ? result.saved === false ? 'unsaved' : 'success' : 'failed');
                     return result;
                 }
-                const prepared = await prepare(stage, target, signal);
                 if (!window.xiaobaixAgent?.openSession) {reject('agent-unavailable');}
                 session = await modelRequest(() => window.xiaobaixAgent!.openSession({ api: readSettings().source, signal }));
+                const prepared = await prepare(stage, target, signal, session.simpleNative);
                 let task = prepared.task;
                 const customNames = new Set(activeTools(prepared.staged.bundle, stage).map(([name]) => name));
                 let toolCalls = 0, attempt = 0;

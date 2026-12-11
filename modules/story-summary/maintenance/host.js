@@ -1,4 +1,4 @@
-import { getContext } from '../../../../../../extensions.js';
+import { getContext } from '../data/memory-context.js';
 import { getSummaryStore } from '../data/store.js';
 import { getMemoryCommitState, getPublishedSummaryMemory } from '../data/memory-commit.js';
 import { getSummaryPanelConfig } from '../data/config.js';

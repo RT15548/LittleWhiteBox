@@ -303,8 +303,8 @@ function harness(t, { taskStorage, initialSettings = {}, accountState = {}, date
         flushFrames() { for (const frame of frames.splice(0)) frame(); },
         savedSettings: () => JSON.parse(savedSettings),
         accountRecords, settingsSaves: () => settingsSaves,
-        toggle(scope, taskId, checked) {
-            const checkbox = { taskId, checked, disabled: false };
+        toggle(scope, taskId, disabled) {
+            const checkbox = { taskId, checked: !disabled, disabled: false };
             return { checkbox, completion: api.taskListToggleHandler(scope).call(checkbox) };
         },
         setFetch: fetch => { box.fetch = fetch; },

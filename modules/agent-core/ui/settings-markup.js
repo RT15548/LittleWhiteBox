@@ -4,6 +4,11 @@ import { buildVertexSettingsMarkup } from './vertex-settings.js';
 import { connectionFieldPrefix } from './connection-fields.js';
 import { getDirectProvider, getProviderLabel, PROVIDER_OPTIONS } from '../provider-resolution.js';
 import { AGENT_IMAGE_INPUT_COPY, AGENT_PERMISSION_MODE_LABEL, LOGISTICS_API_LABEL } from '../config.js';
+import { AGENT_API_COPY, AGENT_API_ROLES } from '../api-roles.js';
+
+export function agentApiOptionsMarkup() {
+    return AGENT_API_ROLES.map(({ value, label }) => `<option value="${value}">${label}</option>`).join('');
+}
 function escapeHtml(text = '') {
     return String(text || '')
         .replace(/&/g, '&amp;')
@@ -14,7 +19,7 @@ function escapeHtml(text = '') {
 }
 
 export const MANUAL_MODEL_LABEL = '手动填写';
-export const CONNECTION_METHOD_LABEL = '连接方式';
+export const API_PROTOCOL_LABEL = '协议';
 
 export function getProviderOptionGroups(directLabel = '前端直连') {
     return [
@@ -48,7 +53,7 @@ function buildProviderMarkup(scope, directLabel) {
         options.map(item => `<option value="${escapeHtml(item.value)}">${escapeHtml(item.label)}</option>`).join('')
     }</optgroup>`).join('');
     return `<label>
-        <span>${CONNECTION_METHOD_LABEL}</span>
+        <span>${API_PROTOCOL_LABEL}</span>
         <select id="${id}">${providerOptionsMarkup}</select>
     </label>`;
 }
@@ -97,10 +102,10 @@ export function buildAgentConnectionMarkup(scope, directLabel, isBusy = false) {
         <button id="${prefix}-pull-models" type="button" class="secondary" ${isBusy ? 'disabled' : ''}>拉取模型</button>
     </div>
     <div class="xb-assistant-inline-status" id="${prefix}-model-pull-status" aria-live="polite" hidden></div>
-    ${scope === 'main' ? `<details class="xb-assistant-model-list-editor">
+    <details class="xb-assistant-model-list-editor">
         <summary>编辑模型列表</summary>
         <label><span>每行一个模型</span><textarea id="${prefix}-saved-models" rows="5" spellcheck="false"></textarea></label>
-    </details>` : ''}
+    </details>
     <label>
         <span>最大输出 Token</span>
         <input id="${prefix}-max-tokens" type="number" min="1" step="1" inputmode="numeric" />
@@ -128,7 +133,10 @@ export function buildPresetActionIcon(name) {
 // 预设列表布局（opt-in：presetLayout: 'list'）：标题行（折叠按钮 + 标题 + 新建 / 保存）+ 一个空的列表容器。
 // 列表里的行（拖动手柄 + 名称按钮 + “…”菜单）、拖拽排序、折叠都由宿主注入的共享列表视图画（见 settings-panel.js 的 presetListKit），
 // 这里只出容器；折叠按钮的图标用 Font Awesome（只有绘图设置页会用到列表布局）。
-function buildPresetListSectionMarkup({ isBusy, saveButton, saveIcon, saveDisabled }) {
+function templateUpdateButton(id, disabled) {
+    return `<button id="${id}-update-preset" class="xb-assistant-text-button" type="button" ${disabled ? 'disabled' : ''}>${AGENT_API_COPY.updatePreset}</button>`;
+}
+function buildPresetListSectionMarkup({ isBusy }) {
     return `<div class="xb-assistant-preset-row is-list">
                 <div class="preset-list-header">
                     <div class="preset-list-title">
@@ -138,7 +146,7 @@ function buildPresetListSectionMarkup({ isBusy, saveButton, saveIcon, saveDisabl
                     <input id="xb-assistant-preset-name" type="hidden" />
                     <div class="xb-assistant-preset-tools" aria-label="API 预设操作">
                         <button id="xb-assistant-new-preset" type="button" class="xb-assistant-text-button" title="新增预设" aria-label="新增预设" ${isBusy ? 'disabled' : ''}>${buildPresetActionIcon('add')}<span>新建</span></button>
-                        <button id="xb-assistant-save" type="button" class="xb-assistant-icon-button ${saveButton.className}" title="${saveButton.title}" aria-label="${saveButton.title}" ${saveDisabled}>${buildPresetActionIcon(saveIcon)}</button>
+                        ${templateUpdateButton('xb-assistant', isBusy)}
                     </div>
                 </div>
                 <div id="xb-assistant-preset-list" class="preset-list" role="list" aria-labelledby="xb-assistant-preset-title"></div>
@@ -200,7 +208,6 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
         configSave = {},
         inlineToastText = '',
         isBusy = false,
-        canDeletePreset = true,
         configLoadError = '',
     } = options;
     const normalizedLoadError = String(configLoadError || '').trim();
@@ -214,7 +221,9 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
     });
 
     [
+        '[data-agent-execution]',
         '#xb-assistant-preset-select',
+        '#xb-assistant-delegate-preset-select',
         '#xb-assistant-logistics-preset-select',
         '#xb-assistant-new-preset',
         '#xb-assistant-rename-preset',
@@ -224,12 +233,18 @@ export function syncAgentSettingsPanelFeedback(root, options = {}) {
     ].forEach((selector) => {
         root.querySelector(selector)?.toggleAttribute('disabled', isBusy);
     });
-    root.querySelector('#xb-assistant-delete-preset')
-        ?.toggleAttribute('disabled', isBusy || !canDeletePreset);
+    for (const role of AGENT_API_ROLES) {
+        const prefix = connectionFieldPrefix(role.value);
+        const selected = root.querySelector(`#${prefix}-preset-select`)?.value || root.querySelector(`#${prefix}-preset-name`)?.value;
+        for (const action of ['new', 'rename', 'update', 'delete']) {
+            root.querySelector(`#${prefix}-${action}-preset`)
+                ?.toggleAttribute('disabled', isBusy || action !== 'new' && !selected);
+        }
+    }
     const toast = root.querySelector('#xb-assistant-toast');
     if (toast) toast.textContent = normalizedLoadError || String(inlineToastText || '');
     const fields = root.querySelector('[data-xb-agent-config-fields]');
-    fields?.toggleAttribute('disabled', !!normalizedLoadError);
+    fields?.toggleAttribute('disabled', !!normalizedLoadError || configSave?.status === 'saving');
 }
 
 export function buildAgentSettingsPanelMarkup(options = {}) {
@@ -243,18 +258,18 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
         showDelegateSettings = true,
         showLogisticsSettings = showDelegateSettings,
         showWebSettings = true,
+        showRoleTabs = true,
         activePage = 'main',
         delegatePresetHint = 'DelegateRun 分身会使用这里的独立 API 配置；可以和主助手使用不同 Provider、Base URL、模型和 Tool 调用格式。',
         isBusy = false,
-        canDeletePreset = true,
         configLoadError = '',
         presetLayout = 'select',
+        executionScope,
     } = options;
     const normalizedLoadError = String(configLoadError || '').trim();
     const saveButton = getAgentConfigSaveButtonState(configSave);
-    const saveIcon = getAgentConfigSaveIconName(configSave);
     const saveDisabled = isBusy || !!normalizedLoadError || String(configSave?.status || '') === 'saving' ? 'disabled' : '';
-    const deleteDisabled = isBusy || !canDeletePreset ? 'disabled' : '';
+    const deleteDisabled = isBusy ? 'disabled' : '';
     const normalizedPage = showLogisticsSettings && activePage === 'logistics' ? 'logistics' : showDelegateSettings && activePage === 'delegate' ? 'delegate' : 'main';
     const mainActive = normalizedPage === 'main';
     const delegateActive = normalizedPage === 'delegate';
@@ -291,60 +306,54 @@ export function buildAgentSettingsPanelMarkup(options = {}) {
                 <input id="${connectionFieldPrefix(scope)}-reasoning-budget" type="number" step="1" inputmode="numeric" />
                 <small>支持 -1 时表示由模型自动决定</small>
             </label>`;
-    const tabsMarkup = showDelegateSettings ? `
+    const tabsMarkup = showRoleTabs && showDelegateSettings && !executionScope ? `
             <div class="xb-assistant-config-tabs" role="tablist" aria-label="API 配置分页">
-                <button id="xb-assistant-config-tab-main" type="button" class="xb-assistant-config-tab ${mainActive ? 'is-active' : ''}" data-config-page="main" role="tab" aria-selected="${mainActive ? 'true' : 'false'}">主助手 API</button>
-                <button id="xb-assistant-config-tab-delegate" type="button" class="xb-assistant-config-tab ${delegateActive ? 'is-active' : ''}" data-config-page="delegate" role="tab" aria-selected="${delegateActive ? 'true' : 'false'}">分身 API</button>
+                <button id="xb-assistant-config-tab-main" type="button" class="xb-assistant-config-tab ${mainActive ? 'is-active' : ''}" data-config-page="main" role="tab" aria-selected="${mainActive ? 'true' : 'false'}">${AGENT_API_ROLES[0].label}</button>
+                <button id="xb-assistant-config-tab-delegate" type="button" class="xb-assistant-config-tab ${delegateActive ? 'is-active' : ''}" data-config-page="delegate" role="tab" aria-selected="${delegateActive ? 'true' : 'false'}">${AGENT_API_ROLES[1].label}</button>
                 ${showLogisticsSettings ? `<button id="xb-assistant-config-tab-logistics" type="button" class="xb-assistant-config-tab ${normalizedPage === 'logistics' ? 'is-active' : ''}" data-config-page="logistics" role="tab" aria-selected="${normalizedPage === 'logistics'}">${LOGISTICS_API_LABEL}</button>` : ''}
             </div>` : '';
-    const delegatePageMarkup = showDelegateSettings ? `
-            <div class="xb-assistant-config-page" data-config-page-panel="delegate" ${delegateActive ? '' : 'hidden'}>
-                <p class="xb-assistant-config-note">${escapeHtml(delegatePresetHint)}</p>
-                <div class="xb-assistant-preset-row">
-                    <select id="xb-assistant-delegate-preset-select" class="xb-assistant-preset-field" aria-label="已存预设"></select>
-                    <div class="xb-assistant-preset-tools is-single" aria-label="分身 API 预设操作">
-                        <button id="xb-assistant-delegate-save" type="button" class="xb-assistant-icon-button ${saveButton.className}" title="${saveButton.title}" aria-label="${saveButton.title}" ${saveDisabled}>${buildPresetActionIcon(saveIcon)}</button>
-                    </div>
-                </div>
-                ${apiFields('delegate')}
-            </div>` : '';
-    const logisticsPageMarkup = showLogisticsSettings ? `
-            <div class="xb-assistant-config-page" data-config-page-panel="logistics" ${normalizedPage === 'logistics' ? '' : 'hidden'}>
-                <div class="xb-assistant-preset-row">
-                    <select id="xb-assistant-logistics-preset-select" class="xb-assistant-preset-field" aria-label="已存预设"></select>
-                    <button id="xb-assistant-logistics-save" type="button" data-text-save class="xb-assistant-text-button ${saveButton.className}" ${saveDisabled}>${saveButton.title}</button>
-                </div>
-                ${apiFields('logistics')}
-            </div>` : '';
+    const presetRow = scope => {
+        const id = connectionFieldPrefix(scope);
+        return `<div class="xb-assistant-preset-row">
+            <select id="${id}-preset-select" class="xb-assistant-preset-field" aria-label="已存预设"></select>
+            ${scope === 'main' ? '<input id="xb-assistant-preset-name" type="hidden" />' : ''}
+            <div class="xb-assistant-preset-tools" aria-label="API 预设操作">
+                <button id="${id}-new-preset" type="button" class="xb-assistant-icon-button" title="新增预设" aria-label="新增预设" ${isBusy ? 'disabled' : ''}>${buildPresetActionIcon('add')}</button>
+                <button id="${id}-rename-preset" type="button" class="xb-assistant-icon-button" title="重命名预设" aria-label="重命名预设" ${isBusy ? 'disabled' : ''}>${buildPresetActionIcon('rename')}</button>
+                ${templateUpdateButton(id, isBusy)}
+                <button id="${id}-delete-preset" type="button" class="xb-assistant-icon-button" title="删除预设" aria-label="删除预设" ${deleteDisabled}>${buildPresetActionIcon('delete')}</button>
+            </div>
+        </div>`;
+    };
+    const formSave = scope => `<button id="${connectionFieldPrefix(scope)}-save" type="button" data-text-save class="xb-assistant-text-button ${saveButton.className}" ${saveDisabled}>${saveButton.title}</button>`;
+    const rolePage = (scope, hint = '') => `
+        <div class="xb-assistant-config-page" data-config-page-panel="${scope}" ${normalizedPage === scope ? '' : 'hidden'}>
+            ${hint ? `<p class="xb-assistant-config-note">${escapeHtml(hint)}</p>` : ''}
+            ${presetRow(scope)}
+            ${apiFields(scope)}
+            ${formSave(scope)}
+        </div>`;
 
     const presetRowMarkup = presetLayout === 'list'
-        ? buildPresetListSectionMarkup({
-            isBusy,
-            saveButton,
-            saveIcon,
-            saveDisabled,
-        })
-        : `<div class="xb-assistant-preset-row">
-                <select id="xb-assistant-preset-select" class="xb-assistant-preset-field" aria-label="已存预设"></select>
-                <input id="xb-assistant-preset-name" type="hidden" />
-                <div class="xb-assistant-preset-tools" aria-label="API 预设操作">
-                    <button id="xb-assistant-new-preset" type="button" class="xb-assistant-icon-button" title="新增预设" aria-label="新增预设" ${isBusy ? 'disabled' : ''}>${buildPresetActionIcon('add')}</button>
-                    <button id="xb-assistant-rename-preset" type="button" class="xb-assistant-icon-button" title="重命名预设" aria-label="重命名预设" ${isBusy ? 'disabled' : ''}>${buildPresetActionIcon('rename')}</button>
-                    <button id="xb-assistant-save" type="button" class="xb-assistant-icon-button ${saveButton.className}" title="${saveButton.title}" aria-label="${saveButton.title}" ${saveDisabled}>${buildPresetActionIcon(saveIcon)}</button>
-                    <button id="xb-assistant-delete-preset" type="button" class="xb-assistant-icon-button" title="删除预设" aria-label="删除预设" ${deleteDisabled}>${buildPresetActionIcon('delete')}</button>
-                </div>
-            </div>`;
+        ? buildPresetListSectionMarkup({ isBusy })
+        : presetRow('main');
 
     return `
         <section class="xb-assistant-config">
-            <fieldset class="xb-assistant-config-fields" data-xb-agent-config-fields ${normalizedLoadError ? 'disabled' : ''}>
+            <fieldset class="xb-assistant-config-fields" data-xb-agent-config-fields ${normalizedLoadError || configSave?.status === 'saving' ? 'disabled' : ''}>
+            ${executionScope ? `<div class="xb-agent-execution">
+                <label class="xb-agent-execution-choice"><span>${AGENT_API_COPY.execution}</span><select data-agent-execution="${escapeHtml(executionScope)}">${agentApiOptionsMarkup()}</select></label>
+                <small data-agent-execution-model aria-live="polite"></small>
+            </div>` : ''}
             ${tabsMarkup}
             <div class="xb-assistant-config-page" data-config-page-panel="main" ${mainActive ? '' : 'hidden'}>
             ${presetRowMarkup}
-            ${apiFields('main', showWebSettings ? buildWebSettingsMarkup() : '', assistantPermissionMarkup)}
+            ${apiFields('main', showWebSettings && !executionScope ? buildWebSettingsMarkup() : '', assistantPermissionMarkup)}
+            ${formSave('main')}
             </div>
-            ${delegatePageMarkup}
-            ${logisticsPageMarkup}
+            ${showDelegateSettings ? rolePage('delegate', executionScope || !showRoleTabs ? '' : delegatePresetHint) : ''}
+            ${showLogisticsSettings ? rolePage('logistics') : ''}
+            ${showWebSettings && executionScope ? buildWebSettingsMarkup() : ''}
             <div class="xb-assistant-runtime" id="xb-assistant-runtime">${escapeHtml(runtimeText)}</div>
             </fieldset>
             ${showInlineToast ? `<div class="xb-assistant-toast xb-assistant-toast-inline" id="xb-assistant-toast" aria-live="polite">${escapeHtml(normalizedLoadError || inlineToastText)}</div>` : ''}

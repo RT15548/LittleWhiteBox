@@ -20,7 +20,7 @@ const TEMPLATE_MODULE_NAME = "xiaobaix-template";
 const events = createModuleEvents('templateEditor');
 
 export function createDefaultTemplateSettings() {
-    return { enabled: true, characterBindings: {} };
+    return { enabled: false, characterBindings: {} };
 }
 
 async function STscript(command) {
@@ -1144,6 +1144,7 @@ async function checkEmbeddedTemplate() {
 
 function cleanup() {
     try { xbLog.info('templateEditor', 'cleanup'); } catch (error) { console.warn({ source: import.meta.url, operation: 'cleanup' }, error); }
+    $("#open_template_editor").off("click", openEditorEvent);
     events.cleanup();
     MessageHandler.stopStreamingCheck();
     state.observers.message?.disconnect();
@@ -1199,34 +1200,7 @@ function initTemplateEditor() {
         if (event_types[event]) events.on(event_types[event], handler);
     });
     
-    document.addEventListener('xiaobaixEnabledChanged', function(event) {
-        const enabled = event?.detail?.enabled;
-        if (!enabled) cleanup();
-        else {
-            setTimeout(() => {
-                if (TemplateSettings.get().enabled) {
-                    interceptor.setup();
-                    setupObserver();
-                    MessageHandler.reapplyAll();
-                }
-            }, 150);
-        }
-    });
-    
-    $("#xiaobaix_template_enabled").on("input", e => {
-        const enabled = $(e.target).prop('checked');
-        TemplateSettings.get().enabled = enabled;
-        saveSettingsDebounced();
-        updateStatus();
-        if (enabled) {
-            interceptor.setup();
-            setupObserver();
-            setTimeout(() => MessageHandler.reapplyAll(), 150);
-        } else cleanup();
-    });
-    
-    $("#open_template_editor").on("click", openEditorEvent);
-    $("#xiaobaix_template_enabled").prop("checked", TemplateSettings.get().enabled);
+    $("#open_template_editor").off("click", openEditorEvent).on("click", openEditorEvent);
     
     updateStatus();
     
@@ -1236,6 +1210,7 @@ function initTemplateEditor() {
     
     if (utils.isEnabled()) {
         setTimeout(() => {
+            if (!utils.isEnabled()) return;
             interceptor.setup();
             setupObserver();
             MessageHandler.reapplyAll();

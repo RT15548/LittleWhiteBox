@@ -47,7 +47,7 @@ export function buildAppMarkup(state) {
                                 showImageInput: true,
                                 showAssistantPermissions: false,
                                 isBusy: state.isBusy,
-                                canDeletePreset: (state.config?.presetNames || []).length > 1,
+
                                 activePage: state.configPage,
                                 runtimeText: '',
                                 configLoadError: state.configLoadError,

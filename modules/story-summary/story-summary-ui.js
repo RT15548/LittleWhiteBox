@@ -9,6 +9,8 @@ import { createSummaryAgentSettings } from './maintenance/api-settings.js';
 // iframe 内 UI 逻辑
 
 import { ARCHIVE_COPY, createSummaryArchive, getArchiveStateFacts } from './archive-view.js';
+import { initDreamPanel } from './dream/panel.js';
+import { DREAM_FRAME } from './dream/protocol.js';
 import { getArchiveCharacters, relationGraph } from './data/relation-graph.js';
 import { createRelationGraphEditor } from './relation-graph-editor.js';
 import { buildDossierModel } from './dossier-model.js';
@@ -42,6 +44,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     let archiveView;
     let dossierView;
     let dossierEditor;
+    let dreamPanel;
     let settingsDirty = false;
     let settingsSnapshot;
     let agentSettings;
@@ -2222,6 +2225,11 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         if (!d || d.source !== 'LittleWhiteBox') return;
 
         switch (d.type) {
+            case DREAM_FRAME.result:
+            case DREAM_FRAME.changed:
+            case DREAM_FRAME.reset:
+                dreamPanel.receive(d);
+                break;
             case 'SUMMARY_SECTION_SAVED':
                 dossierEditor.receive(d);
                 break;
@@ -2240,6 +2248,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 break;
             case 'CHAT_SUMMARY_STATE':
                 currentChatSummaryState = d.state;
+                dreamPanel.chatChanged();
                 syncCurrentChatSummaryControls();
                 break;
 
@@ -2689,6 +2698,13 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     // ═══════════════════════════════════════════════════════════════════════════
 
     function init() {
+        dreamPanel = initDreamPanel({
+            entry: $('archive-dream'),
+            dialog: $('memory-dream'),
+            send: postMsg,
+            identity: () => currentChatSummaryState.chatIdentity ?? null,
+            report: error => console.error('[Story Summary] Memory dream', error),
+        });
         document.querySelectorAll('[data-dossier-copy]').forEach(element => { element.textContent = DOSSIER_COPY[element.dataset.dossierCopy]; });
         dossierEditor = createDossierEditor({ getData: () => summaryData, postMsg, setHtml, h });
         dossierView = createDossierView({ getData: () => summaryData, getSelectedCharacter: () => currentCharacterId, editor: dossierEditor, setHtml, h });

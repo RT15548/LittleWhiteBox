@@ -63,6 +63,7 @@ function normalizeMetadata(source) {
         continuityChars: Array.isArray(source?.continuityChars) ? source.continuityChars : null,
         providerMetadata,
         presetId: String(source?.providerMetadata?.presetId || ''),
+        ...(source?.easterEgg === true ? { easterEgg: true } : {}),
     };
 }
 

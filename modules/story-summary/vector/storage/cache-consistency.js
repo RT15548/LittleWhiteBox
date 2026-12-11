@@ -98,6 +98,7 @@ export function inspectCacheSourceCoverage(cache, operation) {
     ]) {
         for (const record of records) {
             const source = index.get(record[key]);
+            if (kind === 'chunk' && !cachedIds.has(record.chunkId) && !source) continue;
             if (!matchesVectorSource(record, source && { ...source,
                 relationHash: record.hasRelationVector ? source.relationHash : undefined })
                 || (kind === 'state' && (!Number.isInteger(record.floor) || record.floor < 0 || record.floor >= chat.length))
@@ -111,7 +112,7 @@ export function inspectCacheSourceCoverage(cache, operation) {
     const vectorIds = new Set(cache.chunkVectors.map(record => record.chunkId));
     const missingFloors = new Set();
     for (const [id, source] of sources.chunks) {
-        if (!cachedIds.has(id) || !vectorIds.has(id)) missingFloors.add(source.chunk.floor);
+        if (source.chunk.floor <= (operation.endFloor ?? Infinity) && (!cachedIds.has(id) || !vectorIds.has(id))) missingFloors.add(source.chunk.floor);
     }
     return { missingChunkFloors: [...missingFloors].sort((a, b) => a - b) };
 }

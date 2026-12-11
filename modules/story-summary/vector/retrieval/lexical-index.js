@@ -1,4 +1,4 @@
-import { getContext } from '../../../../../../../extensions.js';
+import { getContext } from '../../data/memory-context.js';
 import { getPublishedSummaryStore as getSummaryStore } from '../../data/store.js';
 import { getAllChunks } from '../storage/chunk-store.js';
 import { xbLog } from '../../../../core/debug-core.js';

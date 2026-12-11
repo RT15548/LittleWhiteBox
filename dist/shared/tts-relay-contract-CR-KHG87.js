@@ -1,0 +1,1 @@
+var t=Object.freeze({direct:"direct",server:"server"}),o=Object.freeze({search:"search",speak:"speak",models:"models"});function c(r,s,a){const e=new URL(r.trim()||s);if(e.protocol!=="https:"&&(a||e.protocol!=="http:")||e.username||e.password||e.search||e.hash)throw new TypeError("Invalid TTS API base");return e.origin+e.pathname.replace(/\/+$/,"")}export{o as n,c as r,t};

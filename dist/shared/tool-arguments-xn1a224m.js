@@ -1,0 +1,1 @@
+var a="AGENT_TOOL_ARGUMENTS_INVALID",s=r=>`${r} 参数 JSON 解析失败，本次调用未执行。请修正 JSON 后重新调用。`;function N(r){try{return{args:JSON.parse(r.arguments||"{}")}}catch(e){return{failure:{ok:!1,error:a,toolName:r.name,message:s(r.name),raw:e.message}}}}export{N as n,a as t};

@@ -1,4 +1,5 @@
 import { ImageRequestOutcome, withImageRequestOutcome } from '../../shared/image-request-outcome.js';
+import retryPolicy from './novel-image-retry-policy.cjs';
 
 function waitForRetry(duration, signal) {
     return new Promise((resolve, reject) => {
@@ -22,8 +23,7 @@ export async function requestNovelImageWithRetry({ request, sendMode, signal, be
         if (signal?.aborted) throw previousFailure ?? withImageRequestOutcome(
             new DOMException(signal.reason?.message, 'AbortError'), ImageRequestOutcome.NOT_SUBMITTED);
     };
-    // attempt 0 = 首试；1 = 5xx 或 429 的一次重试；2 = 429 的第二次重试。
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; ; attempt++) {
         checkAdmission();
         if (await beforeRequest?.() === false) return null;
         checkAdmission();
@@ -31,15 +31,14 @@ export async function requestNovelImageWithRetry({ request, sendMode, signal, be
             return await request();
         } catch (error) {
             previousFailure = error;
-            const busy = error?.status === 429 && (sendMode === 'frontend' || error.upstreamResponse === true);
-            if (busy && attempt < 2 && retryDelayMs > 0) {
-                // 每次退避递增，避免连续撞上同一个限速窗口。
-                try { await waitForRetry(retryDelayMs * (attempt + 1), signal); }
+            // The server owns retries on both backend paths. Never repeat its POST.
+            if (sendMode !== 'frontend' || signal?.aborted) throw error;
+            const delay = retryPolicy.getRetryDelay(error?.status, attempt, retryDelayMs);
+            if (delay === null) throw error;
+            if (delay > 0) {
+                try { await waitForRetry(delay, signal); }
                 catch { throw error; } // Cancellation after a definite refusal is still an unbilled refusal.
-                continue;
             }
-            if (attempt > 0 || sendMode !== 'frontend' || signal?.aborted
-                || !(error?.status >= 500 && error.status < 600)) throw error;
         }
     }
 }

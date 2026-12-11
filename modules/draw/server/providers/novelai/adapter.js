@@ -16,7 +16,7 @@ function createUpstreamError(result) {
 }
 
 async function execute({ owner, context, item, signal }) {
-    const { key, insecure } = context;
+    const { key, insecure, retryDelayMs } = context;
     const { transport, url, characterReferenceFile } = item.request;
     let { payload } = item.request;
     if (characterReferenceFile) {
@@ -25,8 +25,8 @@ async function execute({ owner, context, item, signal }) {
         payload = references.withCharacterReference(payload, bytes, createIdentifier(webcrypto));
     }
     const result = transport === 'msgpack-stream'
-        ? await generateV5ImageBuffer({ url, key, payload, insecure, signal })
-        : await generateImageBuffer({ url, key, payload, insecure, signal });
+        ? await generateV5ImageBuffer({ url, key, payload, insecure, signal, retryDelayMs })
+        : await generateImageBuffer({ url, key, payload, insecure, signal, retryDelayMs });
     if (!result.ok) throw createUpstreamError(result);
     return {
         buffer: result.buffer,
@@ -57,7 +57,8 @@ function normalize(context, items, { parseTimeout, parseUrl }) {
         normalized.push({ kind: request.transport, request: { transport: request.transport, url, payload: request.payload,
             ...(characterReferenceFile ? { characterReferenceFile } : {}) }, timeout });
     }
-    return { context: { key, insecure: context?.insecure === true }, items: normalized };
+    return { context: { key, insecure: context?.insecure === true,
+        retryDelayMs: parseTimeout(context?.retryDelayMs) }, items: normalized };
 }
 
 module.exports = {

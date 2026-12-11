@@ -23,12 +23,17 @@ export function createRecallReuse() {
             || (changedFloor !== null && changedFloor < memory.replyStart)) invalidate();
     }
 
-    function prepare(context, type = 'normal') {
+    // summaryJson is the published summary object the memory would be built
+    // from. Every summary commit (including an automatic rollback triggered by
+    // a swipe) installs a new object, so a different reference means the
+    // adopted text may describe events that are no longer in the summary.
+    function prepare(context, type = 'normal', summaryJson = null) {
         // Quiet/impersonation calls keep their existing recall behavior and do
         // not own the conversational round's memory.
         if (!['normal', 'continue', 'swipe', 'regenerate'].includes(type)) {
             return { ticket: null, memory: null };
         }
+        if (memory && memory.summaryJson !== summaryJson) invalidate();
         const chat = context?.chat;
         if (!context?.chatId || !Array.isArray(chat) || !chat.length) {
             invalidate();
@@ -54,7 +59,7 @@ export function createRecallReuse() {
         return {
             ticket: {
                 version, chatLength: chat.length, chatId: context.chatId,
-                sourceRef: chat[sourceIndex], sourceIndex,
+                sourceRef: chat[sourceIndex], sourceIndex, summaryJson,
                 replyStart: type === 'continue' && !chat[lastIndex]?.is_user
                     ? lastIndex : sourceIndex + 1,
             },
@@ -67,9 +72,12 @@ export function createRecallReuse() {
             && ticket.chatLength === context.chat.length;
     }
 
-    function adopt(ticket, context, { text, boundary, role, report }) {
+    function adopt(ticket, context, { text, boundary, role, report, dreamSourcePlan }) {
         if (!isCurrent(ticket, context)) return false;
-        memory = Object.freeze({ ...bindingOf(ticket), text, boundary, role, report });
+        memory = Object.freeze({
+            ...bindingOf(ticket), text, boundary, role, report,
+            ...(dreamSourcePlan !== undefined ? { dreamSourcePlan } : {}),
+        });
         return true;
     }
 
@@ -83,8 +91,8 @@ export function createRecallReuse() {
     });
 }
 
-function bindingOf({ chatId, sourceRef, sourceIndex, replyStart }) {
-    return { chatId, sourceRef, sourceIndex, replyStart };
+function bindingOf({ chatId, sourceRef, sourceIndex, replyStart, summaryJson }) {
+    return { chatId, sourceRef, sourceIndex, replyStart, summaryJson };
 }
 
 // Visibility settings determine which original passages assembly may inject.

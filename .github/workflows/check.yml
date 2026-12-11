@@ -26,7 +26,7 @@ jobs:
     outputs:
       hosts: ${{ steps.references.outputs.hosts }}
       repository: ${{ steps.references.outputs.repository }}
-      indexVersion: ${{ steps.references.outputs.indexVersion }}
+      defaultVerificationVersion: ${{ steps.references.outputs.defaultVerificationVersion }}
     steps:
       - uses: actions/checkout@v4
       - id: references
@@ -35,7 +35,7 @@ jobs:
           node --input-type=module -e '
             import fs from "node:fs";
             const config = JSON.parse(fs.readFileSync("scripts/host/official.json"));
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `repository=${config.repository}\nindexVersion=${config.indexVersion}\nhosts=${JSON.stringify(Object.entries(config.verificationVersions).map(([version, commit]) => ({version, commit})))}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `repository=${config.repository}\ndefaultVerificationVersion=${config.defaultVerificationVersion}\nhosts=${JSON.stringify(Object.entries(config.verificationVersions).map(([version, commit]) => ({version, commit})))}\n`);
           '
   check:
     needs: references
@@ -63,11 +63,11 @@ jobs:
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
       # Do not build first: doing so would hide stale committed artifacts.
       - run: npm run check -- build
-        if: matrix.host.version == needs.references.outputs.indexVersion
+        if: matrix.host.version == needs.references.outputs.defaultVerificationVersion
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
       # The common build already checks types against the reference host.
       - run: node scripts/typecheck.mjs
-        if: matrix.host.version != needs.references.outputs.indexVersion
+        if: matrix.host.version != needs.references.outputs.defaultVerificationVersion
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
       - run: npm run check -- host
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox

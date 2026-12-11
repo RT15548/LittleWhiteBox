@@ -11,6 +11,7 @@ import {
 import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw-settings.js';
 import { stripDrawImageSlots } from '../../shared/image-marker-syntax.js';
 import { normalizeMessageSceneSourceText } from '../../shared/scene-source.js';
+import { planChatSceneSelection, selectionPlannerOptions } from '../../shared/scene-selection.js';
 import { bindScenePlanSource } from '../../shared/scene-placement.js';
 import { retryScenePlanning } from '../../shared/planner-retry.js';
 import { requestDrawChatSave } from '../../shared/draw-chat-save.js';
@@ -170,7 +171,11 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
         return submitPrepared(input, tasks, recipe, monitorGeneration, backend);
     }
 
-    async function generateAndInsertImages(input = {}) {
+    function generateSelectionImages({ messageId, onStateChange, ...selection }) {
+        return generateAndInsertImages({ messageId, onStateChange }, selection);
+    }
+
+    async function generateAndInsertImages(input = {}, selection = null) {
         const { promptOverride, negativePromptOverride, automatic = false, onStateChange } = input;
         const messageId = input.messageId == null ? findLastAIMessageId() : Number(input.messageId);
         const job = createJob(messageId);
@@ -182,15 +187,22 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             const [config, sharedSettings] = await Promise.all([loadSettings(provider), loadSharedDrawSettings()]);
             signal.throwIfAborted();
             const { ctx, message, messageId: liveId } = resolveFloorImageJobTarget(job, getContext());
-            if (message.is_user) throw new Error(DRAW_SLOT_COPY.sourceChanged);
-            const manual = sharedSettings.autoGenerateImages === false;
+            if (message.is_user || (selection && message.is_system)) throw new Error(DRAW_SLOT_COPY.sourceChanged);
+            const manual = !selection && sharedSettings.autoGenerateImages === false;
             const backend = config.sendMode === 'backend';
             const recipe = manual ? createGenerationRecipe(provider, config, input) : recipeFor(config, input);
             const planOptions = () => buildPlannerOptions(provider, { message, settings: config,
                 sharedSettings, signal, onStateChange: report, negativePrompt: negativePromptOverride,
-                referenceImages: recipe.referenceImages });
+                referenceImages: recipe.referenceImages, selection });
             const preparedInput = sourceText => ({ ctx, message, messageId: liveId, sourceText, job, onStateChange: report,
                 swipeIndex: job.swipeIndex, manual, onPlacement: () => requestDrawChatSave(ctx) });
+            if (selection && !backend) {
+                job.phase = 'llm';
+                report('llm', toScenePlannerProgress());
+                const { selected, plannerOptions } = await planOptions();
+                const planned = await planChatSceneSelection(selected, plannerOptions, job, getContext, runMultimodalScenePlan);
+                return await submitPrepared({ ...preparedInput(planned.sourceText), ...planned }, planned.tasks, recipe, monitorGeneration, false);
+            }
             if (promptOverride?.trim()) {
                 const sourceText = message.mes;
                 job.phase = 'llm';
@@ -215,8 +227,9 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             job.phase = 'submitting';
             return await submitProviderDrawRun({ ctx, message, messageId: liveId, provider, signal, automatic,
                 async preparePlanner({ maxPlanImages }) {
-                    const { plannerOptions } = await planOptions();
-                    return prepareScenePlannerInput({ ...plannerOptions, maxPlanImages, executionTarget: 'server' });
+                    const { selected, plannerOptions } = await planOptions();
+                    const options = selected ? selectionPlannerOptions(selected, plannerOptions) : { ...plannerOptions, maxPlanImages };
+                    return prepareScenePlannerInput({ ...options, executionTarget: 'server' });
                 },
                 createGenerationRecipe: () => recipe,
                 getCurrentContext: getContext, syncActiveSwipe: syncMesToSwipe, isMessageBeingEdited, onStateChange: report,
@@ -403,6 +416,6 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
         mountMessagePanel: mountFloor, releaseMessagePanel: (element, id) => panel?.releaseDrawPanel(element, id),
         isGenerating: messageId => messageId == null ? jobs.size > 0 : Boolean(getJob(messageId)),
         getGenerationPhase: messageId => getFloorImagePhase(getJob(messageId)), getGenerationState,
-        generateAndInsertImages, generateImagesFromText, abortGeneration,
+        generateAndInsertImages, generateSelectionImages, generateImagesFromText, abortGeneration,
     } };
 }

@@ -1,3 +1,5 @@
+import { extension_settings } from '../../../../extensions.js';
+import { saveSettingsDebounced } from '../../../../../script.js';
 import { createMessageButtonOwnership } from '../core/message-button-ownership.js';
 
 let stylesInjected = false;
@@ -12,10 +14,10 @@ const SELECTORS = {
 };
 
 const XPOS_KEY = 'xiaobaix_x_btn_position';
-const getXBtnPosition = () => {
+export const getXBtnPosition = () => {
   try {
     return (
-      window?.extension_settings?.LittleWhiteBox?.xBtnPosition ||
+      extension_settings.LittleWhiteBox?.xBtnPosition ||
       localStorage.getItem(XPOS_KEY) ||
       'name-left'
     );
@@ -23,6 +25,18 @@ const getXBtnPosition = () => {
     return 'name-left';
   }
 };
+
+export function setXBtnPosition(position) {
+  extension_settings.LittleWhiteBox.xBtnPosition = position;
+  saveSettingsDebounced();
+  // Older releases kept the position on this device; retain it for the native host.
+  localStorage.setItem(XPOS_KEY, position);
+  if (messageButtonOwnership.ownsButtons()) {
+    for (const button of document.querySelectorAll(SELECTORS.collapse)) {
+      ensureCollapseForMessage(button.closest(SELECTORS.messages), position);
+    }
+  }
+}
 
 const injectStyles = () => {
   if (stylesInjected) return;

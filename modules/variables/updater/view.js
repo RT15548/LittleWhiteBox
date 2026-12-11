@@ -3,6 +3,7 @@ import controlsCss from '../shared/update-controls.css?inline';
 import { COPY } from './copy.js';
 import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 import { renderUpdateResult } from './result-view.js';
+import { createVariableApiSettings } from '../shared/agent-api-settings.js';
 
 const element = (tag, text, className) => {
     const node = document.createElement(tag);
@@ -24,6 +25,9 @@ function createDialog(heading) {
 export function createUpdaterView(api) {
     const style = element('style', viewCss + controlsCss); document.head.append(style);
     const settingsView = createDialog(COPY.title), resultView = createDialog(COPY.resultTitle);
+    let apiEditor;
+    const destroyApiEditor = () => { apiEditor?.destroy(); apiEditor = undefined; };
+    settingsView.dialog.addEventListener('close', () => { if (!settingsView.dialog.open) destroyApiEditor(); });
     // Dialog buttons report inside their dialog; floor buttons have no dialog and use a toast.
     const button = (text, action, notice) => {
         const node = element('button', text); node.type = 'button';
@@ -44,6 +48,7 @@ export function createUpdaterView(api) {
     };
     function renderSettings() {
         const { main } = settingsView, settings = api.settings();
+        destroyApiEditor();
         main.replaceChildren();
         const save = () => api.saveSettings(settings);
         const auto = element('input'); auto.type = 'checkbox'; auto.checked = settings.auto;
@@ -62,13 +67,14 @@ export function createUpdaterView(api) {
         actions.append(button(COPY.preview, async () => { content.textContent = JSON.stringify(await api.preview(), null, 2); }, settingsView.notice),
             button(COPY.assistant, async () => { await api.openAssistant(); settingsView.dialog.close(); }, settingsView.notice));
         author.append(actions, content);
-        main.append(element('h3', COPY.pluginUpdate), autoLabel, sourceLabel, help, author);
+        apiEditor = createVariableApiSettings(source);
+        main.append(element('h3', COPY.pluginUpdate), autoLabel, sourceLabel, apiEditor.element, help, author);
     }
     function renderResult() {
         try { renderUpdateResult(api.result(), resultView.main); }
         catch (error) { resultView.main.replaceChildren(element('p', error.message)); }
     }
-    function open() { renderSettings(); if (!settingsView.dialog.open) settingsView.dialog.showModal(); }
+    function open() { if (!settingsView.dialog.open) { renderSettings(); settingsView.dialog.showModal(); } }
     function openResult() { renderResult(); if (!resultView.dialog.open) resultView.dialog.showModal(); }
     function refresh() { if (resultView.dialog.open) renderResult(); }
     function mountControls(target, status) {
@@ -84,6 +90,8 @@ export function createUpdaterView(api) {
         message.after(controls);
     }
     return { open, refresh, mountControls, dispose() {
+        destroyApiEditor();
+        if (settingsView.dialog.open) settingsView.dialog.close();
         settingsView.dialog.remove(); resultView.dialog.remove(); style.remove(); document.querySelectorAll('.xb-variable-controls').forEach(node => node.remove());
     } };
 }

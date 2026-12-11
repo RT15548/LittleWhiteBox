@@ -1,4 +1,5 @@
 import { normalizeWebSettings } from '../agent-core/web/settings.js';
+import { isAgentApiRole } from '../agent-core/api-roles.js';
 import { TOOL_RESULT_PAGE_CHARS } from '../agent-core/runtime/tool-result-pages.js';
 import { tryParseJson } from '../../shared/common/json-candidate.js';
 import { getRequestHeaders } from "../../../../../../script.js";
@@ -56,8 +57,6 @@ import {
 } from "./shared/lookup-scope.js";
 import {
     AGENT_SETTINGS_CONFIG_VERSION,
-    DEFAULT_PRESET_NAME,
-    buildDefaultPreset,
     normalizeAssistantSettings,
 } from "../agent-core/config.js";
 import {
@@ -273,19 +272,22 @@ function getAssistantSettings() {
 
 function buildRuntimeConfig() {
     const settings = getAssistantSettings();
-    const currentPreset = settings.presets?.[settings.currentPresetName] || buildDefaultPreset();
+    const currentPreset = settings.mainConfig;
     return {
         ...currentPreset,
         configVersion: CONFIG_VERSION,
         updatedAt: Number(settings.updatedAt) || 0,
         provider: currentPreset.provider || 'openai-compatible',
         workspaceFileName: settings.workspaceFileName || DEFAULT_WORKSPACE_FILE,
-        currentPresetName: settings.currentPresetName || DEFAULT_PRESET_NAME,
-        compactionApi: settings.compactionApi,
+        currentPresetName: settings.currentPresetName,
+        mainConfig: currentPreset,
+        delegateConfig: settings.delegateConfig,
+        delegateConfigured: settings.delegateConfigured,
         logisticsConfig: settings.logisticsConfig,
-        delegatePresetName: settings.delegatePresetName || settings.currentPresetName || DEFAULT_PRESET_NAME,
-        delegateConfig: settings.delegateConfig || {},
-        delegateConfigured: settings.delegateConfigured === true,
+        compactionApi: settings.compactionApi,
+        executionApis: settings.executionApis,
+        logisticsPresetName: settings.logisticsPresetName,
+        delegatePresetName: settings.delegatePresetName,
         presetNames: Object.keys(settings.presets || {}),
         presets: settings.presets || {},
         ...normalizeWebSettings(settings),
@@ -302,12 +304,11 @@ function buildRuntimeConfig() {
 }
 
 async function buildAssistantRuntimePayload(signal) {
-    let fileCount = 0;
+    let fileIndex;
     try {
-        const manifest = await loadManifest(signal);
-        fileCount = Array.isArray(manifest.files) ? manifest.files.length : 0;
-    } catch {
-        fileCount = 0;
+        fileIndex = await loadManifest(signal);
+    } catch (error) {
+        console.warn('[Assistant] Failed to load the reference index:', error);
     }
 
     let identityContent = DEFAULT_IDENTITY_CONTENT;
@@ -328,7 +329,9 @@ async function buildAssistantRuntimePayload(signal) {
     return {
         moduleId: MODULE_ID,
         extensionPath: extensionFolderPath,
-        indexedFileCount: fileCount,
+        indexedFileCount: fileIndex?.files?.length || 0,
+        hostVersion: scriptModule.CLIENT_VERSION?.split(':')[1],
+        referenceVersion: fileIndex?.referenceVersion,
         identityContent,
         workspace: {
             kernelVersion: WORKSPACE_KERNEL_VERSION,
@@ -491,24 +494,13 @@ function cloneDocumentedValue(sourceValue, treeNode) {
         return sourceValue;
     }
 
-    const target = Object.create(null);
-    treeNode.children.forEach((childNode, key) => {
-        if (sourceValue == null || !(key in sourceValue)) return;
-        const clonedChild = cloneDocumentedValue(sourceValue[key], childNode);
-        target[key] = clonedChild;
-    });
-    return Object.freeze(target);
+    return cloneDocumentedNamespace(sourceValue, treeNode);
 }
 
-function cloneDocumentedNamespace(sourceNamespace, tree, wrappers = {}) {
+function cloneDocumentedNamespace(sourceNamespace, tree) {
     const target = Object.create(null);
     tree.children.forEach((childNode, key) => {
         if (sourceNamespace == null || !(key in sourceNamespace)) return;
-        const pathKey = key;
-        if (pathKey in wrappers) {
-            target[key] = wrappers[pathKey];
-            return;
-        }
         const clonedChild = cloneDocumentedValue(sourceNamespace[key], childNode);
         target[key] = clonedChild;
     });
@@ -520,7 +512,7 @@ function buildDocumentedJsApiContext(rawContext, manifest = {}) {
     return cloneDocumentedNamespace(rawContext, ctxTree);
 }
 
-function buildDocumentedJsApiNamespace(manifest = {}, documentedContext, signal) {
+function buildDocumentedJsApiNamespace(manifest = {}, signal) {
     let workspace;
     const slashRuntimeNamespace = {
         ...slashCommandsModule,
@@ -545,9 +537,6 @@ function buildDocumentedJsApiNamespace(manifest = {}, documentedContext, signal)
         extensions: cloneDocumentedNamespace(
             extensionsModule,
             createAllowedPathTree(Array.isArray(manifest.allowedPaths) ? manifest.allowedPaths : [], 'st.extensions.'),
-            {
-                getContext: () => documentedContext,
-            },
         ),
         slash: cloneDocumentedNamespace(
             slashRuntimeNamespace,
@@ -3054,9 +3043,6 @@ async function runJavaScriptApi(args = {}, options = {}) {
 
     const code = String(args.code || '').trim();
     const purpose = String(args.purpose || '').trim();
-    const safety = String(args.safety || '').trim();
-    const expectedOutput = String(args.expectedOutput || '').trim();
-    const apiPaths = Array.isArray(args.apiPaths) ? args.apiPaths : [];
 
     try {
         const [manifest, runtimeModule] = await Promise.all([
@@ -3067,13 +3053,10 @@ async function runJavaScriptApi(args = {}, options = {}) {
 
         const rawContext = getContext();
         const documentedContext = buildDocumentedJsApiContext(rawContext, manifest);
-        const st = buildDocumentedJsApiNamespace(manifest, documentedContext, options.signal);
+        const st = buildDocumentedJsApiNamespace(manifest, options.signal);
         const result = await runtimeModule.runJavaScriptApi({
             code,
             purpose,
-            apiPaths,
-            safety,
-            expectedOutput,
             manifest,
             ctx: documentedContext,
             st,
@@ -3110,9 +3093,6 @@ async function runJavaScriptApi(args = {}, options = {}) {
             requestKind: 'unknown',
             usedApis: [],
             calledApis: [],
-            note: [code, purpose, expectedOutput].every(Boolean)
-                ? ''
-                : '必须提供 code、purpose、expectedOutput。',
         });
     }
 }
@@ -3350,14 +3330,14 @@ function revealAssistantSettings() {
     if (!iframe?.contentWindow) return false;
     postToIframe(iframe, {
         type: 'xb-assistant:open-settings',
-        payload: {},
+        payload: pendingOpenSettingsReveal,
     });
     pendingOpenSettingsReveal = false;
     return true;
 }
 
-function openAssistantSettings() {
-    pendingOpenSettingsReveal = true;
+export function openAssistantSettings(role) {
+    pendingOpenSettingsReveal = isAgentApiRole(role) ? { role } : {};
     openAssistant();
     if (assistantFrameReady) {
         revealAssistantSettings();

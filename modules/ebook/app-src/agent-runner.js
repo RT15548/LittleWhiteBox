@@ -463,7 +463,7 @@ export function createEbookAgentRunner(deps = {}) {
         executeToolCall: async (toolCall, args, parentRun = {}) => {
             const runtime = createBookToolRuntime({
                 getBookId: () => parentRun.bookId || state.book?.id,
-                getSearchConfig: () => getActiveProviderConfig({ role: 'delegate' }),
+                getSearchConfig: () => getActiveProviderConfig(),
                 signal: parentRun?.controller?.signal,
                 readOnly: true,
                 isAbortError,
@@ -480,7 +480,7 @@ export function createEbookAgentRunner(deps = {}) {
         getSystemPrompt: () => EBOOK_DELEGATE_PROMPT,
         resolveToolDefinitions: () => getEbookToolDefinitions({
             readOnly: true,
-            webSearchEnabled: isWebConfigured(getActiveProviderConfig({ role: 'delegate' })),
+            webSearchEnabled: isWebConfigured(getActiveProviderConfig()),
         }),
         safeJsonParse,
         isAbortError,

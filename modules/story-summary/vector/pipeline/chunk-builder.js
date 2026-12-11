@@ -3,7 +3,7 @@
 // 标准 RAG chunking: ~200 tokens per chunk
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { getContext } from '../../../../../../../extensions.js';
+import { getContext } from '../../data/memory-context.js';
 import { getChatIdentity } from '../../data/chat-identity.js';
 import {
     getMeta,
@@ -24,6 +24,8 @@ import { inputDigest } from '../utils/vector-input-digest.js';
 import { createAbortError } from '../../../../shared/common/abort-utils.js';
 import { trackVectorActivity } from '../runtime/vector-activity.js';
 
+import { getMemorySourceEnd } from '../../data/memory-source-end.js';
+
 const MODULE_ID = 'chunk-builder';
 const INCREMENTAL_EMBED_BATCH_SIZE = 20;
 
@@ -38,8 +40,8 @@ export async function getChunkBuildStatus() {
     }
 
     const meta = await getMeta(chatId);
-    const totalFloors = chat?.length || 0;
-    const builtFloors = meta.lastChunkFloor + 1;
+    const totalFloors = Math.max(0, getMemorySourceEnd(chat) + 1);
+    const builtFloors = Math.min(totalFloors, meta.lastChunkFloor + 1);
 
     return {
         totalFloors,
@@ -71,7 +73,8 @@ export async function buildAllChunks(options = {}) {
     await updateMeta(chatId, { lastChunkFloor: -1, fingerprint });
 
     const allChunks = [];
-    for (let floor = 0; floor < chat.length; floor++) {
+    const endFloor = getMemorySourceEnd(chat);
+    for (let floor = 0; floor <= endFloor; floor++) {
         const chunks = chunkMessage(floor, chat[floor]);
         allChunks.push(...chunks);
     }
@@ -112,7 +115,7 @@ export async function buildAllChunks(options = {}) {
     }
 
     if (isCancelled()) return { built: completed, errors };
-    if (!errors) await updateMeta(chatId, { lastChunkFloor: chat.length - 1 });
+    if (!errors) await updateMeta(chatId, { lastChunkFloor: endFloor });
 
     xbLog.info(MODULE_ID, `构建完成：${completed} 个向量，${errors} 个错误`);
 
@@ -165,7 +168,7 @@ async function buildIncrementalChunksInner(options, activity) {
     }
 
     const startFloor = meta.lastChunkFloor + 1;
-    const endFloor = chat.length - 1;
+    const endFloor = getMemorySourceEnd(chat);
     if (isCancelled()) return cancelledResult(startFloor, endFloor);
     if (startFloor > endFloor) {
         return { success: true, status: 'up_to_date', built: 0, startFloor, endFloor };

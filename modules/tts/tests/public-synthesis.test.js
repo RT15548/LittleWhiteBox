@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
-import { prepareTtsRequest } from '../tts-request.js';
-import { buildTtsV3Body } from '../tts-request-body.js';
-import { synthesizeV3 } from '../tts-api.js';
+import { buildCacheKey as key } from '../providers/doubao/cache-key.js';
+import { synthesize } from '../providers/doubao/synthesis.js';
+import { setHostRequestHeadersProvider } from '../../../shared/host-request-headers.js';
+import { prepareTtsRequest } from '../providers/doubao/request.js';
+import { buildTtsV3Body } from '../providers/doubao/request-body.js';
+import { synthesizeV3 } from '../providers/doubao/api.js';
+import { SEED3_MODEL } from '../providers/doubao/seed3.js';
 import { createTtsExternalSynthesis } from '../tts-external.js';
 
 // Contracts: all explicit options reach the wire without changing defaults (wrong paid synthesis);
@@ -36,10 +38,6 @@ test('unsupported free options and unknown auth fields fail instead of being ign
 
 // Cache identity must track the effective wire payload (invisible wrong voice/content reuse).
 test('every effective synthesis field participates in the local cache identity', () => {
-    const source = readFileSync(new URL('../tts.js', import.meta.url), 'utf8');
-    const start = source.indexOf('function buildCacheKey(');
-    const end = source.indexOf('\nasync function getCacheStatsSafe', start);
-    const key = runInNewContext(`(${source.slice(start, end)})`, { buildTtsV3Body, hashString: value => value });
     const params = prepareTtsRequest(config(), 'text', { emotion: 'happy' });
     const changes = { text: 'other', speaker: 'other', resourceId: 'seed-tts-2.0', uid: 'other', model: 'other',
         format: 'wav', sampleRate: 16000, speechRate: 0, loudnessRate: 1, emotion: '', emotionScale: 0,
@@ -47,6 +45,11 @@ test('every effective synthesis field participates in the local cache identity',
         enableLanguageDetector: false, maxLengthToFilterParenthesis: 0, postProcessPitch: 0,
         cacheConfig: { use_cache: false }, appId: 'other' };
     for (const [field, value] of Object.entries(changes)) assert.notEqual(key({ ...params, [field]: value }), key(params), field);
+    const seed3 = { resourceId: SEED3_MODEL, speaker: 'seed3-voice', text: 'text' };
+    assert.notEqual(key(seed3), key({ ...seed3, resourceId: 'seed-tts-2.0' }));
+    for (const [field, value] of Object.entries({ speaker: 'other', cacheAccount: 'other-account', speed: 1.1, contextTexts: ['轻声'], explicitLanguage: 'ja' })) {
+        assert.notEqual(key({ ...seed3, [field]: value }), key(seed3), field);
+    }
 });
 test('downloaded audio has its requested MIME and provider errors cannot be reported as success', async t => {
     const original = globalThis.fetch;
@@ -61,17 +64,12 @@ test('downloaded audio has its requested MIME and provider errors cannot be repo
 test('only completed audio is returned and cached, including completion without usage', async t => {
     const original = globalThis.fetch;
     t.after(() => { globalThis.fetch = original; });
-    const source = readFileSync(new URL('../tts.js', import.meta.url), 'utf8');
-    const start = source.indexOf('async function synthesizeAuthBlob(');
-    const end = source.indexOf('\nexport function cleanupTts', start);
     let writes = 0;
     let calls = 0;
     let complete = false;
-    const synthesize = runInNewContext(`(${source.slice(start, end)})`, {
-        synthesizeV3, buildV3Headers: () => ({}), tryLoadLocalCache: async () => null,
-        buildCacheKey: () => 'fixture', reportCacheWriteFailure: assert.fail,
-        storeLocalCache: async () => { writes++; },
-    });
+    setHostRequestHeadersProvider(() => ({}));
+    t.after(() => setHostRequestHeadersProvider(null));
+    const cache = { tryLoadLocalCache: async () => null, storeLocalCache: async () => { writes++; } };
     globalThis.fetch = async () => {
         calls++;
         const lines = [JSON.stringify({ code: 0, data: btoa('audio') })];
@@ -80,17 +78,29 @@ test('only completed audio is returned and cached, including completion without 
         return new Response(lines.join('\n'));
     };
     const states = [];
-    const params = { ...prepareTtsRequest(config(), 'text'), onProgress: event => states.push(event.state) };
-    await assert.rejects(synthesize(params, config()), { code: 'invalid_result' });
+    const params = { onProgress: event => states.push(event.state) };
+    await assert.rejects(synthesize('text', params, config(), cache), { code: 'invalid_result' });
     assert.equal(writes, 0);
     assert.equal(states.includes('complete'), false);
     assert.equal(calls, 1);
     complete = true;
-    const audio = await synthesize(params, config());
+    const audio = await synthesize('text', params, config(), cache);
     assert.equal(await audio.text(), 'audio');
     assert.equal(writes, 1);
     assert.equal(states.at(-1), 'complete');
     assert.equal(calls, 2);
+
+    const seed3 = { ...params, resourceId: SEED3_MODEL, speaker: 'S_fixture' };
+    const seedConfig = { volc: { seed3ApiKey: 'seed', explicitLanguage: '' } };
+    globalThis.fetch = async () => new Response(JSON.stringify({ event: 'audio', audio: btoa('partial') }));
+    await assert.rejects(synthesize('text', seed3, seedConfig, cache), { code: 'invalid_result' });
+    assert.equal(writes, 1);
+    globalThis.fetch = async () => new Response([
+        { event: 'audio', audio: btoa('complete') },
+        { event: 'final', reason: 'TTS_STREAM_FINAL_REASON_CLOSED' },
+    ].map(event => JSON.stringify(event)).join('\n'));
+    assert.equal(await (await synthesize('text', seed3, seedConfig, cache)).text(), 'complete');
+    assert.equal(writes, 2);
 });
 
 test('disposal cancels only owned synthesis and never starts another request', async () => {

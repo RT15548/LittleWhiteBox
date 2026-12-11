@@ -22,7 +22,7 @@ function createSettings(overrides = {}) {
         immersive: { enabled: false },
         preview: { enabled: false },
         storyOutline: { enabled: false },
-        tts: { enabled: false },
+        ttsProvider: 'disabled',
         xiaobaiOs: { enabled: false },
         ...overrides,
     };
@@ -137,7 +137,7 @@ test('unsupported enabled features reject managed ownership before registration'
 });
 
 test('managed ownership admits enabled OS, TTS and outline without requiring a backend', () => {
-    const settings = createSettings({ xiaobaiOs: { enabled: true }, tts: { enabled: true }, storyOutline: { enabled: true } });
+    const settings = createSettings({ xiaobaiOs: { enabled: true }, ttsProvider: 'doubao', storyOutline: { enabled: true } });
 
     assert.deepEqual(getUnsupportedManagedFeatures({
         settings,

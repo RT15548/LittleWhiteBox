@@ -142,6 +142,7 @@ function previewOptions(record, item, target) {
         tags: item.previewMetadata?.tags || '',
         presetId: item.previewMetadata?.presetId || '',
         title: item.previewMetadata?.title || '',
+        ...(item.previewMetadata?.easterEgg === true ? { easterEgg: true } : {}),
         positive: item.previewMetadata?.positive || '',
         characterPrompts: item.previewMetadata?.characterPrompts ?? null,
         negativePrompt: item.previewMetadata?.negativePrompt ?? null,

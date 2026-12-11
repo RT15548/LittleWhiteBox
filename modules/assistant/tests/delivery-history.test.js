@@ -5,16 +5,29 @@ import { parseHTML } from 'linkedom';
 import { createSessionStore } from '../app-src/state/session-store.js';
 import { createChatUi } from '../app-src/ui/chat-ui.js';
 import { deliveredText } from '../plugins/delivery/history.js';
-import { DEFAULT_REQUIREMENTS, TOOL_DELIVER } from '../plugins/delivery/protocol.js';
+import { createResponseDelivery, DEFAULT_REQUIREMENTS, TOOL_DELIVER } from '../plugins/delivery/protocol.js';
 import { loadDeliverySettings, saveDeliverySettings } from '../plugins/delivery/settings.js';
 
-function session() {
+function session(getToolActivity = () => null) {
     const state = { messages: [], compactions: [], editingMessageIndex: -1 };
     const deps = { state, normalizeAttachments: items => items || [], normalizeThoughtBlocks: items => items || [],
         createRequestId: () => 'restored', getActiveContextMessages: () => state.messages };
-    return { state, store: createSessionStore(deps), ui: createChatUi({ ...deps, getToolActivity: () => null }) };
+    return { state, store: createSessionStore(deps), ui: createChatUi({ ...deps, getToolActivity }) };
 }
 
+function localPrelude() {
+    const delivery = createResponseDelivery({ enabled: true }, { provider: 'google' });
+    return delivery.createPrelude().flatMap(({ name, content }, i) => {
+        const id = `delivery-1730000000000-${i}`;
+        return [
+            { role: 'assistant', content, toolCalls: [{ name, id, arguments: '{}' }] },
+            { role: 'tool', toolCallId: id, toolName: name, content: JSON.stringify(delivery.execute(name)) },
+        ];
+    });
+}
+
+// Reading contract: local preparation stays out of the steps after reload, while incomplete
+// submissions stay visible as activity and never become replies (misleading or lost reply).
 test('a successful delivery is one Markdown reply after disabling and reopening; failed receipts never become replies', async () => {
     const { document } = parseHTML('<html><body><div id="chat"><div></div></div></body></html>');
     const previous = globalThis.document;
@@ -31,7 +44,8 @@ test('a successful delivery is one Markdown reply after disabling and reopening;
         const body = '**published**';
         const call = (id, text) => ({ role: 'assistant', content: '', toolCalls: [{ id, name: TOOL_DELIVER, arguments: JSON.stringify({ body: text }) }] });
         const receipt = (id, value) => ({ role: 'tool', toolName: TOOL_DELIVER, toolCallId: id, content: JSON.stringify(value) });
-        original.state.messages.push({ role: 'user', content: 'reply' }, call('a', 'draft only'), receipt('a', { ok: false, body: 'failed' }),
+        original.state.messages.push({ role: 'user', content: 'reply' }, ...localPrelude(),
+            call('a', 'draft only'), receipt('a', { ok: false, error: 'reply_body_required' }),
             call('a', body), receipt('a', { ok: true }));
         assert.equal((await original.store.persistSession()).ok, true);
         saveDeliverySettings({ enabled: false, requirements: 'concise' }, storage);
@@ -47,9 +61,41 @@ test('a successful delivery is one Markdown reply after disabling and reopening;
         assert.equal(replies.length, 1);
         assert.equal(replies[0].querySelector('.xb-assistant-markdown strong').textContent, 'published');
         assert.ok(replies[0].querySelector('[data-message-action="copy"]'));
-        assert.ok(!chat.querySelector('.xb-assistant-process .xb-assistant-bubble'));
+        assert.equal(chat.querySelectorAll('.xb-assistant-delivery-prelude').length, 1);
+        assert.equal(chat.querySelectorAll('.xb-assistant-process [data-status="failed"]').length, 1);
+        assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 1);
+        assert.ok(!chat.textContent.includes('reply_body_required'));
         saveDeliverySettings(preferences, storage);
         assert.equal(map.size, 0);
+    } finally {
+        globalThis.document = previous;
+    }
+});
+
+test('live delivery keeps real work visible and promotes only a successful submission to the timeline', () => {
+    const { document } = parseHTML('<html><body><div id="chat"><div></div></div></body></html>');
+    const previous = globalThis.document;
+    globalThis.document = document;
+    try {
+        const { state, ui } = session(() => 'preparing');
+        const chat = document.getElementById('chat');
+        const modelSteps = localPrelude();
+        for (let i = 0; i < modelSteps.length; i += 2) {
+            modelSteps[i].toolCalls[0].id = modelSteps[i + 1].toolCallId = `model-${i}`;
+        }
+        const submit = { id: 'submit', name: TOOL_DELIVER, arguments: JSON.stringify({ body: '**完整答复**' }) };
+        state.messages.push({ role: 'user', content: 'reply' }, ...localPrelude(), ...modelSteps,
+            { role: 'assistant', toolCalls: [submit] });
+        state.isBusy = true;
+        ui.renderMessages(chat);
+        assert.equal(chat.querySelectorAll('.xb-assistant-delivery-prelude').length, 1);
+        assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 3);
+        assert.ok(chat.querySelector('.xb-assistant-process [data-status="running"]'));
+        assert.equal(chat.querySelectorAll('.xb-assistant-bubble.role-assistant').length, 0);
+        state.messages.push({ role: 'tool', toolCallId: submit.id, toolName: submit.name, content: '{"ok":true}' });
+        ui.renderMessages(chat);
+        assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 2);
+        assert.equal(chat.querySelector('.xb-assistant-bubble.role-assistant strong').textContent, '完整答复');
     } finally {
         globalThis.document = previous;
     }

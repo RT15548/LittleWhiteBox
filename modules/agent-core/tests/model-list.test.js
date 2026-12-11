@@ -6,6 +6,93 @@ import { setHostChatCompletionsRequestHeadersProvider } from '../../../shared/ho
 import { normalizeAgentPreset } from '../config.js';
 import { resolveActiveProviderConfig } from '../provider-resolution.js';
 
+// Missing catalog entries / leaked credentials: follow the provider's cursor on
+// the same route and credentials, and never publish a partial list as success.
+test('Claude direct discovery collects every page and falls back to the last model ID', async t => {
+    const requests = [];
+    const pages = [
+        { data: [{ id: 'claude-first' }], last_id: 'provided-cursor', has_more: true },
+        { data: [{ id: 'claude-first' }, { id: 'claude-second' }], has_more: true },
+        { data: [{ id: 'claude-third' }], has_more: false },
+    ];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        requests.push({ url: new URL(url), headers: new Headers(options.headers), signal: options.signal });
+        return Response.json(pages[requests.length - 1]);
+    });
+    const { signal } = new AbortController();
+    assert.deepEqual(await pullModelsForProvider({ provider: 'anthropic', baseUrl: 'https://api.anthropic.com',
+        apiKey: 'fixture', modelListAuth: 'x-api-key' }, { signal }), ['claude-first', 'claude-second', 'claude-third']);
+    assert.deepEqual(requests.map(({ url }) => [url.pathname, url.searchParams.get('limit'), url.searchParams.get('after_id')]), [
+        ['/v1/models', '1000', null], ['/v1/models', '1000', 'provided-cursor'], ['/v1/models', '1000', 'claude-second'],
+    ]);
+    assert.ok(requests.every(item => item.signal === signal && item.headers.get('x-api-key') === 'fixture'));
+});
+
+test('Gemini direct discovery follows nextPageToken without losing the selected auth or route', async t => {
+    const requests = [];
+    const { signal } = new AbortController();
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        requests.push(new URL(url));
+        assert.equal(options.signal, signal);
+        return Response.json(requests.length === 1
+            ? { models: [{ name: 'models/text-embedding-fixture' }], nextPageToken: 'next+/' }
+            : { models: [{ name: 'models/gemini-second' }] });
+    });
+    assert.deepEqual(await pullModelsForProvider({ provider: 'google', baseUrl: 'https://relay.test/gateway/v1beta',
+        apiKey: 'fixture+/', modelListAuth: 'x-goog-api-key' }, { signal }), ['gemini-second']);
+    assert.deepEqual(requests.map(url => [url.pathname, url.searchParams.get('key'), url.searchParams.get('pageToken')]), [
+        ['/gateway/v1beta/models', 'fixture+/', null], ['/gateway/v1beta/models', 'fixture+/', 'next+/'],
+    ]);
+});
+
+// Relative relay routes must fetch a complete catalog without moving its credentials to another host.
+test('relative Claude and Gemini relay addresses work for single and paginated catalogs', async t => {
+    const pageBase = 'https://tavern.test/app/';
+    for (const [provider, baseUrl, modelListAuth, path, parameter] of [
+        ['anthropic', '/relay', 'x-api-key', '/relay/v1/models', 'after_id'],
+        ['google', './relay', 'x-goog-api-key', '/app/relay/v1beta/models', 'pageToken'],
+    ]) {
+        for (const paginated of [false, true]) await t.test(`${provider}/${paginated ? 'multiple' : 'single'}`, async t => {
+            const requests = [];
+            t.mock.method(globalThis, 'fetch', async (url, options) => {
+                const target = new URL(url, pageBase);
+                assert.equal(target.origin + target.pathname, new URL(path, pageBase).href);
+                assert.equal(target.searchParams.get(parameter), requests.length ? 'cursor+/' : null);
+                if (provider === 'google') assert.equal(target.searchParams.get('key'), 'fixture+/');
+                else assert.equal(new Headers(options.headers).get('x-api-key'), 'fixture+/');
+                requests.push(target);
+                const more = paginated && requests.length === 1;
+                const id = 'model-' + requests.length;
+                return Response.json(provider === 'anthropic'
+                    ? { data: [{ id }], has_more: more, last_id: 'cursor+/' }
+                    : { models: [{ name: 'models/' + id }], ...(more ? { nextPageToken: 'cursor+/' } : {}) });
+            });
+            assert.deepEqual(await pullModelsForProvider({ provider, baseUrl, apiKey: 'fixture+/', modelListAuth }),
+                paginated ? ['model-1', 'model-2'] : ['model-1']);
+        });
+    }
+});
+
+test('Claude and Gemini reject a failed or looping next page instead of returning the first page', async t => {
+    for (const [provider, page, second] of [
+        ['anthropic', { data: [{ id: 'fixture-first' }], has_more: true, last_id: 'next' }, 403],
+        ['google', { models: [{ name: 'models/gemini-first' }], nextPageToken: 'next' }, 200],
+    ]) {
+        await t.test(provider, async t => {
+            const requests = [];
+            t.mock.method(globalThis, 'fetch', async (url) => {
+                requests.push(new URL(url));
+                return Response.json(page, { status: requests.length === 1 ? 200 : second });
+            });
+            await assert.rejects(pullModelsForProvider({ provider, baseUrl: 'https://relay.test', apiKey: 'fixture' }),
+                provider === 'anthropic' ? { status: 403 } : /分页游标/);
+            assert.equal(requests.length, 2);
+            assert.equal(requests[0].search, '');
+            assert.equal(requests[1].searchParams.get(provider === 'anthropic' ? 'after_id' : 'pageToken'), 'next');
+        });
+    }
+});
+
 test('OpenAI model listing and chat share the same base without rewriting saved addresses', async t => {
     setHostChatCompletionsRequestHeadersProvider(() => ({}));
     t.after(() => setHostChatCompletionsRequestHeadersProvider(null));

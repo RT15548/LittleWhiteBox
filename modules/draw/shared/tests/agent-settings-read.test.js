@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
+import { DRAW_AGENT_SCOPE } from '../agent-execution.js';
 
 // Acceptance (wrong model/credentials, paid requests): before the first v2 save,
 // drawing must use the selected v1 preset through the shared read boundary;
@@ -31,6 +32,15 @@ test('drawing cold reads upgrade saved presets without writes or replacement ide
     for (const field of ['model', 'baseUrl', 'apiKey']) assert.equal(result.providerConfig[field], active[field]);
     assert.deepEqual(disk, original);
     disk.currentPresetName = 'deleted-preset';
+    await assert.rejects(resolveDrawAgentProviderConfig(), { code: 'AGENT_PRESET_INVALID' });
+    disk = { configVersion: 6, currentPresetName: 'primary', delegatePresetName: 'other', logisticsPresetName: 'budget',
+        executionApis: { [DRAW_AGENT_SCOPE]: 'logistics' },
+        presets: { primary: { model: 'primary' }, other: { model: 'other' },
+            budget: { model: 'draw-budget', apiKey: 'offline-key' } } };
+    const routed = (await resolveDrawAgentProviderConfig()).providerConfig;
+    assert.equal(routed.model, 'draw-budget');
+    assert.equal(routed.apiKey, 'offline-key');
+    disk.logisticsPresetName = '';
     await assert.rejects(resolveDrawAgentProviderConfig(), { code: 'AGENT_PRESET_INVALID' });
     failedRead = true;
     await assert.rejects(resolveDrawAgentProviderConfig(), { code: 'AGENT_SETTINGS_LOAD_FAILED' });

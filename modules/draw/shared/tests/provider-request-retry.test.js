@@ -9,7 +9,7 @@ import { fixture } from './helpers/draw-journey.js';
 import { IMAGE_BATCH_JOBS_CAPABILITY, DRAW_WORK_CANCELLATION_CAPABILITY } from '../backend-image-jobs.js';
 
 // Acceptance contracts (cost: duplicate charges / discarded paid results):
-// - Only direct NovelAI HTTP 5xx retries once; proxy modes and transport failures never regenerate.
+// - The browser retries only direct NovelAI. For backend sends it opts into server-side retries without resubmitting.
 // - Removal or cancellation before either submission prevents that submission.
 // - A successful retry is delivered once; final failure keeps its actual cause on the card.
 const host = {};
@@ -63,10 +63,10 @@ function novel(sendMode = 'frontend', handlers = {}, useImageBackendJobs = false
     return api.runNovelImageBatch({ requests: [{}], compiledBatch, ...handlers });
 }
 
-test('actual providers retry HTTP 5xx only for direct NovelAI, at most once', async t => {
+test('the browser retries HTTP 410 and 5xx only for direct NovelAI, at most once', async t => {
     const originalFetch = globalThis.fetch;
     t.after(() => { globalThis.fetch = originalFetch; });
-    for (const status of [500, 501, 502, 503, 504, 599]) {
+    for (const status of [410, 500, 501, 502, 503, 504, 599]) {
         for (const mode of ['frontend', 'frontend-v5', 'backend', 'sd', 'comfy-proxy', 'comfy-direct']) {
             let requests = 0;
             globalThis.fetch = async () => { requests++; return new Response('upstream failure', { status }); };
@@ -99,13 +99,14 @@ test('actual providers retry HTTP 5xx only for direct NovelAI, at most once', as
     assert.equal(result.outcomes[0].error.status, 503);
 });
 
-test('only direct or explicitly forwarded upstream 429 authorizes another image purchase', async t => {
+test('the browser retries direct 429 but sends backend requests only once with server retry enabled', async t => {
     const originalFetch = globalThis.fetch;
     t.after(() => { globalThis.fetch = originalFetch; });
-    for (const [mode, forwarded, count] of [['frontend', false, 3], ['backend', true, 3], ['backend', false, 1], ['stream', false, 1]]) {
+    for (const [mode, forwarded, count] of [['frontend', false, 3], ['backend', true, 1], ['backend', false, 1], ['stream', false, 1]]) {
         let sent = 0;
-        globalThis.fetch = async () => {
+        globalThis.fetch = async (_url, { body }) => {
             sent++;
+            if (mode !== 'frontend') assert.equal(JSON.parse(body).retryDelayMs, 1);
             return forwarded ? Response.json({ ok: false, status: 429 }) : new Response('busy', { status: 429 });
         };
         const result = mode === 'stream' ? await novel('backend', {
@@ -146,17 +147,24 @@ test('a malformed proxy envelope with a status field cannot authorize a retry', 
     assert.equal(result.outcomes[0].error.imageRequestOutcome, 'unknown');
 });
 
-test('a successful NovelAI retry is delivered once and checks admission twice', async t => {
+test('a NovelAI 410 retry sends the same request and delivers the image once', async t => {
     const originalFetch = globalThis.fetch;
     t.after(() => { globalThis.fetch = originalFetch; });
-    let requests = 0, starts = 0, deliveries = 0;
-    globalThis.fetch = async () => ++requests === 1 ? new Response('busy', { status: 503 })
-        : new Response(image, { headers: { 'Content-Type': 'image/png' } });
+    const requests = [];
+    let starts = 0, deliveries = 0;
+    globalThis.fetch = async (url, { body }) => {
+        requests.push({ url, body });
+        return requests.length === 1 ? new Response('gone', { status: 410 })
+            : new Response(image, { headers: { 'Content-Type': 'image/png' } });
+    };
     const result = await novel('frontend', {
         onItemStarting: () => { starts++; }, onItemReady: () => { deliveries++; },
     });
     assert.equal(result.outcomes[0].state, 'ready');
-    assert.equal(requests, 2); assert.equal(starts, 2); assert.equal(deliveries, 1);
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1], requests[0]);
+    assert.equal(starts, 2);
+    assert.equal(deliveries, 1);
 });
 
 test('cancellation during either admission or the first HTTP failure cannot resubmit', async t => {
@@ -201,10 +209,10 @@ test('removing an actual in-flight card prevents a NovelAI retry and leaves no i
     assert.deepEqual(await h.api.getPreviewsForMessage(h.ctx.chatId, 0), []);
 });
 
-test('the final provider error reaches the stored failure card without replacement warnings', async t => {
+test('the final backend 410 reaches the saved card with its status and original reason', async t => {
     const h = await fixture(['body']); t.after(h.stop);
     let lastError;
-    globalThis.fetch = async () => new Response('upstream unavailable', { status: 503 });
+    globalThis.fetch = async () => Response.json({ ok: false, status: 410, error: 'upstream resource gone' });
     await h.api.submitPreparedChatImages({ ctx: h.ctx, message: h.ctx.chat[0], messageId: 0,
         sourceText: 'body', tasks: [{ scene: 'image', placement: { mode: 'tail' } }], metadata: [{ tags: 'image' }],
         backend: false, run: handlers => novel('backend', { ...handlers, onItemSettled: async details => {
@@ -212,6 +220,8 @@ test('the final provider error reaches the stored failure card without replaceme
             await handlers.onItemSettled(details);
         } }) });
     const [record] = await h.api.getPreviewsForMessage(h.ctx.chatId, 0);
+    assert.equal(lastError.status, 410);
+    assert.match(lastError.message, /HTTP 410.*upstream resource gone/);
     assert.equal(record.errorMessage, lastError.message);
     assert.ok(h.body(0).textContent.includes(lastError.message));
     assert.deepEqual(h.counters.warnings, []);

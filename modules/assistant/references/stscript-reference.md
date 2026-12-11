@@ -1,27 +1,23 @@
-# STscript 完整参考手册
+---
+sillytavern: 1.19.1
+---
 
-> **版本基线**: SillyTavern 1.18.0
-> **文档类型**: 统一 STscript 主参考文档  
-> **最后更新**: 2026-04-23
+# STscript 参考手册
 
 本文档是 STscript 的统一参考文档，供助手和排查场景直接查阅。
 
 本文档包含：
-- STscript 基础语法与参数规则
+- STscript 基础语法、宏与参数规则
 - 转义、引号、数据类型与常见写法
-- 完整命令索引
+- 按用途组织的命令索引
 - 主要命令的参数、返回值与示例
-
-## 1.18 基线提醒
-
-本参考现在按 SillyTavern 1.18.0 使用。涉及 persona 管理、Prompt Manager 刷新、正则状态读取、备用表情设置、带连接配置文件的流式生成等场景时，优先按 1.18 命令面理解，不再按 1.17 的命令习惯猜测。
 
 ---
 
 ## 目录
 
 1. [如何使用本文档](#如何使用本文档)
-2. [语法基础](#语法基础)
+2. [语法基础](#语法基础) · [宏](#宏)
 3. [参数系统](#参数系统)
 4. [转义与引号规则](#转义与引号规则)
 5. [数据类型详解](#数据类型详解)
@@ -62,6 +58,19 @@
 | `\|` | 将前一命令输出传给后一命令 | `/echo Hello \| /upper` |
 | `\|\|` | 断开自动管道传递 | `/echo A \|\| /echo B` |
 | `{{pipe}}` | 显式引用当前管道值 | `/echo Value: {{pipe}}` |
+
+### 宏
+
+启用新版宏引擎时，可以直接读写变量里的一个对象键或数组索引。数组索引从 0 开始。
+
+| 作用域 | 读取 | 写入 |
+|--------|------|------|
+| 当前聊天 | `{{getvarkey::name::key}}` | `{{setvarkey::name::key::value}}` |
+| 全局 | `{{getglobalvarkey::name::key}}` | `{{setglobalvarkey::name::key::value}}` |
+
+四个宏也可以把名字末尾的 `key` 写成 `index`。写入宏返回空字符串。宏参数中的 `|` 可以作为普通字符；宏外的 `|` 仍是 STscript 管道。
+
+启用表情扩展后，`{{defaultExpression}}` 返回[全局备用表情](#expression-fallback)，`{{lastExpression}}` 返回[最近使用的表情](#expression-last)，`{{availableExpressions}}` 返回分类器提供的逗号分隔表情标签。新版宏引擎支持给 `lastExpression` 传角色名。
 
 ### 注释
 
@@ -320,6 +329,8 @@ STscript 支持两种主要参数形式：
 - [/hide](#hide) - 隐藏消息
 - [/unhide](#unhide) - 取消隐藏消息
 - [/delswipe](#delswipe) - 删除滑动变体
+- [/del](#del) - 进入删除模式或删除末尾若干条消息
+- [/cut](#cut) - 删除指定消息并返回原文
 - [/delname](#delname) - 删除指定角色消息
 - [/delchat](#delchat) - 删除聊天
 - [/renamechat](#renamechat) - 重命名聊天
@@ -327,6 +338,14 @@ STscript 支持两种主要参数形式：
 - [/closechat](#closechat) - 关闭聊天
 - [/tempchat](#tempchat) - 打开临时聊天
 - [/forcesave](#forcesave) - 强制保存
+
+### 推理与表情命令
+- [/reasoning-set](#reasoning-set) - 设置推理文本
+- [/reasoning-expand](#reasoning-expand) - 展开推理块
+- [/reasoning-toggle](#reasoning-toggle) - 切换推理块的展开状态
+- [/expression-fallback](#expression-fallback) - 查看或设置全局备用表情
+- [/expression-last](#expression-last) - 查询角色最近使用的表情
+- [/expression-list](#expression-list) - 列出表情标签
 
 ### 提示注入命令
 - [/inject](#inject) - 注入提示
@@ -1404,6 +1423,8 @@ STscript 支持两种主要参数形式：
 
 切换或获取当前API的设置预设。名称优先精确匹配；未精确匹配时会尝试模糊匹配，未找到时保持当前预设。
 
+切换聊天补全预设时，命令会等预设应用完成，再把结果交给管道中的下一条命令。
+
 **别名**: 无
 
 **未命名参数**:
@@ -1592,7 +1613,7 @@ STscript 支持两种主要参数形式：
 
 ### /api-url
 
-设置或获取API URL。
+查看或设置 API 的连接地址或端点选项。
 
 **别名**: 无
 
@@ -1608,9 +1629,11 @@ STscript 支持两种主要参数形式：
 
 | 位置 | 类型 | 必需 | 说明 |
 |------|------|------|------|
-| 1 | STRING | 否 | API URL（不提供则返回当前URL） |
+| 1 | STRING | 否 | 连接地址或端点选项（省略则读取当前值） |
 
-**返回值**: API URL
+`api=pollinations` 的端点选项是 `authenticated`（默认）和 `anonymous`。修改未选中的 Pollinations 端点时，使用 `connect=false` 只保存设置。
+
+**返回值**: 当前连接地址或端点选项。
 
 **示例**:
 
@@ -2127,6 +2150,30 @@ STscript 支持两种主要参数形式：
 
 ---
 
+### /del
+
+省略位置参数时进入聊天的消息删除模式；传入数量时，从末尾删除指定条数。
+
+**别名**: `/delete`、`/delmode`
+
+**参数**: 可选位置参数为消息条数；命名参数 `toolcalls` 与 [/cut](#cut) 相同。
+
+**返回值**: 按数量删除时，返回被选中楼层的原文（按换行拼接）；只进入删除模式时返回空字符串。
+
+---
+
+### /cut
+
+删除指定楼层并返回原文。位置参数为消息 ID 或连续范围，范围包含首尾。
+
+| 命名参数 | 类型 | 默认值 | 说明 |
+|----------|------|--------|------|
+| `toolcalls` | BOOLEAN | `true` | 删除助手回复时，同时删除紧挨在它前面的工具调用楼层。传 `false` 保留这些附带楼层；明确选中的楼层仍会被删除。 |
+
+**返回值**: 被选中且已删除的楼层原文（按换行拼接）。附带删除的楼层不会另外加入输出。
+
+---
+
 ### /delname
 
 删除指定角色的所有消息。
@@ -2151,9 +2198,9 @@ STscript 支持两种主要参数形式：
 
 ### /addswipe
 
-为最后一条角色消息添加滑动变体。
+为聊天的最后一条消息添加滑动变体；该消息必须是角色回复。
 
-**别名**: 无
+**别名**: `/swipeadd`
 
 **命名参数**:
 
@@ -2167,7 +2214,7 @@ STscript 支持两种主要参数形式：
 |------|------|------|------|
 | 1 | STRING | 是 | swipe内容 |
 
-**返回值**: 空字符串
+**返回值**: 新变体从 0 开始的索引，以字符串返回。
 
 **示例**:
 
@@ -4149,9 +4196,45 @@ STscript 支持两种主要参数形式：
 
 ---
 
-## 1.18 新增命令补充
+## 推理与表情命令详解
 
-以下命令是 1.18 基线里对助手特别值得知道的新增或更应优先使用的入口：
+### /reasoning-set
+
+设置指定消息的推理文本，返回设置后的文本。`at` 是消息 ID，默认最后一条消息；`collapse=true` 折叠，`collapse=false` 在文本有可见内容时展开，省略则沿用界面设置。
+
+**别名**: `/set-reasoning`
+
+### /reasoning-expand
+
+展开有可见内容的推理块。可传消息 ID 或包含首尾的范围，省略则针对最后一条消息。返回空字符串。
+
+**别名**: `/expand-reasoning`
+
+### /reasoning-toggle
+
+参数和返回值与 [/reasoning-expand](#reasoning-expand) 相同。已展开的块会折叠；已折叠且有可见内容的块会展开。
+
+**别名**: `/toggle-reasoning`
+
+### /expression-fallback
+
+查看或设置全局备用表情。省略位置参数时，返回当前表情标签、`#none`（不显示）或 `#emoji`（使用内置表情）。传入同类值可以修改设置。
+
+### /expression-last
+
+返回角色最近使用的表情标签。位置参数接受角色名或头像标识；单聊省略时使用当前角色，群聊可指定要查的角色。
+
+**别名**: `/lastsprite`
+
+### /expression-list
+
+列出表情标签。`filter` 默认 `true`，按当前角色可用的立绘筛选；`custom` 默认 `true`（包含自定义），也可用 `false`（排除自定义）或 `only`（只返回已配置的自定义标签，此时不按立绘筛选）。
+
+`return` 默认 `pipe`，输出逗号分隔的标签；`object` 输出 JSON 数组文本；`popup-text` 或 `popup-html` 在弹窗显示。
+
+**别名**: `/expressions`
+
+## 其他常用命令
 
 ### `/persona-create`
 
@@ -4194,12 +4277,6 @@ STscript 支持两种主要参数形式：
 读取正则系统当前状态。
 
 **常见用途**: 排查某条 regex 是否启用、命中链路是否符合预期。
-
-### `/expression-fallback`
-
-设置或查看备用表情。
-
-**常见用途**: 表情扩展未命中时，指定兜底表达式。
 
 ### `/profile-genstream`
 

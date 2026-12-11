@@ -1,0 +1,1 @@
+function c(n,d){const t=document.getElementById("api-address-field").content.cloneNode(!0),e=t.querySelector("input"),r=t.querySelector("button");e.placeholder=n,e.addEventListener("input",d),r.addEventListener("click",()=>{e.value&&(e.value="",d(),e.focus())}),document.querySelector("[data-api-address]").replaceWith(t)}export{c as t};

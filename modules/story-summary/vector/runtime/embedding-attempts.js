@@ -31,7 +31,11 @@ function errorForReceipt(receipt) {
 
 export function createEmbeddingAttempts({ getStorage = () => globalThis.sessionStorage } = {}) {
     const chatPrefix = chatId => `${ATTEMPT_PREFIX}${inputDigest('embedding-chat', chatId)}:`;
-    const keyFor = (chatId, service, text) => `${chatPrefix(chatId)}${inputDigest('embedding-attempt', JSON.stringify([chatId, service, text]))}`;
+    const keyFor = (chatId, service, text) => `${chatPrefix(chatId)}i:${inputDigest('embedding-input', JSON.stringify([service, text]))}`;
+    const oldTail = (owner, service, text) => inputDigest('embedding-attempt', JSON.stringify([owner, service, text]));
+    const former = new Map();
+    const candidates = (chatId, service, text) => [keyFor(chatId, service, text), chatPrefix(chatId) + oldTail(chatId, service, text),
+        ...(former.get(chatId) || []).map(id => chatPrefix(chatId) + 'r:' + oldTail(id, service, text))];
 
     function access(operation) {
         try {
@@ -53,7 +57,7 @@ export function createEmbeddingAttempts({ getStorage = () => globalThis.sessionS
     }
 
     function readFailure(chatId, service, texts) {
-        return access(storage => failureForKeys(storage, texts.map(text => keyFor(chatId, service, text))));
+        return access(storage => failureForKeys(storage, texts.flatMap(text => candidates(chatId, service, text))));
     }
 
     function hasChat(chatId) {
@@ -83,8 +87,8 @@ export function createEmbeddingAttempts({ getStorage = () => globalThis.sessionS
             const keys = texts.map(text => keyFor(chatId, service, text));
             const previous = new Map(keys.map(key => [key, storage.getItem(key)]));
             if (!retryFailed) {
-                const receipt = [...previous.values()].find(value => value !== null);
-                if (receipt !== undefined) throw errorForReceipt(receipt);
+                const failure = failureForKeys(storage, texts.flatMap(text => candidates(chatId, service, text)));
+                if (failure) throw failure;
             }
             const reserved = [];
             const rollback = storage => {
@@ -112,7 +116,7 @@ export function createEmbeddingAttempts({ getStorage = () => globalThis.sessionS
 
     function release(chatId, service, texts) {
         return access(storage => {
-            for (const text of texts) storage.removeItem(keyFor(chatId, service, text));
+            for (const text of texts) for (const key of candidates(chatId, service, text)) storage.removeItem(key);
         });
     }
 
@@ -129,5 +133,24 @@ export function createEmbeddingAttempts({ getStorage = () => globalThis.sessionS
         });
     }
 
-    return { reserve, readFailure, recordFailure, release, clearChat, keyFor, hasChat };
+    function tails(storage, chatId) {
+        const prefix = chatPrefix(chatId);
+        return Array.from({ length: storage.length }, (_, i) => storage.key(i))
+            .filter(key => key?.startsWith(prefix)).map(key => key.slice(prefix.length));
+    }
+    const hasOriginalV1 = id => access(s => tails(s, id).some(tail => !tail.includes(':')));
+    const needsFormerOwners = id => !former.has(id) && access(s => tails(s, id).some(tail => tail.startsWith('r:')));
+    const setFormerOwners = (id, owners) => former.set(id, owners);
+    function rename(from, to, owners) {
+        access(storage => {
+            for (const tail of tails(storage, from)) {
+                const old = chatPrefix(from) + tail, next = chatPrefix(to) + (tail.includes(':') ? tail : 'r:' + tail);
+                if (storage.getItem(next) === null) storage.setItem(next, storage.getItem(old));
+                storage.removeItem(old);
+            }
+        });
+        former.delete(from);
+        if (owners?.length) setFormerOwners(to, owners);
+    }
+    return { reserve, readFailure, recordFailure, release, clearChat, keyFor, hasChat, hasOriginalV1, needsFormerOwners, setFormerOwners, rename };
 }

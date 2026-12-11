@@ -1,6 +1,7 @@
 import { messageImages } from '../../shared/image-tools.js';
 import { createImageResultGallery } from './image-results.js';
-import { deliveredText } from '../../plugins/delivery/history.js';
+import { deliveredText, deliveryPreludeLengthAt } from '../../plugins/delivery/history.js';
+import { DELIVERY_COPY } from '../../plugins/delivery/copy.js';
 import { isTimelineCompaction } from '../state/compaction-history.js';
 import { compactionRow } from './compaction-row.js';
 import { buildMarkdownFragment } from '../../../agent-core/ui/message-markdown.js';
@@ -210,11 +211,8 @@ export function createChatUi(deps) {
             command.textContent = [
                 `请求性质：${formatJsApiRequestKind(approvalRequest.requestKind)}`,
                 approvalRequest.purpose ? `目的：${approvalRequest.purpose}` : '',
-                Array.isArray(approvalRequest.apiPaths) && approvalRequest.apiPaths.length ? `使用 API：${approvalRequest.apiPaths.join(', ')}` : '',
-                Array.isArray(approvalRequest.calledApis) && approvalRequest.calledApis.length ? `实际调用：${approvalRequest.calledApis.join(', ')}` : '',
+                Array.isArray(approvalRequest.calledApis) && approvalRequest.calledApis.length ? ACTIVITY_COPY.callsInCode(approvalRequest.calledApis) : '',
                 semanticEntries.length ? `判定依据：${semanticEntries.join(', ')}` : '',
-                approvalRequest.safety ? `安全说明：${approvalRequest.safety}` : '',
-                approvalRequest.expectedOutput ? `预期输出：${approvalRequest.expectedOutput}` : '',
                 approvalRequest.code ? `代码：\n${approvalRequest.code}` : '',
             ].filter(Boolean).join('\n\n');
         } else {
@@ -413,8 +411,20 @@ export function createChatUi(deps) {
     function collectMessageUnits(startIndex, endIndex) {
         const units = [];
         for (let start = startIndex; start < endIndex;) {
+            const preludeLength = deliveryPreludeLengthAt(state.messages, start, endIndex);
+            if (preludeLength) {
+                units.push({ key: state.messages[start], signature: 'delivery-prelude', build() {
+                    const row = document.createElement('div');
+                    row.className = 'xb-assistant-delivery-prelude';
+                    row.textContent = DELIVERY_COPY.title;
+                    return row;
+                } });
+                start += preludeLength;
+                continue;
+            }
             let end = start + 1;
-            while (end < endIndex && state.messages[end].role !== 'user') end++;
+            while (end < endIndex && state.messages[end].role !== 'user'
+                && !deliveryPreludeLengthAt(state.messages, end, endIndex)) end++;
             let firstTool = -1, lastTool = -1;
             for (let index = start; index < end; index++) {
                 if (isAssistantToolCallMessageForWindow(state.messages[index])) {

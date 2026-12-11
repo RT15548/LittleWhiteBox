@@ -95,7 +95,7 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
     const asyncPaths = new Set(manifest.asyncPaths || []);
     const lookup = name => {
         for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(name)) return scopes[i].get(name);
-        return { local: false, path: name === 'getContext' ? 'st.extensions.getContext' : name };
+        return name === 'ctx' ? UNKNOWN : { local: false, path: name };
     };
     const origin = node => {
         if (!node) return UNKNOWN;
@@ -124,7 +124,7 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
                 && PROMISE_CALLBACKS.has(propertyName(node.callee)) && origin(node.callee.object).dataType === 'promise')) {
                 return { ...UNKNOWN, dataType: 'promise', resolvesTo: manifest.asyncValueTypes?.[callee.path] };
             }
-            if (callee.path === 'st.extensions.getContext') return { local: false, path: 'ctx' };
+            if (callee.path === 'getContext') return { local: false, path: 'ctx' };
             if (['Object.values', 'Object.entries', 'Array.from'].includes(callee.path)) return { ...UNKNOWN, dataType: 'array' };
             if (['Object.keys', 'JSON.parse'].includes(callee.path)) return { ...LOCAL, dataType: callee.path === 'Object.keys' ? 'array' : '' };
             if (['JSON.stringify', 'String'].includes(callee.path)) return { ...LOCAL, dataType: 'string' };
@@ -145,7 +145,7 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
         else if (pattern.type === 'ArrayPattern') for (const item of pattern.elements) bind(item, UNKNOWN, scope);
     };
     const record = (path, isCall = false) => {
-        if (/^(ctx|st)(\.|$)/.test(path)) { used.add(path); if (isCall) called.add(path); }
+        if (path === 'getContext' || /^(ctx|st)(\.|$)/.test(path)) { used.add(path); if (isCall) called.add(path); }
     };
     const assign = (target, value) => {
         if (!target) return;
@@ -248,7 +248,7 @@ export function analyzeJavaScriptApiRequest({ code = '', manifest = {} } = {}) {
             record(path, true);
             const semantic = semantics[path];
             if (EFFECTS.has(semantic)) effect = true;
-            else if (semantic === 'read' || path === 'st.extensions.getContext') { /* documented read */ }
+            else if (semantic === 'read') { /* documented read */ }
             else if (OBJECT_WRITES.has(path)) { if (!origin(node.arguments[0]).local) effect = true; }
             else if (PURE.has(path) || /^Math\.[^.]+$/.test(path)) { if (INSPECT.has(path)) inspect = true; }
             else if (callee.function) { /* its body is visited separately */ }

@@ -88,7 +88,8 @@ test('tool cancellation terminates a synchronous infinite loop without blocking 
 });
 
 test('tool public fetch rejects direct private addresses and private DNS answers', async t => {
-    const { isPublicAddress, publicFetch } = await import('../../../modules/draw/server/tools/public-fetch.mjs');
+    const { publicFetch } = await import('../../../modules/draw/server/tools/public-fetch.mjs');
+    const { isPublicAddress } = await import('../../../shared/server/public-network.mjs');
     for (const address of ['127.0.0.1', '10.2.3.4', '169.254.169.254', '::1', '::ffff:127.0.0.1', 'fd00::1', '2002:7f00:1::']) {
         assert.equal(isPublicAddress(address), false, address);
     }

@@ -1,0 +1,1 @@
+var o="画此处";function s(c,a){const t=c.ownerDocument,n=t.createElement("label");n.className="header-toggle";const e=t.createElement("input");e.type="checkbox",e.checked=a.getSelectionDrawEnabled(),e.addEventListener("change",()=>a.setSelectionDrawEnabled(e.checked));const l=t.createElement("span");l.textContent=o,n.append(e,l),c.appendChild(n)}export{s as n,o as t};

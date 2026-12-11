@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { outputRoot } from './build/output-root.mjs';
 import path from 'node:path';
 import ignore from 'ignore';
-import { official, referenceFor } from './host/official.mjs';
+import { referenceFor } from './host/official.mjs';
 
 const pluginRoot = process.cwd();
 const MANIFEST_RELATIVE_PATH = 'modules/assistant/assistant-file-manifest.json';
@@ -116,10 +116,9 @@ function buildPluginEntries() {
         });
 }
 
-function buildPublicEntries() {
-    // A fixed official reference indexes host source; installed host edits and extra
-    // extensions are never build inputs. This does not restrict developers' host version.
-    return referenceFor(official.indexVersion).entries
+function buildPublicEntries(version) {
+    // Use the same official version as the assistant's reference documents.
+    return referenceFor(version).entries
         .filter(entry => entry.path.startsWith('public/') && TEXT_EXTENSIONS.has(path.extname(entry.path))
             && !entry.path.endsWith('.min.js') && path.basename(entry.path) !== 'package-lock.json')
         .map((entry) => {
@@ -136,10 +135,19 @@ function buildPublicEntries() {
 
 // Deliberately free of a build timestamp: the manifest is a pure function of the
 // scanned sources, so rebuilding without source changes must produce no diff.
+const assistantReferenceVersion = readReferenceVersion();
 const manifest = {
     version: 2,
-    files: [...buildPluginEntries(), ...buildPublicEntries()],
+    referenceVersion: assistantReferenceVersion,
+    files: [...buildPluginEntries(), ...buildPublicEntries(assistantReferenceVersion)],
 };
+
+function readReferenceVersion() {
+    const reference = fs.readFileSync(path.join(pluginRoot, 'modules/assistant/references/stscript-reference.md'), 'utf8');
+    const version = /^---\r?\nsillytavern: (\d+\.\d+\.\d+)\r?\n---(?:\r?\n|$)/.exec(reference)?.[1];
+    if (!version) throw new Error('Missing SillyTavern reference version in STscript front matter.');
+    return version;
+}
 
 fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 fs.writeFileSync(outputPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');

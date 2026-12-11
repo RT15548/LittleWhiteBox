@@ -6,6 +6,7 @@ import { GoogleAdapter } from '../../../agent-core/adapters/google.js';
 import { SillyTavernClaudeAdapter } from '../../../agent-core/adapters/sillytavern-claude.js';
 import { SillyTavernGoogleAdapter } from '../../../agent-core/adapters/sillytavern-google.js';
 import { OpenAICompatibleAdapter } from '../../../agent-core/adapters/openai-compatible.js';
+import { NATIVE_SIMPLE } from '../../../agent-core/provider-resolution.js';
 import { buildScenePlannerTask, prepareScenePlannerInput } from '../scene-planner.js';
 import { executePreparedScenePlanner } from '../scene-planner-executor.js';
 import { callDrawScenePlannerAgentRuntime } from '../draw-agent-runtime.js';
@@ -174,6 +175,7 @@ test('Google Gemini 3 receives signed synthetic history and sends only the appro
 
 for (const [model, toolMode, signed, reasoningMode = 'inherit'] of [
     ['gemini-3-flash-preview', 'native', true],
+    ['gemini-3-flash-preview', NATIVE_SIMPLE, true],
     ['gpt-4.1', 'native', false],
     ['deepseek-chat', 'native', false],
     ['deepseek-flash', 'native', false, 'off'],
@@ -191,9 +193,10 @@ for (const [model, toolMode, signed, reasoningMode = 'inherit'] of [
         const requests = [];
         t.mock.method(adapter.client.chat.completions, 'create', async body => {
             requests.push(structuredClone(body));
+            const args = toolMode === NATIVE_SIMPLE ? JSON.stringify({ input_json: SUBMIT.arguments }) : SUBMIT.arguments;
             return { choices: [{ finish_reason: 'tool_calls', message: {
                 role: 'assistant', content: '',
-                tool_calls: [{ id: SUBMIT.id, type: 'function', function: { name: SUBMIT.name, arguments: SUBMIT.arguments } }],
+                tool_calls: [{ id: SUBMIT.id, type: 'function', function: { name: SUBMIT.name, arguments: args } }],
             } }] };
         });
         const result = await callDrawScenePlannerAgentRuntime({
@@ -201,8 +204,9 @@ for (const [model, toolMode, signed, reasoningMode = 'inherit'] of [
         });
         assert.equal(requests.length, 1);
         const body = requests[0];
-        if (toolMode === 'native') {
+        if (toolMode !== 'tagged-json') {
             assertReferenceDefinitions(body.tools.map(tool => tool.function), task);
+            if (toolMode === NATIVE_SIMPLE) assert.deepEqual(body.tools[0].function.parameters.required, ['input_json']);
             const calls = body.messages.flatMap(message => message.tool_calls || []);
             assert.equal(calls.length, 4);
             for (const message of body.messages.filter(message => message.tool_calls)) {
@@ -229,6 +233,7 @@ for (const [model, toolMode, signed, reasoningMode = 'inherit'] of [
         }
         assert.deepEqual(task, original);
         assert.equal(result.result.toolCalls[0].name, SUBMIT.name);
+        assert.deepEqual(JSON.parse(result.result.toolCalls[0].arguments), PARAMETERS);
     });
 }
 

@@ -45,7 +45,8 @@ function fixture(chat = [ai('history'), user('query')]) {
 
 test('one recall covers continued growth, swipe, native regenerate deletion and normal retry', () => {
     const { cache, context, recall } = fixture();
-    assert.equal(recall(), null);
+    const dreamSourcePlan = () => [{ floor: 0, index: 0 }];
+    assert.equal(recall('normal', { ...result, dreamSourcePlan }), null);
     context.chat.push(ai('answer'));
     for (let i = 0; i < 5; i++) {
         context.chat[2].mes += ' continuation';
@@ -54,9 +55,11 @@ test('one recall covers continued growth, swipe, native regenerate deletion and 
     context.chat[2].mes = 'swiped answer';
     cache.historyChanged(context, 2);
     assert.equal(recall('swipe').text, result.text);
+    assert.equal(recall('swipe').dreamSourcePlan, dreamSourcePlan);
     context.chat.pop(); // host regenerate deletes before the interceptor
     cache.historyChanged(context);
     assert.equal(recall('regenerate').text, result.text);
+    assert.equal(recall('regenerate').dreamSourcePlan, dreamSourcePlan);
     assert.equal(recall().text, result.text);
 });
 
@@ -116,7 +119,7 @@ test('empty adopted results are hits and no retrieval runtime is retained', () =
     const reused = recall('continue');
     assert.equal(reused.text, '');
     assert.deepEqual(Object.keys(reused).sort(), [
-        'chatId', 'sourceRef', 'sourceIndex', 'replyStart', 'text', 'boundary', 'role', 'report',
+        'chatId', 'sourceRef', 'sourceIndex', 'replyStart', 'summaryJson', 'text', 'boundary', 'role', 'report',
     ].sort());
     assert.equal(cache.getStats().count, 1);
 });
@@ -196,4 +199,23 @@ test('only recall and assembly config changes affect the config key', () => {
         { ...config, textFilterRules: [] },
         { ...config, prompts: { memoryTemplate: 'changed' } },
     ]) assert.notEqual(recallConfigKey(changed), key);
+});
+
+// A swipe can trigger an automatic summary rollback after the first answer was
+// generated. Reusing the adopted text would keep injecting rolled-back events.
+test('a changed summary revokes adopted memory for the same source', () => {
+    const cache = createRecallReuse();
+    const context = { chatId: 'a', chat: [ai('history'), user('query')] };
+    const beforeRollback = { events: ['kept', 'rolled back'] };
+    const afterRollback = { events: ['kept'] };
+
+    const first = cache.prepare(context, 'normal', beforeRollback);
+    assert.equal(cache.adopt(first.ticket, context, result), true);
+    context.chat.push(ai('answer'));
+    assert.equal(cache.prepare(context, 'swipe', beforeRollback).memory.text, result.text);
+
+    const afterChange = cache.prepare(context, 'swipe', afterRollback);
+    assert.equal(afterChange.memory, null);
+    assert.equal(cache.adopt(afterChange.ticket, context, { ...result, text: 'rebuilt' }), true);
+    assert.equal(cache.prepare(context, 'swipe', afterRollback).memory.text, 'rebuilt');
 });

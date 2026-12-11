@@ -1,4 +1,5 @@
-import { resolveActiveProviderConfig } from './provider-resolution.js';
+import { NATIVE_SIMPLE, resolveActiveProviderConfig } from './provider-resolution.js';
+import { AGENT_API_ROLES, isAgentApiRole, rolePreset } from './api-roles.js';
 import { vertexSecrets } from './vertex-config.js';
 import { buildProviderAssistantToolCallMessage, buildProviderToolResultMessage, resolveResultToolCalls } from './runtime/protocol.js';
 import { isWebConfigured, resolveWebProvider } from './web/settings.js';
@@ -10,6 +11,7 @@ import { createWebResults } from './runtime/web-results.js';
 // References are local to a module lifetime and a single owning session, not reusable IDs.
 const webReferenceScope = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 let webSessionSequence = 0;
+const simpleNativeCapability = config => config.toolMode === NATIVE_SIMPLE ? { simpleNative: true } : {};
 
 const ERRORS = Object.freeze({
     AGENT_DISABLED: 'LittleWhiteBox is disabled.',
@@ -18,6 +20,7 @@ const ERRORS = Object.freeze({
     AGENT_SESSION_BUSY: 'The session already has a request in progress.',
     AGENT_INVALID_INPUT: 'Invalid public Agent API input.',
     AGENT_DELEGATE_NOT_CONFIGURED: 'The delegate API is not configured.',
+    AGENT_LOGISTICS_NOT_CONFIGURED: 'The logistics API is not configured.',
     AGENT_NOT_CONFIGURED: 'The selected API has no model configured.',
     AGENT_REQUEST_FAILED: 'The Agent request failed.',
 });
@@ -77,7 +80,7 @@ function validateSignal(signal) {
 }
 
 function validateChat(input) {
-    validateOptions(input, ['systemPrompt', 'messages', 'tools', 'toolChoice', 'signal', 'onStreamProgress']);
+    validateOptions(input, ['systemPrompt', 'messages', 'tools', 'simpleNative', 'toolChoice', 'signal', 'onStreamProgress']);
     requireInput(input.systemPrompt === undefined || typeof input.systemPrompt === 'string');
     requireInput(Array.isArray(input.messages));
     requireInput(input.tools === undefined || Array.isArray(input.tools));
@@ -111,7 +114,15 @@ function validateChat(input) {
             && isObject(tool.function.parameters));
     }
     requireInput(input.toolChoice !== 'required' || tools.length > 0);
-    return { systemPrompt: input.systemPrompt ?? '', messages, tools, toolChoice: input.toolChoice ?? 'auto' };
+    let simpleNative;
+    if (input.simpleNative !== undefined) {
+        validateOptions(input.simpleNative, ['examples']);
+        const examples = cloneJson(input.simpleNative.examples);
+        requireInput(isObject(examples) && Object.values(examples).every(isObject));
+        simpleNative = { examples };
+    }
+    return { systemPrompt: input.systemPrompt ?? '', messages, tools, toolChoice: input.toolChoice ?? 'auto',
+        ...(simpleNative ? { simpleNative } : {}) };
 }
 
 function collectSecrets(value, secrets, seen = new Set()) {
@@ -269,17 +280,46 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
         const op = operation([], true);
         try {
             const settings = await readSettings(op, secrets);
-            const main = resolveActiveProviderConfig(settings);
-            const delegate = resolveActiveProviderConfig(settings, { role: 'delegate' });
+            const apis = Object.fromEntries(AGENT_API_ROLES.map(({ value: role }) => {
+                const preset = rolePreset(settings, role);
+                const config = preset?.model.trim() ? resolveActiveProviderConfig(settings, { role }) : null;
+                return [role, { configured: !!config, provider: preset?.provider || '', model: preset?.model || '',
+                    ...(config ? simpleNativeCapability(config) : {}) }];
+            }));
             op.check();
             return {
                 enabled: enabled(),
-                main: { configured: Boolean(main.model.trim()), provider: main.provider, model: main.model },
-                delegate: { configured: settings.delegateConfigured === true && Boolean(delegate.model.trim()), provider: delegate.provider, model: delegate.model },
+                ...apis,
                 web: { configured: isWebConfigured(settings), provider: resolveWebProvider(settings).id },
             };
         } catch (error) { throw publicError(error, secrets); }
         finally { op.finish(); }
+    }
+
+    function sessionConfig(settings, role = 'main') {
+        if (!rolePreset(settings, role)?.model.trim()) throw failure(role === 'delegate' ? 'AGENT_DELEGATE_NOT_CONFIGURED'
+            : role === 'logistics' ? 'AGENT_LOGISTICS_NOT_CONFIGURED' : 'AGENT_NOT_CONFIGURED');
+        return resolveActiveProviderConfig(settings, { role });
+    }
+
+    async function previewWireTools(input, options = {}) {
+        const secrets = new Set();
+        let op;
+        try {
+            validateOptions(options, ['api', 'signal']);
+            requireInput(options.api === undefined || isAgentApiRole(options.api));
+            validateSignal(options.signal);
+            op = operation([options.signal], true);
+            const settings = await readSettings(op, secrets);
+            const config = sessionConfig(settings, options.api);
+            if (config.toolMode !== NATIVE_SIMPLE) return undefined;
+            const task = validateChat(input);
+            if (!task.tools.length) return undefined;
+            const core = await op.wait(getCore);
+            const inspection = await op.wait(() => core.createAgentAdapter(config).inspectRequest(task));
+            return cloneJson(inspection.request.body.tools);
+        } catch (error) { throw publicError(error, secrets); }
+        finally { op?.finish(); }
     }
 
     async function openSession(options = {}) {
@@ -287,13 +327,12 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
         let op;
         try {
             validateOptions(options, ['api', 'signal']);
-            requireInput(options.api === undefined || ['main', 'delegate'].includes(options.api));
+            requireInput(options.api === undefined || isAgentApiRole(options.api));
             validateSignal(options.signal);
             op = operation([options.signal]);
             op.check();
             const settings = await readSettings(op, secrets);
-            if (options.api === 'delegate' && settings.delegateConfigured !== true) throw failure('AGENT_DELEGATE_NOT_CONFIGURED');
-            const resolved = resolveActiveProviderConfig(settings, { role: options.api ?? 'main' });
+            const resolved = sessionConfig(settings, options.api);
             collectSecrets(resolved, secrets);
             // Resolution may contain undefined temperature; JSON snapshots retain its omission.
             const config = JSON.parse(JSON.stringify(resolved));
@@ -330,6 +369,7 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
             options.signal?.addEventListener('abort', onAbort, { once: true });
             sessions.add(close);
             const session = Object.freeze({
+                ...simpleNativeCapability(config),
                 web: Object.freeze({
                     getTools() {
                         check();
@@ -441,6 +481,7 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
 
     const api = Object.freeze({
         getStatus,
+        previewWireTools,
         openSession,
         web: Object.freeze({
             getTools() { return cloneJson([getWebSearchToolDefinition(), getWebFetchToolDefinition()]); },

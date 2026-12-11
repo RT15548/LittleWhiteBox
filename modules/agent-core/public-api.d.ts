@@ -51,6 +51,8 @@ export interface AgentChatInput {
     /** Full caller-owned canonical history. Append reply and toolResult for the next round. */
     messages: AgentHistoryMessage[];
     tools?: AgentToolDefinition[];
+    /** Example arguments by tool name, used only by the simplified native format. */
+    simpleNative?: { examples: Record<string, JsonObject> };
     toolChoice?: 'auto' | 'required' | 'none';
     signal?: AbortSignal;
     onStreamProgress?: (draft: AgentStreamDraft) => void;
@@ -68,6 +70,7 @@ export interface AgentChatResult {
     truncated?: boolean;
 }
 export interface PublicAgentSession {
+    readonly simpleNative?: true;
     chat(input: AgentChatInput): Promise<AgentChatResult>;
     toolResult(call: AgentToolCall, value: JsonValue): AgentToolResult;
     /** Optional caller-executed web tools with this session's temporary result pages. */
@@ -77,10 +80,12 @@ export interface PublicAgentSession {
 }
 export interface PublicAgentStatus {
     enabled: boolean;
-    main: { configured: boolean; provider: string; model: string };
-    delegate: { configured: boolean; provider: string; model: string };
+    main: { configured: boolean; provider: string; model: string; simpleNative?: true };
+    delegate: { configured: boolean; provider: string; model: string; simpleNative?: true };
+    logistics: PublicAgentStatus['delegate'];
     web: { configured: boolean; provider: string };
 }
+export type AgentApiRole = 'main' | 'delegate' | 'logistics';
 export interface WebSearchInput { query: string; maxResults?: number; signal?: AbortSignal }
 export interface WebFetchInput { urls: string[]; signal?: AbortSignal }
 export interface WebSearchResult {
@@ -127,7 +132,9 @@ export interface PublicSessionWeb {
 }
 export interface PublicAgentApi {
     getStatus(): Promise<PublicAgentStatus>;
-    openSession(options?: { api?: 'main' | 'delegate'; signal?: AbortSignal }): Promise<PublicAgentSession>;
+    /** For the simplified native preset, read the actual declarations without sending a model request. */
+    previewWireTools?(input: AgentChatInput, options?: { api?: AgentApiRole; signal?: AbortSignal }): Promise<AgentToolDefinition[] | undefined>;
+    openSession(options?: { api?: AgentApiRole; signal?: AbortSignal }): Promise<PublicAgentSession>;
     web: {
         getTools(): AgentToolDefinition[];
         search(input: WebSearchInput): Promise<WebSearchResult>;

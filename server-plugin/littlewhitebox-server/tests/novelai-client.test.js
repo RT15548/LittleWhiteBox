@@ -11,6 +11,7 @@ const { mkdtemp, writeFile, rm, rmdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const novelAdapter = require('../../../modules/draw/server/providers/novelai/adapter.js');
+const { registerTransportRoutes } = require('../../../modules/draw/server/transport.js');
 const { registerReferenceDirectory } = require('../../../modules/draw/server/providers/novelai/reference-files.cjs');
 
 const { init, exit } = require('../index.js');
@@ -45,6 +46,7 @@ let lastStreamRequest = null;
 let lastLegacyRequest = null;
 let queuedRequest;
 const referenceRequests = [];
+const retryProbes = new Map();
 
 async function invokeRoute(handler, body, user, params) {
     const req = new EventEmitter();
@@ -73,6 +75,28 @@ async function invokeRoute(handler, body, user, params) {
 before(async () => {
     server = http.createServer((req, res) => {
         upstreamRequests++;
+        const probe = retryProbes.get(req.url);
+        if (probe) {
+            const chunks = [];
+            req.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            req.on('end', () => {
+                probe.requests.push(Buffer.concat(chunks));
+                const status = probe.replies.shift() ?? 500;
+                if (status === 'disconnect') {
+                    req.socket.destroy();
+                } else if (status === 429 && probe.onRefusalClosed) {
+                    res.once('close', probe.onRefusalClosed);
+                    res.writeHead(status).flushHeaders();
+                } else if (status === 200) {
+                    res.writeHead(200, { 'Content-Type': probe.stream ? 'application/octet-stream' : 'image/png' });
+                    res.end(probe.stream ? V5_STREAM : PNG);
+                } else {
+                    res.writeHead(status);
+                    res.end(`upstream ${status}`);
+                }
+            });
+            return;
+        }
         if (req.url === '/queue-gate') {
             req.resume();
             queuedRequest = () => { res.writeHead(200, { 'Content-Type': 'image/png' }); res.end(PNG); };
@@ -379,7 +403,68 @@ test('bounds upstream V5 error bodies to 1 MiB', async () => {
     assert.match(result.error, /1048576/);
 });
 
-test('advertises and proxies the V5 MessagePack stream route', async () => {
+// Cost: repeat a paid POST after an ambiguous disconnect, or discard a successful
+// retry instead of returning it as the original request's result.
+test('NovelAI relay and background jobs retry eligible upstream failures only within the original request', async () => {
+    const routes = new Map();
+    registerTransportRoutes({ post: (path, handler) => routes.set(path, handler) });
+    const scenarios = [
+        ['relay', [410, 200], true, 2],
+        ['relay', [410, 200], false, 1],
+        ['relay', ['disconnect', 200], true, 1],
+        ['background', [503, 200], true, 2],
+        ['background', [503, 502, 200], true, 2],
+        ['background', [429, 429, 200], true, 3],
+        ['background', [401, 200], true, 1],
+        ['background', [410, 200], false, 1],
+    ];
+    for (const [index, [mode, replies, retry, count]] of scenarios.entries()) {
+        const path = `/retry-probe/${index}`;
+        const probe = { replies: [...replies], requests: [] };
+        retryProbes.set(path, probe);
+        const url = origin + path, key = 'test-key', payload = { parameters: { seed: 123 } };
+        const retryDelayMs = retry ? 10 : undefined;
+        const final = replies[count - 1];
+        try {
+            if (mode === 'relay') {
+                const reply = await invokeRoute(routes.get('/v2/generate-image'), { url, key, payload, retryDelayMs, timeout: 5000 });
+                if (final === 200) assert.equal(reply.body.base64, PNG.toString('base64'));
+                else {
+                    assert.equal(reply.body.ok, false);
+                    if (final !== 'disconnect') assert.equal(reply.body.status, final);
+                }
+            } else {
+                const normalized = novelAdapter.normalize({ key, retryDelayMs }, [
+                    { request: { transport: 'legacy-image', url, payload }, timeout: 5000 },
+                ], { parseTimeout: Number, parseUrl: String });
+                const generate = novelAdapter.execute({ context: normalized.context, item: normalized.items[0] });
+                if (final === 200) assert.deepEqual((await generate).buffer, PNG);
+                else await assert.rejects(generate, { status: final, message: `upstream ${final}` });
+            }
+            assert.equal(probe.requests.length, count, `${mode}: ${replies}`);
+            for (const body of probe.requests) assert.deepEqual(JSON.parse(body.toString('utf8')), payload);
+        } finally {
+            retryProbes.delete(path);
+        }
+    }
+});
+
+test('cancelling a NovelAI backend retry during rate-limit backoff prevents the next purchase', async () => {
+    const controller = new AbortController();
+    const path = '/cancel-retry/ai/generate-image';
+    const probe = { replies: [429, 200], requests: [], onRefusalClosed: () => controller.abort() };
+    retryProbes.set(path, probe);
+    try {
+        await assert.rejects(generateImage({
+            url: origin + path, key: 'test-key', payload: {}, retryDelayMs: 1000, signal: controller.signal,
+        }), { name: 'AbortError' });
+        assert.equal(probe.requests.length, 1);
+    } finally {
+        retryProbes.delete(path);
+    }
+});
+
+test('the installed runtime retries a V5 upstream refusal and forwards the successful stream unchanged', async t => {
     const {
         DRAW_RUN_PLANNER_LAYOUT_CAPABILITY,
         DRAW_RUN_PLANNER_RETRY_CAPABILITY,
@@ -423,14 +508,19 @@ test('advertises and proxies the V5 MessagePack stream route', async () => {
     ]) assert.equal(statusResponse.body.capabilities.includes(capability), true);
 
     const req = new EventEmitter();
+    const path = '/retry-v5/ai/generate-image-stream';
+    const probe = { replies: [410, 200], requests: [], stream: true };
+    retryProbes.set(path, probe);
+    t.after(() => retryProbes.delete(path));
     req.user = { directories: { extensions: require('node:path').resolve(__dirname, '../../../..') } };
     req.aborted = false;
     req.destroyed = false;
     req.body = {
-        url: `${origin}/v5/ai/generate-image-stream`,
+        url: origin + path,
         key: 'v5-key',
         payload: { input: 'test', model: 'nai-diffusion-5-full' },
         timeout: 1000,
+        retryDelayMs: 10,
     };
     const res = new PassThrough();
     const output = [];
@@ -455,6 +545,8 @@ test('advertises and proxies the V5 MessagePack stream route', async () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.getHeader('Content-Type'), 'application/octet-stream');
     assert.deepEqual(Buffer.concat(output), V5_STREAM);
+    assert.equal(probe.requests.length, 2);
+    assert.deepEqual(probe.requests[0], probe.requests[1]);
 });
 
 test('does not forward the API key across origins', async () => {

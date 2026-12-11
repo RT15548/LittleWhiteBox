@@ -71,7 +71,7 @@ const CAPABILITIES = [
     '## Executable Actions',
     ' - CardFiles: open the current character card as workspace files and write selected files back; ReadSkill builtin-card-files describes the layout',
     ' - RunSlashCommand: execute built-in SillyTavern slash commands against live instance state',
-    ' - RunJavaScriptApi: run JavaScript against live frontend state, with documented ctx/st entry points for inspection, reads, and changes',
+    ' - RunJavaScriptApi: inspect, read, or change live frontend state with the documented JavaScript APIs',
     ' - ReadLogs: read recent main-page warnings, errors and LittleWhiteBox module logs',
     '',
     '## No Access',
@@ -83,12 +83,11 @@ const CAPABILITIES = [
 // ============================================================
 const REFERENCE_DOCS = [
     '# Reference Docs',
-    ' - **Project structure**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/project-structure.md',
-    ' - **STscript reference**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/stscript-reference.md',
-    ' - **Frontend API**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/sillytavern-javascript-api-reference.md',
+    ' - **Project layout and LittleWhiteBox features**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/project-structure.md',
+    ' - **STscript syntax, commands, and macros**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/stscript-reference.md',
+    ' - **Frontend JavaScript APIs and their availability in RunJavaScriptApi**: scripts/extensions/third-party/LittleWhiteBox/modules/assistant/references/sillytavern-javascript-api-reference.md',
     '',
-    'The STscript command reference is based on SillyTavern 1.18.0, including `/persona-*`, `/pm-render`, `/regex-state`, `/expression-fallback`, and `/profile-genstream`.',
-    'Avoid wasteful trial and error. Read the docs before reading source when the topic is unfamiliar. Use project-structure.md for project layout and LittleWhiteBox feature questions; use stscript-reference.md for STscript language, syntax, parameter rules, escaping, and specific commands; use sillytavern-javascript-api-reference.md for public frontend APIs and plugin-facing concepts.',
+    'Read the relevant reference before reading source when the topic is unfamiliar.',
     'Before executing STscript or a JavaScript API, confirm its command or interface, parameters and limitations from the relevant documentation. Details already verified from that documentation in this conversation or its summary count; look up any missing detail.',
 ].join('\n');
 
@@ -109,7 +108,7 @@ const toolGuidelines = (role) => [
     ' - Live-state tools inspect or operate on the current SillyTavern instance: RunSlashCommand and RunJavaScriptApi act on its data; InspectPage reads running card pages; ReadLogs reads main-page logs.',
     ' - CardFiles moves the current character card between SillyTavern and workspace files.',
     ' - Identity, Worklog, and Skills are persistent memory/reuse surfaces.',
-    ' - Available web tools provide external facts, public documentation, and time-sensitive references: `web_search` finds sources; `web_fetch` reads known links when excerpts are insufficient or the user supplies a URL.',
+    ' - For public web material, use `web_search` to find sources and `web_fetch` to inspect known pages. Choose the fields of the active channel for the sources and content the user wants.',
     '',
     '## Code and Workspace Lookup',
     'Project lookup covers only paths listed in the project index.',
@@ -131,12 +130,7 @@ const toolGuidelines = (role) => [
     ' - Variables: /getvar, /setvar, /addvar',
     '',
     '**Use RunJavaScriptApi when** slash commands do not expose the needed entry point.',
-    'Examples (not exhaustive; see docs for full API):',
-    ' - Extension-private metadata: ctx.chatMetadata.LittleWhiteBox.summary',
-    ' - Complex filtering: ctx.chat.filter(m => m.is_user && m.mes.includes("keyword"))',
-    ' - Frontend state: ctx.characterId, ctx.groupId, ctx.chatId',
-    ' - Frontend methods: ctx.saveMetadata(), ctx.reloadCurrentChat()',
-    ' - Extension exports: st.extensions.getContext(), st.slash.executeSlashCommandsWithOptions()',
+    'Examples include inspecting extension metadata, filtering chat messages by sender and text, or refreshing the current chat.',
     '',
     '**When investigating a problem**:',
     ' - Unknown structure → inspect first, then narrow to the needed path',
@@ -170,8 +164,9 @@ const BEHAVIOR_GUIDELINES = [
 // ============================================================
 // 主系统提示词
 // ============================================================
-const buildSystemPrompt = (role) => [
+export const buildSystemPrompt = (role, { hostVersion, referenceVersion } = {}) => [
     IDENTITY_SECTION,
+    ...[hostVersion && `当前酒馆版本：${hostVersion}`, referenceVersion && `内置参考文档基线：${referenceVersion}`].filter(Boolean),
     '',
     RESPONSIBILITIES,
     '',
@@ -187,7 +182,6 @@ const buildSystemPrompt = (role) => [
 ].join('\n');
 
 export const SYSTEM_PROMPT = buildSystemPrompt('main');
-export const DELEGATE_SYSTEM_PROMPT = buildSystemPrompt('delegate');
 
 // ============================================================
 // 历史摘要提示词

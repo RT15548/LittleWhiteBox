@@ -1,0 +1,46 @@
+.tts-common-settings h2 { margin: 0 0 1rem; font-size: 1.3rem; }
+.tts-common-settings h3 { margin: 1rem 0 .25rem; font-size: 1.03rem; }
+.tts-common-settings p { margin: .3rem 0 .65rem; color: var(--text-secondary, var(--muted)); }
+.tts-common-settings fieldset { display: grid; gap: .75rem; border: 0; padding: 0; margin: 0; min-width: 0; }
+.tts-common-settings input:not([type="checkbox"], [type="range"]),
+.tts-common-settings button {
+    min-height: 2.5rem;
+    max-width: 100%;
+    border: 1px solid var(--border, var(--rule, currentColor));
+    border-radius: .5rem;
+    background: var(--bg-input, var(--surface, transparent));
+    color: inherit;
+    padding: .45rem .7rem;
+    font: inherit;
+}
+.tts-common-settings input { min-width: 0; accent-color: var(--accent); }
+.tts-common-settings button { cursor: pointer; }
+.tts-common-settings button:disabled { opacity: .6; cursor: default; }
+.tts-common-settings .tts-common-primary {
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.tts-common-options, .tts-common-limits, .tts-common-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .65rem 1rem;
+}
+.tts-common-speed { display: grid; grid-template-columns: auto minmax(4rem, 12rem) 3rem; align-items: center; gap: .75rem; }
+.tts-common-rule-header { display: flex; justify-content: space-between; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.tts-common-rule { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .5rem; margin-bottom: .4rem; }
+.tts-common-stats { display: flex; flex-wrap: wrap; gap: .85rem 2rem; margin: 0 0 1.1rem; }
+.tts-common-stats dt { color: var(--text-secondary, var(--muted)); }
+.tts-common-stats dd { margin: .15rem 0 0; font-weight: 650; font-variant-numeric: tabular-nums; }
+.tts-common-limits label { display: grid; flex: 1 1 8.5rem; gap: .35rem; }
+.tts-common-settings .tts-common-actions { margin-top: .65rem; }
+.tts-common-settings [role="status"] { overflow-wrap: anywhere; }
+.tts-common-guide { margin-bottom: 1rem; }
+.tts-common-guide code { white-space: normal; overflow-wrap: anywhere; }
+.tts-common-guide ol { margin: .3rem 0 .65rem; padding-left: 1.4rem; color: var(--text-secondary, var(--muted)); }
+.tts-common-guide li + li { margin-top: .3rem; }
+.tts-common-guide a { color: var(--accent); }
+.tts-common-guide details { margin-top: 1.2rem; border-top: 1px solid var(--border, var(--rule, currentColor)); padding-top: .8rem; }
+.tts-common-guide summary { cursor: pointer; font-weight: 600; }
+.tts-common-guide details[open] summary { margin-bottom: .5rem; }

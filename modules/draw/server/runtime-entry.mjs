@@ -10,15 +10,13 @@ import gemini from './providers/gemini/adapter.js';
 import openai from './providers/openai/adapter.js';
 import transport from './transport.js';
 import { createNodeToolHost } from './tools/host.mjs';
-import hostContract from '../../../server-plugin/littlewhitebox-server/runtime-contract.js';
 export { createNodeToolHost };
 
 // Node 18 script files lack the global Web Crypto exposed by browsers.
 if (!globalThis.crypto) Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 
 export { agentCore, drawRuntime };
-export const abi = hostContract.RUNTIME_HOST_ABI;
-export function createRuntime() {
+export function createDrawingRuntime() {
     const adapters = Object.freeze({ novelai, 'sd-webui': sdWebUi, comfyui, gemini, openai });
     const runtime = { ...drawRuntime,
         async executePreparedScenePlanner(prepared, options) {

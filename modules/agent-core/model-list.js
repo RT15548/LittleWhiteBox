@@ -111,14 +111,43 @@ function extractOpenAIModels(data, filter) {
 }
 
 function extractAnthropicModels(data) {
-    return filterModels((data?.data || []).map((item) => String(item?.id || '').trim()).filter(Boolean));
+    return (data?.data || []).map((item) => item?.id);
 }
 
-function extractGoogleModels(data) {
-    return filterModels(extractModelListIds(data));
+const ANTHROPIC_MODEL_PAGES = {
+    parameter: 'after_id',
+    next: data => data?.has_more === true ? data.last_id || data.data?.at(-1)?.id || '' : null,
+};
+const GOOGLE_MODEL_PAGES = {
+    parameter: 'pageToken',
+    next: data => data?.nextPageToken === '' ? null : data?.nextPageToken ?? null,
+};
+
+async function collectModelPages(first, requestOptions, extractModels, pagination, providerLabel) {
+    const models = extractModels(first.data);
+    const seen = new Set();
+    let next = pagination.next(first.data);
+    while (next !== null) {
+        if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
+            throw new Error(`${providerLabel} 拉取模型失败：分页游标无效或重复。`);
+        }
+        seen.add(next);
+        // Keep the original discovery route, including a relative path or a Gemini key.
+        const cursor = new URLSearchParams({ [pagination.parameter]: next });
+        const pageUrl = first.url + (first.url.includes('?') ? '&' : '?') + cursor;
+        const page = await fetchJsonWithDiagnostics(pageUrl, requestOptions);
+        if (!page.ok || page.parseError) {
+            // Don't fall back to a different endpoint or return a partial list
+            // once discovery has accepted the first page.
+            throw Object.assign(new Error(`${providerLabel} 拉取后续模型失败（HTTP ${page.status}）。`), { status: page.status });
+        }
+        models.push(...extractModels(page.data));
+        next = pagination.next(page.data);
+    }
+    return filterModels(models);
 }
 
-async function tryCandidateFetches({ urls, requestOptionsList, extractModels, providerLabel }) {
+async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pagination, providerLabel }) {
     let lastFailure = null;
 
     candidates: for (const url of urls) {
@@ -136,7 +165,9 @@ async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pr
                 };
                 continue;
             }
-            const models = extractModels(result.data);
+            const models = pagination
+                ? await collectModelPages(result, requestOptions, extractModels, pagination, providerLabel)
+                : extractModels(result.data);
             if (models.length) {
                 return models;
             }
@@ -160,8 +191,17 @@ async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pr
 
 async function pullAnthropicModels(baseUrl, providerConfig, options = {}) {
     const authProvider = normalizeModelListAuth(providerConfig.modelListAuth) === 'bearer' ? 'openai-compatible' : 'anthropic';
+    const direct = providerConfig.provider === 'anthropic';
+    const urls = buildVersionedCandidateUrls(baseUrl, '/v1', options.baseUrlResolved).map(value => {
+        // Keep existing relays' first request unchanged: some serve OpenAI
+        // lists under this address and do not accept Anthropic's limit.
+        if (!direct || !value.startsWith('https://api.anthropic.com/')) return value;
+        const url = new URL(value);
+        url.searchParams.set('limit', '1000');
+        return url.href;
+    });
     return await tryCandidateFetches({
-        urls: buildVersionedCandidateUrls(baseUrl, '/v1', options.baseUrlResolved),
+        urls,
         requestOptionsList: [{
             headers: {
                 ...resolveAgentAuth(authProvider, providerConfig.apiKey).headers,
@@ -170,7 +210,8 @@ async function pullAnthropicModels(baseUrl, providerConfig, options = {}) {
             },
             signal: options.signal,
         }],
-        extractModels: extractAnthropicModels,
+        extractModels: direct ? extractAnthropicModels : data => filterModels(extractAnthropicModels(data)),
+        pagination: direct ? ANTHROPIC_MODEL_PAGES : undefined,
         providerLabel: 'Anthropic',
     });
 }
@@ -258,7 +299,8 @@ export async function pullModelsForProvider(providerConfig, options = {}) {
                     signal: options.signal,
                 },
             ],
-            extractModels: extractGoogleModels,
+            extractModels: extractModelListIds,
+            pagination: GOOGLE_MODEL_PAGES,
             providerLabel: 'Google AI',
         });
     }

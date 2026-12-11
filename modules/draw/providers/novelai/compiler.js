@@ -6,6 +6,7 @@ import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-r
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
 import referenceContract from './character-reference-contract.cjs';
+import { EASTER_EGG_TASK_KIND } from '../../shared/scene-plan-contract.js';
 
 const MAX_SEED = 0xFFFFFFFF;
 
@@ -281,9 +282,31 @@ function selectImageReferences(continuityChars, knownById, recipe) {
     };
 }
 
+export function resolveNovelTaskRecipe(task, recipe) {
+    return task?.kind === EASTER_EGG_TASK_KIND && recipe.easterEggOverride
+        ? { ...recipe, ...recipe.easterEggOverride }
+        : recipe;
+}
+
+// Scene characters are already ordered by importance. Limit only the bonus
+// image to its own model's capacity, including reference selection and redraw.
+function fitBonusCast(task, taskRecipe) {
+    if (task.kind !== EASTER_EGG_TASK_KIND) return task;
+    const limit = getNovelModelCapability(taskRecipe.params?.model ?? taskRecipe.defaultParams?.model).maxCharactersPerImage;
+    if (!limit || !(task.chars?.length > limit || task.characterPrompts?.length > limit)) return task;
+    return { ...task,
+        ...(task.chars ? { chars: task.chars.slice(0, limit) } : {}),
+        ...(task.resolvedForms ? { resolvedForms: task.resolvedForms.slice(0, limit) } : {}),
+        ...(task.characterPrompts ? { characterPrompts: task.characterPrompts.slice(0, limit) } : {}),
+    };
+}
+
 export function getSelectedNovelReferenceFiles(tasks, recipe) {
     const knownById = new Map((recipe.knownCharacters || []).map(character => [character.id, character]));
-    return [...new Set(tasks.map(task => selectImageReferences(withLibraryIdentity(task), knownById, recipe).characterReferenceFile).filter(Boolean))];
+    return [...new Set(tasks.map(task => {
+        const taskRecipe = resolveNovelTaskRecipe(task, recipe);
+        return selectImageReferences(withLibraryIdentity(fitBonusCast(task, taskRecipe)), knownById, taskRecipe).characterReferenceFile;
+    }).filter(Boolean))];
 }
 
 export function compile(scenePlan, generationRecipe) {
@@ -306,22 +329,28 @@ export function compile(scenePlan, generationRecipe) {
         throw new TypeError('NovelAI generationRecipe.autoLearnMode 无效');
     }
     const knownById = new Map((recipe.knownCharacters || []).map(character => [character.id, character]));
-    const prepared = tasks.map((task, index) => {
-        const promptData = compileNovelPromptForTask(task, recipe);
+    const prepared = tasks.map((input, index) => {
+        const taskRecipe = resolveNovelTaskRecipe(input, recipe);
+        const task = fitBonusCast(input, taskRecipe);
+        const easterEgg = task.kind === EASTER_EGG_TASK_KIND;
+        const seed = easterEgg ? recipe.easterEggOverride?.seed ?? recipe.seeds[index] : recipe.seeds[index];
+        const promptData = compileNovelPromptForTask(task, taskRecipe);
         const continuityChars = withLibraryIdentity(task);
-        const { vibeReferences, characterReferenceFile } = selectImageReferences(continuityChars, knownById, recipe);
+        const { vibeReferences, characterReferenceFile } = selectImageReferences(continuityChars, knownById, taskRecipe);
         const image = compileNovelImageRequest({
-            ...promptData, orientation: task.orientation, params: recipe.params, vibeReferences,
-        }, recipe, normalizeSeed(recipe.seeds[index], index));
+            ...promptData, orientation: task.orientation, params: taskRecipe.params, vibeReferences,
+        }, taskRecipe, normalizeSeed(seed, index));
         const artifact = {
             task,
             promptData,
+            params: taskRecipe.params,
+            ...(easterEgg ? { easterEgg } : {}),
             tags: task?.scene || '',
             vibeNames: vibeReferences.map(item => item.name).filter(Boolean).join('、'),
             continuityChars,
             providerMetadata: {
-                presetId: String(recipe.presetId || ''),
-                autoLearnCharacters: recipe.autoLearnEnabled && Array.isArray(task?.chars)
+                presetId: String(taskRecipe.presetId || ''),
+                autoLearnCharacters: recipe.autoLearnEnabled && !easterEgg && Array.isArray(task.chars)
                     ? task.chars
                     : [],
                 autoLearnMode: recipe.autoLearnMode,
@@ -334,7 +363,7 @@ export function compile(scenePlan, generationRecipe) {
     });
     return {
         provider: 'novelai',
-        context: { key: String(recipe.apiKey || ''), insecure: recipe.insecureTLS === true },
+        context: { key: String(recipe.apiKey || ''), insecure: recipe.insecureTLS === true, retryDelayMs: minDelay },
         delay: { min: minDelay, max: maxDelay },
         items: prepared.map(entry => entry.item),
         artifacts: prepared.map(entry => entry.artifact),

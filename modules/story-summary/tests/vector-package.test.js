@@ -24,11 +24,12 @@ const fixture = JSON.parse(await readFile(new URL('./fixtures/vector-package-v2.
 const host = globalThis.__vectorPackageTest = { metadata: {}, context: {}, filters: [], config: {} };
 const shims = {
     'extensions.js': 'export const getContext=()=>globalThis.__vectorPackageTest.context; export const saveMetadataDebounced=()=>{globalThis.__vectorPackageTest.metadataWrites++;};',
+    'memory-context.js': 'export const getContext=()=>globalThis.__vectorPackageTest.context; export const saveMetadataDebounced=()=>{globalThis.__vectorPackageTest.metadataWrites++;};',
     'script.js': 'export const chat_metadata=globalThis.__vectorPackageTest.metadata; export const isChatSaving=false; export const getRequestHeaders=()=>({});',
     // Older supported hosts do not export SHA-256; digesting belongs to the plugin.
     'lib.js': 'export {};',
     'debug-core.js': 'export const xbLog={isEnabled:()=>globalThis.__vectorPackageTest.monitoring,info:(...args)=>globalThis.__vectorPackageTest.logs.push(args),warn:(...args)=>globalThis.__vectorPackageTest.logs.push(args),error(){},debug(){}};',
-    'config.js': 'export const getVectorConfig=()=>globalThis.__vectorPackageTest.config; export const getTextFilterRules=()=>globalThis.__vectorPackageTest.filters;',
+    'config.js': 'export const getVectorConfig=()=>globalThis.__vectorPackageTest.config; export const getTextFilterRules=()=>globalThis.__vectorPackageTest.filters; export const getSummaryPanelConfig=()=>({trigger:{delayFloors:0}});',
     'runtime.js': 'export const refreshRecallRuntime=async()=>{globalThis.__vectorPackageTest.runtimeInvalidations++;}; export const applyRecallRuntimeMutationBestEffort=()=>{globalThis.__vectorPackageTest.runtimeMutations++;}; export const clearRecallRuntime=async()=>{};',
     'lexical-index.js': 'export const invalidateLexicalIndex=()=>{globalThis.__vectorPackageTest.lexicalInvalidations++;};',
     'siliconflow.js': 'export const embed=async(texts)=>{const host=globalThis.__vectorPackageTest; host.embeddingInputs.push(...texts); await host.onEmbed?.(texts); if(host.embeddingError) throw host.embeddingError; return texts.map(()=>[1,0]);};',
@@ -36,6 +37,10 @@ const shims = {
 };
 const bundled = await build({
     stdin: { resolveDir: root, contents: [
+        "export { getContext as scopedContext } from 'real-memory-context';",
+        "export { adoptLegacyCache } from './modules/story-summary/vector/storage/legacy-owner.js';",
+        "export { applySourceOperations } from './modules/story-summary/vector/storage/source-operation.js';",
+        "export { renameOwnerCache } from './modules/story-summary/vector/storage/owner-lifecycle.js';",
         "export * from './modules/story-summary/vector/storage/package/service.js';",
         "export * from './modules/story-summary/vector/storage/package/codec.js';",
         "export * from './modules/story-summary/vector/storage/package/sources.js';",
@@ -59,6 +64,7 @@ const bundled = await build({
     ].join('\n') },
     bundle: true, write: false, format: 'esm', platform: 'node',
     plugins: [{ name: 'host-boundaries', setup(api) {
+        api.onResolve({ filter: /^real-memory-context$/ }, () => ({ path: path.join(root, 'modules/story-summary/data/memory-context.js') }));
         api.onResolve({ filter: /.*/ }, args => {
             const name = path.basename(args.path);
             return Object.hasOwn(shims, name) ? { path: name, namespace: 'host' } : null;
@@ -102,9 +108,128 @@ async function cacheSnapshot() { return Promise.all(db.tables.map(table => table
 function automaticReceipts() { return host.logs.flat().filter(value => value?.action === 'automatic'); }
 async function createBytes() { await seedCache(); return (await mod.createVectorPackage()).bytes; }
 
+// A shared filename must not give the first opener another character's paid
+// cache. Verified bytes can be reused independently; unknown bytes stay in place.
+test('old filename cache is verified per owner, reusable after rename, and never consumed by another owner', async () => {
+    await seedCache();
+    const old = await db.chunkVectors.where('chatId').equals(fixture.chatId).toArray();
+    const characters = [{ avatar: 'alice.png' }, { avatar: 'bob.png' }];
+    Object.assign(host.context, { characters, characterId: 1 });
+    const bob = mod.scopedContext();
+    bob.chat = bob.chat.map(row => ({ ...row, mes: 'different source' }));
+    await mod.adoptLegacyCache(bob, { stateAtoms: [], storySummary: {} }, () => {});
+    assert.equal(await db.chunkVectors.where('chatId').equals(bob.chatId).count(), 0);
+    assert.equal((await db.meta.get(bob.chatId)).legacyHeld.chunks.length, old.length);
+    host.context.characterId = 0;
+    const alice = mod.scopedContext();
+    await mod.adoptLegacyCache(alice, memory(), () => {});
+    const copied = await db.chunkVectors.where('chatId').equals(alice.chatId).toArray();
+    assert.deepEqual(copied.map(r => r.vector), old.map(r => r.vector));
+    assert.deepEqual(await db.chunkVectors.where('chatId').equals(fixture.chatId).toArray(), old);
+    host.context.chatId += '-renamed';
+    const renamed = mod.scopedContext();
+    await mod.renameOwnerCache(alice.chatId, renamed.chatId);
+    assert.equal(await db.chunkVectors.where('chatId').equals(alice.chatId).count(), 0);
+    assert.deepEqual((await db.chunkVectors.where('chatId').equals(renamed.chatId).toArray()).map(r => r.vector), old.map(r => r.vector));
+    assert.equal(await db.chunkVectors.where('chatId').equals(bob.chatId).count(), 0);
+    assert.deepEqual(host.embeddingInputs, []);
+});
+
+test('first deletion during old cache adoption moves survivors and never revives the deleted source', async () => {
+    host.context.chat.push({ mes: 'middle' }, { mes: 'survives' });
+    await seedCache();
+    const scoped = mod.scopedContext(), original = await db.chunkVectors.get([fixture.chatId, 'c-2-0']);
+    scoped.chat = scoped.chat.filter((_, index) => index !== 1);
+    const op = { id: 'confirmed-delete', move: { removed: [1], dependent: [], length: 3 } };
+    const owner = { context: scoped, memory: memory(), validate() {} };
+    await mod.applySourceOperations(scoped.chatId, [op], owner);
+    await mod.applySourceOperations(scoped.chatId, [op], owner);
+    scoped.chat.push({ mes: 'survives' });
+    await mod.adoptLegacyCache(scoped, memory(), () => {});
+    assert.equal(await db.chunkVectors.get([scoped.chatId, 'c-2-0']), undefined);
+    assert.equal((await db.chunkVectors.get([scoped.chatId, 'c-1-0'])).sourceHash, original.sourceHash);
+    assert.deepEqual(await db.chunkVectors.get([fixture.chatId, 'c-2-0']), original);
+    assert.deepEqual(host.embeddingInputs, []);
+});
+
+test('legacy rows outside a partially loaded body become available at their confirmed positions after a delete and reopen', async () => {
+    host.context.chat.push({ mes: 'middle' }, { mes: 'survives' });
+    await seedCache();
+    const scoped = mod.scopedContext(), chat = [...scoped.chat];
+    scoped.chat = chat.slice(0, 1);
+    await mod.adoptLegacyCache(scoped, memory(), () => {});
+    assert.deepEqual((await mod.store.getMeta(scoped.chatId)).legacyHeld.chunks, ['c-1-0', 'c-2-0']);
+    scoped.chat = [chat[0], chat[2]];
+    const op = { id: 'confirmed-delete', move: { removed: [1], dependent: [], length: 3 } };
+    await mod.applySourceOperations(scoped.chatId, [op], { context: scoped, memory: memory(), validate() {} });
+    await mod.adoptLegacyCache(scoped, memory(), () => {});
+    const saved = await db.chunkVectors.get([scoped.chatId, 'c-1-0']);
+    assert.equal(saved.sourceHash, (await db.chunkVectors.get([fixture.chatId, 'c-2-0'])).sourceHash);
+    assert.equal((await mod.store.getMeta(scoped.chatId)).legacyHeld, null);
+    assert.deepEqual(host.embeddingInputs, []);
+});
+
 function maintainL1(options = {}) {
-    return mod.maintainChunks({ targetChatId: fixture.chatId, chatSnapshot: host.context.chat, vectorConfig: host.config, ...options });
+    return mod.maintainChunks({ targetChatId: fixture.chatId, chatSnapshot: host.context.chat, appendOwner: host.context, vectorConfig: host.config, ...options });
 }
+
+// One unresolved old row must not charge all healthy history a scan on each
+// append. A subsequently reported real gap must still be filled exactly once.
+test('ordinary append reads no healthy old payloads across 10,000 floors and repairs only a known gap', async () => {
+    const chatId = fixture.chatId, appendOwner = {}, history = 10000;
+    host.context.chat = Array.from({ length: history }, (_, i) => ({ mes: 'floor ' + i }));
+    const material = Array.from({ length: history - 1 }, (_, i) => ({ chatId, floor: i + 1,
+        chunkId: 'c-' + (i + 1) + '-0', text: 'floor ' + (i + 1) }));
+    await db.chunks.bulkPut(material);
+    await db.chunkVectors.bulkPut(material.map(({ chunkId, text }) => ({ chatId, chunkId, fingerprint: fixture.fingerprint,
+        dims: 2, vector: new Float32Array([1, 0]).buffer, sourceHash: mod.inputDigest('chunk', text) })));
+    await db.meta.put({ chatId, fingerprint: fixture.fingerprint, lastChunkFloor: -1, legacyChecked: true,
+        legacyHeld: { chunks: [{ original: 'c-0-0', id: 'c-0-0', floor: 0 }], states: [], events: [] } });
+    const reads = [];
+    const count = row => { if (row && Number(row.chunkId.split('-')[1]) < history) reads.push(row.chunkId); return row; };
+    for (const table of [db.chunks, db.chunkVectors]) table.hook('reading', count);
+    try {
+        host.context.chat.push({ mes: 'append one' });
+        assert.equal((await maintainL1({ appendOwner })).success, true);
+        assert.deepEqual(reads, []);
+        await db.chunkVectors.delete([chatId, 'c-555-0']);
+        mod.noteChunkInspection(appendOwner, chatId, { missingChunkFloors: [555] });
+        host.context.chat.push({ mes: 'append two' });
+        assert.equal((await maintainL1({ appendOwner })).success, true);
+        assert.deepEqual(new Set(reads), new Set(['c-555-0']));
+        assert.deepEqual(host.embeddingInputs.sort(), ['append one', 'append two', 'floor 555']);
+        assert.equal((await db.meta.get(chatId)).lastChunkFloor, -1);
+    } finally {
+        for (const table of [db.chunks, db.chunkVectors]) table.hook('reading').unsubscribe(count);
+    }
+});
+
+test('one unmatchable legacy row never re-reads 10,000 old messages on append, even when a missing page arrives', async () => {
+    const context = mod.scopedContext();
+    let reads = 0;
+    context.chat = Array.from({ length: 10000 }, () => ({ get mes() { reads++; return 'old'; } }));
+    await db.meta.put({ chatId: context.hostChatId, fingerprint: 'test' });
+    for (const [floor, text] of [[2, 'mismatch'], [10001, 'finally loaded']]) {
+        const chunkId = 'c-' + floor + '-0', chatId = context.hostChatId;
+        await db.chunks.put({ chatId, chunkId, floor, text, speaker: '角色', isUser: false });
+        await db.chunkVectors.put({ chatId, chunkId, fingerprint: 'test', vector: [1, 2] });
+    }
+    const owner = entry(['legacyPreparation', 'prepareOwnerCache'], {
+        getContext: () => context, messageSources: { isLoaded: () => true },
+        getPublishedSummaryMemory: () => ({ storySummary: {}, stateAtoms: [] }), adoptLegacyCache: mod.adoptLegacyCache,
+        clearRecallRuntime: async () => {}, invalidateLexicalIndex() {},
+    });
+    await owner.prepareOwnerCache();
+    assert.ok(reads >= 10000);
+    reads = 0;
+    context.chat.push({ mes: 'new' }); await owner.prepareOwnerCache();
+    context.chat.push({ mes: 'finally loaded' }); await owner.prepareOwnerCache();
+    context.chat.push({ mes: 'another' }); await owner.prepareOwnerCache();
+    assert.equal(reads, 0);
+    assert.deepEqual((await db.chunkVectors.get([context.chatId, 'c-10001-0'])).vector, [1, 2]);
+    assert.equal(await db.chunkVectors.get([context.chatId, 'c-2-0']), undefined);
+    assert.equal((await db.meta.get(context.chatId)).lastChunkFloor, -1);
+});
 
 // Acceptance (cost: wrong recalled memory / repeated paid embedding):
 // - Repair updates changed inputs and removes orphan caches, preserving healthy rows and source memory.
@@ -187,11 +312,11 @@ for (const maintenance of [false, true]) test(`${maintenance ? 'maintenance' : '
     assert.deepEqual(await Promise.all([db.stateVectors.where('chatId').equals('other-chat').toArray(), db.eventVectors.where('chatId').equals('other-chat').toArray()]), other);
 });
 
-test('ordinary repair removes an L1 vector with no remaining material without reembedding healthy chunks', async () => {
+test('ordinary repair preserves an unproven L1 vector with no remaining material', async () => {
     await seedCache();
     await mod.store.saveChunkVectors(fixture.chatId, [{ chunkId: 'c-99-0', vector: [1, 0], sourceHash: mod.inputDigest('chunk', 'removed') }], fixture.fingerprint);
     await repairAll();
-    assert.equal(await db.chunkVectors.get([fixture.chatId, 'c-99-0']), undefined);
+    assert.ok(await db.chunkVectors.get([fixture.chatId, 'c-99-0']));
     assert.deepEqual(host.embeddingInputs, []);
     assert.equal((await mod.checkVectorCacheConsistency()).status, 'consistent');
 });
@@ -517,11 +642,28 @@ test('an orphan vector identifies a missing material without treating added chun
     const check = await mod.checkVectorCacheConsistency();
     assert.equal(check.status, 'incomplete');
     assert.deepEqual(check.missingChunkFloors, [0]);
-    assert.equal((await maintainL1()).repaired, 1);
-    assert.deepEqual(host.embeddingInputs, [missing.text]);
+    assert.equal((await maintainL1()).repaired, 0);
+    assert.deepEqual(host.embeddingInputs, []);
     assert.equal(await db.chunks.count(), source.chunks.size);
     assert.deepEqual(await db.chunkVectors.get([fixture.chatId, 'c-0-0']), healthy);
     assert.equal((await mod.checkVectorCacheConsistency()).status, 'consistent');
+});
+
+test('a changed floor with an unpaired paid vector is neither reinterpreted nor repurchased, even behind a lagging watermark', async () => {
+    await seedCache();
+    const key = [fixture.chatId, 'c-0-0'];
+    const original = await db.chunkVectors.get(key);
+    await db.chunks.delete(key);
+    await db.meta.update(fixture.chatId, { lastChunkFloor: -1 });
+    host.context.chat[0].mes = 'A new sentence in the same position.';
+    assert.deepEqual((await mod.checkVectorCacheConsistency()).missingChunkFloors, []);
+    for (let run = 0; run < 2; run++) {
+        assert.equal((await maintainL1()).success, true);
+        assert.equal(await db.chunks.get(key), undefined);
+        assert.deepEqual(await db.chunkVectors.get(key), original);
+        assert.deepEqual(host.embeddingInputs, []);
+        assert.equal((await db.meta.get(fixture.chatId)).lastChunkFloor, -1);
+    }
 });
 
 for (const change of ['edit', 'swipe', 'delete']) {
@@ -655,14 +797,15 @@ for (const missing of ['vector', 'material', 'both']) {
         const healthy = await db.chunkVectors.get([fixture.chatId, 'c-2-0']);
         const result = await maintainL1();
         assert.equal(result.success, true);
-        assert.equal(result.repaired, 1);
-        assert.deepEqual(host.embeddingInputs, ['Middle floor.']);
+        const purchased = missing === 'material' ? [] : ['Middle floor.'];
+        assert.equal(result.repaired, purchased.length);
+        assert.deepEqual(host.embeddingInputs, purchased);
         assert.deepEqual(await db.chunkVectors.get([fixture.chatId, 'c-2-0']), healthy);
         assert.equal((await mod.checkVectorCacheConsistency()).status, 'consistent');
         const after = await cacheSnapshot();
         const again = await maintainL1();
         assert.equal(again.repaired, 0);
-        assert.deepEqual(host.embeddingInputs, ['Middle floor.']);
+        assert.deepEqual(host.embeddingInputs, purchased);
         assert.deepEqual(await cacheSnapshot(), after);
     });
 }
@@ -905,16 +1048,6 @@ test('five actual incomplete L1 floors warn to fill after failure even with a co
     assert.deepEqual(mod.buildVectorIntegrityIssues({
         cacheInconsistent: check.status === 'inconsistent', chunkFloorGap: check.missingChunkFloors.length,
     }).map(({ code, action }) => ({ code, action })), [{ code: 'l1_gap', action: 'fill' }]);
-});
-
-test('a vector without material is recoverable only if its input still matches the current source', async () => {
-    await seedCache();
-    await db.chunks.clear();
-    host.context.chat[0].mes += ' changed';
-    const check = await mod.checkVectorCacheConsistency();
-    assert.equal(check.status, 'inconsistent');
-    assert.equal(check.diagnostic.code, 'source_mismatch');
-    assert.equal(host.embeddingInputs.length, 0);
 });
 
 for (const change of ['chat', 'source', 'generation', 'writer']) {

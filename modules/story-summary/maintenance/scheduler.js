@@ -11,7 +11,7 @@ export function createMemoryScheduler({ enabled, run, changed = () => {} }) {
     const seen = new WeakSet();
     const notify = () => changed();
     const cancelled = () => ({ status: 'cancelled', code: 'cancelled' });
-    const owns = (task, chatId, identity) => task?.chatId === chatId && (identity === undefined || task.identity === identity);
+    const owns = (task, chatId, identity) => !!task && task.chatId === chatId && (identity === undefined || task.identity === identity);
 
     async function drain() {
         while (interaction || pending) {

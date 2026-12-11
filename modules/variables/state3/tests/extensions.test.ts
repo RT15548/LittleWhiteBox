@@ -12,6 +12,10 @@ import { createExtensionRun } from '../extensions/runtime.js';
 import { activeTools, extensionPath, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import { inspectInput } from '../engine/input.js';
 import { buildUpdateTask } from '../model/prompts.js';
+import { writeExample } from '../model/tools.js';
+import { equipmentExample } from '../definition/example.js';
+import { createPublicAgentApi, type AgentChatInput, type AgentChatResult, type PublicAgentApi } from '../../../agent-core/public-api.js';
+import * as agentCore from '../../../agent-core/browser-entry.js';
 import { projectVariableFiles, variableBundleFromFiles, prepareVariableWrite } from '../definition/card-files.js';
 import { diagnostic, reject } from '../engine/diagnostics.js';
 import { digest } from '../definition/digest.js';
@@ -21,7 +25,6 @@ import { mergeAbortSignals } from '../../../../shared/common/abort-utils.js';
 import { correctionTask } from '../../updater/correction.js';
 import { handoffReceipt } from '../../updater/handoff.js';
 import type { Json, Result, ExtensionTrace } from '../types.js';
-import type { AgentChatInput, AgentChatResult } from '../../../agent-core/public-api.js';
 import { recordResult } from '../runtime/history.js';
 import { replayExtension } from '../extensions/replay.js';
 import { createFunctionRunner } from '../engine/functions.js';
@@ -279,24 +282,72 @@ test('X7: complete package round trip, disabled sources and deletion preserve co
     assert.throws(()=>prepareVariableWrite(root,edited,remote));
 });
 
-async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[]) {
-    const h=await harness(), tasks:AgentChatInput[]=[];
+async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[], api?: PublicAgentApi) {
+    const h=await harness(), tasks:AgentChatInput[]=[], reservations:AgentChatInput[]=[];
     const ctx={chat:[{mes:'March.',is_user:stage==='before'}]};
     const source=ts.transpileModule(readFileSync(new URL('../model/updater.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
     const factory=runInNewContext(source+'\ncreateState3Updater',{
-        getContext:()=>ctx, latestUserIndex:()=>0, captureContext:async()=>({}), exposeVariableReads:()=>()=>{}, passageText:(text:string)=>text,
-        compileDefinition,buildUpdateTask,SUBMIT_TOOL:'write',readSettings:()=>({source:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
+        getContext:()=>ctx, latestUserIndex:()=>0, captureContext:async(_ctx:unknown,_target:unknown,task:AgentChatInput)=>{reservations.push(task);return {};}, exposeVariableReads:()=>()=>{}, passageText:(text:string)=>text,
+        compileDefinition,buildUpdateTask,writeExample,SUBMIT_TOOL:'write',readSettings:()=>({source:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
         mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,
-        window:{xiaobaixAgent:{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
+        window:{xiaobaixAgent:api??{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
             toolResult:(call:{id:string},value:Json)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify(value)}),dispose(){}})}},
     });
     const updater=factory({service:h.service,adapter:h.adapter,available(){}});
-    return {...h,tasks,updater};
+    return {...h,tasks,reservations,updater};
 }
 const response=(calls:{name:string;arguments:string;id?:string}[]):AgentChatResult=>({completion:'complete',truncated:false,text:'',toolCalls:calls,
     reply:{role:'assistant',content:'',tool_calls:calls.map((call,index)=>({id:call.id||String(index),type:'function',function:{name:call.name,arguments:call.arguments}}))},usage:{}} as AgentChatResult);
 const write=(input:unknown)=>({name:'write',arguments:JSON.stringify({state:input})});
 const tool={name:'inspect_party',id:'lookup',arguments:'{}'};
+
+function offlineApi(toolMode: string) {
+    const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'fixture', presets: { fixture: {
+        provider: 'openai-compatible', model: 'fixture', apiKey: 'offline', baseUrl: 'https://offline.invalid', toolMode,
+    } } });
+    return createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => agentCore }).api;
+}
+
+// The real card supplies the roll. Checking its result before preparation loses
+// a valid move; accepting an invalid result would corrupt the saved state.
+test('simplified wire lets march prepare its own die and settlement checks the converted value', async t => {
+    let requests = 0;
+    t.mock.method(globalThis, 'fetch', async (input:RequestInfo, init?:RequestInit) => {
+        const req = new Request(input, init);
+        assert.equal(new URL(req.url).hostname, 'offline.invalid');
+        requests++;
+        return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
+            tool_calls: [{ id: 'march', type: 'function', function: { name: 'write', arguments: JSON.stringify({ input_json: JSON.stringify({ state: march }) }) } }],
+        } }] });
+    });
+    const h = await updaterHarness('before', [], offlineApi('native-simple'));
+    const card = diceExample(); card.scripts!.prepare = h.bundle.scripts!.prepare; card.scripts!.committed = h.bundle.scripts!.committed;
+    h.setCard(card);
+    const result = accepted(await h.updater.update({stage:'before',index:0}));
+    assert.deepEqual(result.state, {party:{stamina:7,roll:3}}); assert.deepEqual(h.saved().state, result.state);
+    assert.deepEqual(h.counters,{prepare:1,after:1}); assert.equal(requests,1);
+    const invalid = await updaterHarness('before', [], offlineApi('native-simple'));
+    card.scripts!.prepare = 'ctx.prepare++; return {roll:7};'; invalid.setCard(card);
+    const before = invalid.saved(), rejected = await invalid.updater.update({stage:'before',index:0});
+    assert.equal(rejected.ok,false); assert.equal(rejected.diagnostics[0].code,'action-parameters');
+    assert.deepEqual(invalid.saved(),before); assert.deepEqual(invalid.counters,{prepare:1,after:0});
+});
+
+// Adding a wire example must not evict chat history from other users' presets.
+test('only a simplified preset reserves its card example when capturing chat', async () => {
+    const reservations = [];
+    const initial = fixture(); accepted(await initial.service.enable(equipmentExample()));
+    for (const mode of ['native','tagged-json','native-simple']) {
+        const h = await updaterHarness('after', [], offlineApi(mode));
+        h.load(initial.saved());
+        const preview = await h.updater.previewRequest({stage:'after',index:0});
+        const [reservation] = h.reservations;
+        assert.equal(Boolean(reservation.simpleNative?.examples.write), mode === 'native-simple');
+        assert.equal(Boolean(preview.wireTools), mode === 'native-simple');
+        reservations.push(JSON.stringify(reservation));
+    }
+    assert.equal(reservations[0],reservations[1]);
+});
 
 test('X1/X2: both stages use same-session tools, one correction and one preparation; mixed submission executes nothing', async () => {
     for(const stage of ['before','after'] as const){

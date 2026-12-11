@@ -4,7 +4,10 @@ import { parse } from 'acorn';
 import { observeBackgroundTask } from '../../../../shared/common/async-errors.js';
 import { MEMORY_CHAT_MESSAGES } from '../../maintenance/chat-contract.js';
 import { SUMMARY_TRANSFER_COPY } from '../../transfer-copy.js';
+import { pendingChunkBoundary } from '../../data/source-read.js';
+import { removesSuffix } from '../../data/source-operation.js';
 import { countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY } from '../../hide-state.js';
+import { DREAM_FRAME } from '../../dream/protocol.js';
 
 // Execute production entrypoints with explicit boundary dependencies. Never
 // assert source spelling: these tests protect observable state and stored data.
@@ -14,7 +17,9 @@ const declarations = parse(source, { sourceType: 'module', ecmaVersion: 'latest'
     .map(node => node.type === 'ExportNamedDeclaration' ? node.declaration : node)
     .filter(Boolean);
 export function entry(names, dependencies) {
-    const context = vm.createContext({ observeBackgroundTask, MEMORY_CHAT_MESSAGES, SUMMARY_TRANSFER_COPY,
+    const context = vm.createContext({ observeBackgroundTask, MEMORY_CHAT_MESSAGES, SUMMARY_TRANSFER_COPY, pendingChunkBoundary, removesSuffix, DREAM_FRAME,
+        dreamHost: false, dreamView: { close() {}, changed() {} }, dream: { clear() {} },
+        getVectorConfig: () => ({ enabled: false }), prepareOwnerCache: async () => {},
         countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY, ...dependencies });
     vm.runInContext(declarations.filter(node => node.type === 'FunctionDeclaration' ? names.includes(node.id.name)
         : node.type === 'VariableDeclaration' && node.declarations.some(item => names.includes(item.id.name)))
@@ -42,7 +47,7 @@ const uiDeclarations = parse(uiSource, { sourceType: 'module', ecmaVersion: 'lat
         && node.expression.callee.type === 'FunctionExpression').expression.callee.body.body;
 
 export function uiEntry(names, dependencies) {
-    const context = vm.createContext({ MEMORY_CHAT_MESSAGES, ...dependencies });
+    const context = vm.createContext({ MEMORY_CHAT_MESSAGES, DREAM_FRAME, dreamPanel: { chatChanged() {} }, ...dependencies });
     vm.runInContext(uiDeclarations.filter(node => node.type === 'FunctionDeclaration' && names.includes(node.id.name))
         .map(node => uiSource.slice(node.start, node.end)).join('\n'), context);
     return context;

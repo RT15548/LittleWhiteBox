@@ -1,5 +1,4 @@
-import { normalizeAgentSettings } from '../../../agent-core/config.js';
-import { resolveActiveProviderConfig } from '../../../agent-core/provider-resolution.js';
+import { resolveOsAgentProvider } from '../../capabilities/agent/execution.js';
 import { createAppRuntimeGroup } from '../../kernel/runtime-group.js';
 import { createWorldModule } from './module.js';
 import { WORLD_PROMPTS } from './prompt-registration.js';
@@ -30,8 +29,9 @@ export function createProductionWorldModule(dependencies: {
             const controller = createWorldController({ world, settings: dependencies.settings, maintenance: maintenance.runner,
                 getChatIdentity: dependencies.getChatIdentity,
                 async checkAgent() {
-                    const config = resolveActiveProviderConfig(normalizeAgentSettings(await agent.loadConfig()));
-                    return !!String(config.model || '').trim();
+                    const config = await agent.loadConfig();
+                    try { return !!resolveOsAgentProvider(config); }
+                    catch { return false; }
                 },
             });
             const prompt = createWorldPromptRuntime({ world, settings: dependencies.settings, getChatIdentity: dependencies.getChatIdentity,

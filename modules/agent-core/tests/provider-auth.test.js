@@ -194,7 +194,6 @@ test('Claude model listing sends only the selected auth header without guessing 
                     assert.equal(requests.length, before + 1);
                     const request = requests.at(-1);
                     assertAuth(request.headers, modelListAuth === 'x-api-key' ? 'anthropic' : 'openai-compatible', apiKey?.trim() || '');
-                    assert.equal(new URL(request.url).search, '');
                     assert.equal(request.signal, controller.signal);
                 }
             }

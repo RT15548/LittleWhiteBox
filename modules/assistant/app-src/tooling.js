@@ -1,7 +1,8 @@
 import { filterSkillTools } from '../shared/skill-tools.js';
 import { SKILL_MANAGEMENT_TOOLS } from '../skills/contract.js';
 import { DELEGATE_RUN, PLAN_WRITE, PLAN_WRITE_TOOL } from '../shared/plan-contract.js';
-import { formatWebSearchResults, WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME, getWebSearchToolDefinition, getWebFetchToolDefinition, isWebConfigured } from '../../agent-core/web/tools.js';
+import { WEB_SEARCH_TOOL_NAME, WEB_FETCH_TOOL_NAME, isWebConfigured } from '../../agent-core/web/tools.js';
+import { assistantWebDefinitions } from '../web/tools.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../agent-core/runtime/tool-arguments.js';
 import { getToolResultReadDefinition, TOOL_RESULT_READ, withPagedToolResult } from '../../agent-core/runtime/tool-result-contract.js';
@@ -64,6 +65,7 @@ export const TOOL_NAMES = {
 // ============================================================
 // Image tools depend on whether the run's model preset accepts image input.
 const IMAGE_TOOLS_SLOT = Symbol('imageTools');
+const WEB_TOOLS_SLOT = Symbol('webTools');
 function imageToolDefinitions(imageInput) {
     return [getInspectPageTool(imageInput), ...(imageInput ? [READ_IMAGE_TOOL] : []), ...drawTools({ imageInput })];
 }
@@ -167,8 +169,7 @@ const BASE_TOOL_DEFINITIONS = [
             },
         },
     },
-    withPagedToolResult(getWebSearchToolDefinition()),
-    withPagedToolResult(getWebFetchToolDefinition()),
+    WEB_TOOLS_SLOT,
     getToolResultReadDefinition(),
     {
         type: 'function',
@@ -304,7 +305,7 @@ const BASE_TOOL_DEFINITIONS = [
             description: [
                 'Run JavaScript against workspace files or the live SillyTavern frontend. st.workspace.list/read/write let a script discover files, transform their complete text, and save related outputs together.',
                 'Use this when STscript or slash commands do not provide the needed entry point and you need to inspect, read, or operate on public frontend objects and state such as chatMetadata, saveMetadata, or public extension exports.',
-                'Code runs as an async function with normal JavaScript syntax and top-level await. Use the injected `ctx` directly; a top-level `const ctx` or `let ctx` redeclares it and fails. `getContext()` returns the same context. `st` contains public script / extensions / slash namespaces, `st.state3` (ReadSkill builtin-state3), and `st.iframeRenderer` (ReadSkill builtin-live-page). The API reference lists available entry points; nested data is read from the live instance.',
+                'Code runs as an async function with top-level await. Use `const ctx = getContext();` to access the documented live context, including chat, characters, settings and frontend methods. `st` contains public script / extensions / slash namespaces, `st.state3` (ReadSkill builtin-state3), and `st.iframeRenderer` (ReadSkill builtin-live-page). The API reference lists available entry points.',
                 'The script itself returns the result; a return inside a callback only returns to that callback. Use return null when there is no data to return.',
                 'The tool classifies the code automatically as inspect, read, effect, or unknown. The Permission Mode section describes whether confirmation is required.',
                 'Returns ok, output, execution diagnostics, and any truncation flags. usedApis and calledApis describe references found in the code, not an execution trace. Return a focused result rather than an entire chat or metadata tree.',
@@ -314,16 +315,9 @@ const BASE_TOOL_DEFINITIONS = [
                 type: 'object',
                 properties: {
                     code: { type: 'string', description: 'Async JavaScript function body, including a return for the final result.' },
-                    purpose: { type: 'string', description: 'What this code is intended to do.' },
-                    apiPaths: {
-                        type: 'array',
-                        items: { type: 'string' },
-                        description: 'Optional API references for explaining the request to the user, such as ctx.chatMetadata or ctx.saveMetadata. These do not grant permissions or replace code analysis.',
-                    },
-                    safety: { type: 'string', description: 'Optional safety note, for example read-only or which objects/state may be modified. Mainly used for explanation and approval copy.' },
-                    expectedOutput: { type: 'string', description: 'What result is expected to be returned.' },
+                    purpose: { type: 'string', pattern: '\\S', description: 'Briefly describe what this code will read or change, in the user’s language. Shown in the activity row and approval request.' },
                 },
-                required: ['code', 'purpose', 'expectedOutput'],
+                required: ['code', 'purpose'],
                 additionalProperties: false,
             },
         },
@@ -549,9 +543,13 @@ const BASE_TOOL_DEFINITIONS = [
     },
 ];
 
-/** @param {{ imageInput?: boolean }} [options] */
-export function buildToolDefinitions({ imageInput = true } = {}) {
-    return BASE_TOOL_DEFINITIONS.flatMap(definition => definition === IMAGE_TOOLS_SLOT ? imageToolDefinitions(imageInput) : [definition]);
+/** @param {{ imageInput?: boolean, providerConfig?: Record<string, unknown> }} [options] */
+export function buildToolDefinitions({ imageInput = true, providerConfig = {} } = {}) {
+    return BASE_TOOL_DEFINITIONS.flatMap(definition => {
+        if (definition === IMAGE_TOOLS_SLOT) return imageToolDefinitions(imageInput);
+        if (definition === WEB_TOOLS_SLOT) return isWebConfigured(providerConfig) ? assistantWebDefinitions(providerConfig).map(tool => withPagedToolResult(tool)) : [];
+        return [definition];
+    });
 }
 
 export const TOOL_DEFINITIONS = buildToolDefinitions();
@@ -562,9 +560,7 @@ export function isWebTool(name) {
 
 /** @param {{ providerConfig?: Record<string, unknown>, imageInput?: boolean, skillIds?: string[], role?: string }} options */
 export function getAssistantToolDefinitions({ providerConfig = {}, imageInput = true, skillIds = [], role = 'main' } = {}) {
-    const webEnabled = isWebConfigured(providerConfig);
-    const tools = filterSkillTools(buildToolDefinitions({ imageInput }), skillIds, { role }).filter(({ function: { name } }) =>
-        webEnabled || !isWebTool(name));
+    const tools = filterSkillTools(buildToolDefinitions({ imageInput, providerConfig }), skillIds, { role });
     if (providerConfig.provider !== 'anthropic') return tools;
     return tools.map(tool => tool.function.name === TOOL_NAMES.WRITE || tool.function.name === TOOL_NAMES.APPLY_PATCH
         ? { ...tool, eager_input_streaming: true } : tool);
@@ -620,7 +616,7 @@ export function describeToolCall(name, args = {}) {
         case TOOL_NAMES.WEB_SEARCH:
             return `联网搜索 ${args.query || ''}`.trim();
         case TOOL_NAMES.WEB_FETCH:
-            return ACTIVITY_COPY.webFetch(Array.isArray(args.urls) ? args.urls : []);
+            return ACTIVITY_COPY.webFetch([].concat(args.urls ?? args.ids ?? []));
         case TOOL_NAMES.TOOL_RESULT_READ:
             return ACTIVITY_COPY.readResultPage;
         case TOOL_NAMES.WRITE:
@@ -785,10 +781,7 @@ export function formatToolResultDisplay(message) {
                 failures.length ? ACTIVITY_COPY.webFetchFailed(failures.length) : '',
                 parsed.ok === false ? parsed.message || parsed.error : '',
             ].filter(Boolean).join('\n'),
-            details: [
-                ...results.map(item => [item.title, item.url, item.text].filter(Boolean).join('\n')),
-                ...failures.map(item => [item.url, item.code, item.httpStatus, item.message].filter(Boolean).join(' · ')),
-            ].join('\n\n'),
+            details: message.content,
         };
     }
 
@@ -836,7 +829,7 @@ export function formatToolResultDisplay(message) {
         }
         return {
             summary: lines.filter(Boolean).join('\n'),
-            details: formatWebSearchResults(results),
+            details: message.content,
         };
     }
 
@@ -1132,7 +1125,7 @@ export function formatToolResultDisplay(message) {
             lines.push(`错误：${execution.errorMessage}`);
         }
         if (Array.isArray(parsed.calledApis) && parsed.calledApis.length) {
-            lines.push(`代码涉及的调用：${parsed.calledApis.join(', ')}`);
+            lines.push(ACTIVITY_COPY.callsInCode(parsed.calledApis));
         } else if (Array.isArray(parsed.usedApis) && parsed.usedApis.length) {
             lines.push(`使用 API：${parsed.usedApis.join(', ')}`);
         }

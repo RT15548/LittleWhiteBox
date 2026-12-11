@@ -85,6 +85,23 @@ test('an archived web page still identifies exactly where to resume the same fet
     assert.ok(pages.read(args).data.text.includes('END-OF-SOURCE'));
 });
 
+// 丢失证据：压缩模型须收到原始结论与出处之间的对应关系，以及所请求的子页和结构化判断。
+test('archived web receipts give the summarizer their complete source evidence', async () => {
+    const url = 'https://example.org/report';
+    const search = { ok: true, query: 'results', results: [{ url }],
+        output: { content: { score: 7 }, grounding: [{ field: 'score', citations: [{ url: url + '/table' }] }] },
+        decisions: { accepted: { answer: true } } };
+    const fetch = { ok: true, results: [{ url, subpages: [{ url: url + '/appendix', text: 'A supporting passage.' }] }] };
+    const messages = [ [TOOL_NAMES.WEB_SEARCH, search], [TOOL_NAMES.WEB_FETCH, fetch] ].flatMap(([name, value]) => [
+        { role: 'assistant', toolCalls: [{ id: name, name, arguments: '{}' }] },
+        { role: 'tool', toolCallId: name, toolName: name, content: JSON.stringify(value) },
+    ]);
+    const h = harness({ messages: [...messages, ...cycle('newer', 15000)], format: formatToolResultDisplay });
+    await h.run();
+    const source = h.requests.map(summarySource).join('\n');
+    for (const receipt of [search, fetch]) assert.ok(source.includes(JSON.stringify(receipt)));
+});
+
 // Lost evidence / paid rereads: price the complete batch as it will be replayed after compaction.
 for (const provider of ['anthropic', 'sillytavern-claude']) test(provider + ' retains both tool receipts when only invalidated thinking exceeds the tail budget', async () => {
     const recent = cycle('c4', 400);

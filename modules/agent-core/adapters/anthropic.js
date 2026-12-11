@@ -2,6 +2,7 @@ import { resolveApiBaseUrl, joinApiUrl } from '../../../shared/common/openai-url
 import Anthropic from '@anthropic-ai/sdk';
 import { sha256 } from '../../../libs/js-sha256.mjs';
 import { buildSamplingParameters } from '../sampling.js';
+import { normalizeMaxTokens } from '../config.js';
 import { resolveModelFamily } from '../../../shared/host-llm/model-family.js';
 import { resolveAgentAuth } from '../provider-auth.js';
 import { attachRequestInspection, readResponseCompletion } from '../runtime/response-completion.js';
@@ -10,6 +11,7 @@ import {
     buildSdkRequestInspection,
 } from './request-inspection.js';
 import {
+    ReasoningCapabilityError,
     resolveReasoningCapability,
     resolveTaskReasoning,
     shouldOmitTemperatureForReasoning,
@@ -23,6 +25,7 @@ import { stripToolProtocolMarker } from './tool-protocol-marker.js';
 const PROMPT_CACHE_CONTROL = Object.freeze({ type: 'ephemeral' });
 const CACHEABLE_MESSAGE_BLOCKS = new Set(['text', 'image', 'tool_use', 'tool_result']);
 const ANTHROPIC_USAGE_LOG = '[AgentCore][AnthropicUsage]';
+const ANTHROPIC_REPLAY_VERSION = 1;
 
 function cacheable(block) {
     return CACHEABLE_MESSAGE_BLOCKS.has(block?.type) && (block.type !== 'text' || block.text.trim());
@@ -107,7 +110,7 @@ function clearReplayedCacheMarkers(body) {
     }
 }
 
-function parseArguments(text) {
+function parseJson(text) {
     try {
         return JSON.parse(text || '{}');
     } catch {
@@ -184,16 +187,24 @@ function normalizeAnthropicContent(message) {
 }
 
 function buildProviderPayload(response) {
-    return Array.isArray(response?.content) && response.content.length
-        ? { anthropicContent: cloneJson(response.content) || [] }
-        : undefined;
+    const content = cloneJson(response?.content);
+    if (!Array.isArray(content) || !content.length) return undefined;
+    return {
+        anthropicContent: content,
+        // Saved alongside native content so a reopened chat can tell which
+        // projection was used when the provider signed this response.
+        anthropicReplayVersion: ANTHROPIC_REPLAY_VERSION,
+    };
 }
 
-function buildToolResultBlock(message = {}) {
+function buildToolResultBlock(message, legacyPrefix) {
+    const result = !legacyPrefix && typeof message.content === 'string'
+        ? parseJson(message.content) : null;
     return {
         type: 'tool_result',
         tool_use_id: message.tool_call_id,
         content: message.content,
+        ...(result?.ok === false || result?.execution?.isError === true ? { is_error: true } : {}),
     };
 }
 
@@ -206,7 +217,7 @@ function buildToolUseBlocksFromToolCalls(toolCalls = []) {
                 type: 'tool_use',
                 id: toolCall.id,
                 name,
-                input: parseArguments(toolCall.function.arguments),
+                input: parseJson(toolCall.function.arguments),
             };
         })
         .filter(Boolean);
@@ -215,37 +226,44 @@ function buildToolUseBlocksFromToolCalls(toolCalls = []) {
 export function buildAnthropicMessages(sourceMessages) {
     const messages = stripToolProtocolMarker(sourceMessages);
     const filtered = [];
+    // Before replay v1, outgoing requests moved tool blocks and lacked is_error.
+    // Keep that wire shape only *before* the last old signature: changing its
+    // prefix could break the chat. The boundary expires when that old reasoning
+    // leaves the replay (for example after client-side compaction).
+    const legacyPrefixEnd = messages.findLastIndex(message => message.role === 'assistant'
+        && message.providerPayload?.anthropicReplayVersion === undefined
+        && Array.isArray(message.providerPayload?.anthropicContent)
+        && message.providerPayload.anthropicContent.some(block =>
+            block?.type === 'thinking' || block?.type === 'redacted_thinking'));
 
     for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
+        const legacyPrefix = index < legacyPrefixEnd;
         if (message.role === 'system') continue;
 
         if (message.role === 'assistant') {
             const preservedContent = normalizeAnthropicContent(message);
-            const topLevelToolUses = buildToolUseBlocksFromToolCalls(message.tool_calls);
-            if (preservedContent && topLevelToolUses.length) {
-                filtered.push({
-                    role: 'assistant',
-                    content: preservedContent
-                        .filter((block) => block?.type !== 'tool_use')
-                        .concat(topLevelToolUses),
-                });
-                continue;
-            }
             if (preservedContent) {
+                // Some synthetic histories provide native-looking text but
+                // carry their tool calls only in the portable message fields.
+                const addToolUses = legacyPrefix || (message.providerPayload.anthropicReplayVersion === undefined
+                    && !preservedContent.some(block => block?.type === 'tool_use'));
+                const toolUses = addToolUses ? buildToolUseBlocksFromToolCalls(message.tool_calls) : [];
                 filtered.push({
                     role: 'assistant',
-                    content: preservedContent,
+                    content: toolUses.length
+                        ? preservedContent.filter(block => block?.type !== 'tool_use').concat(toolUses)
+                        : preservedContent,
                 });
                 continue;
             }
         }
 
         if (message.role === 'tool') {
-            const toolResults = [buildToolResultBlock(message)];
+            const toolResults = [buildToolResultBlock(message, legacyPrefix)];
             while (messages[index + 1]?.role === 'tool') {
                 index += 1;
-                toolResults.push(buildToolResultBlock(messages[index]));
+                toolResults.push(buildToolResultBlock(messages[index], legacyPrefix));
             }
             filtered.push({
                 role: 'user',
@@ -330,15 +348,30 @@ function resolveAnthropicRequestProtocol(config = {}, task = {}) {
         model: config.model,
     });
     const reasoningDisabledForForcedTool = requestedReasoning.mode === 'on'
-        && capability.profileId === 'anthropic-manual'
+        && capability.intensity.kind === 'budget'
         && (toolChoice?.type === 'any' || toolChoice?.type === 'tool');
+    const maxTokens = task.maxTokens ?? normalizeMaxTokens(config.maxTokens);
     const effectiveReasoning = resolveTaskReasoning('anthropic', config, {
         ...requestedReasoning,
         ...(reasoningDisabledForForcedTool ? { mode: 'off' } : {}),
     }, {
-        maxTokens: task.maxTokens,
+        maxTokens,
     });
+    if (effectiveReasoning.mode === 'on' && capability.intensity.kind === 'budget') {
+        const { budgetTokens } = effectiveReasoning;
+        const { min } = capability.intensity;
+        if (budgetTokens < min || budgetTokens >= maxTokens) {
+            throw new ReasoningCapabilityError({
+                ...effectiveReasoning,
+                valid: false,
+                code: 'REASONING_CONFIG_INVALID',
+                error: `Claude 的思考预算至少为 ${min}，且必须小于本次最大输出 Token 数（${maxTokens}）。`,
+            });
+        }
+    }
     return {
+        capability,
+        maxTokens,
         toolChoice,
         effectiveReasoning,
         reasoningDisabledForForcedTool,
@@ -382,7 +415,7 @@ export class AnthropicAdapter {
                 tools,
                 tool_choice: protocol.toolChoice,
             } : {}),
-            ...(task.maxTokens ? { max_tokens: task.maxTokens } : {}),
+            max_tokens: protocol.maxTokens,
         };
         if (!shouldOmitTemperatureForReasoning(
             { ...this.config, provider: 'anthropic' },
@@ -391,14 +424,14 @@ export class AnthropicAdapter {
             body.temperature = task.temperature;
         }
         if (reasoning.mode === 'off') {
-            body.thinking = { type: 'disabled' };
-        } else if (reasoning.mode === 'on' && reasoning.profileId === 'anthropic-adaptive') {
+            body.thinking = { type: protocol.capability.thinkingOffType };
+        } else if (reasoning.mode === 'on' && protocol.capability.intensity.kind === 'effort') {
             body.thinking = {
                 type: 'adaptive',
                 display: isReasoningOutputVisible(reasoning) ? 'summarized' : 'omitted',
             };
             body.output_config = { effort: reasoning.effort };
-        } else if (reasoning.mode === 'on' && reasoning.profileId === 'anthropic-manual') {
+        } else if (reasoning.mode === 'on' && protocol.capability.intensity.kind === 'budget') {
             body.thinking = {
                 type: 'enabled',
                 budget_tokens: reasoning.budgetTokens,

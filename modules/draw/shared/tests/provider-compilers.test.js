@@ -207,7 +207,7 @@ test('NovelAI compiler emits deterministic V5 stream requests without browser gl
     const item = compiled.items[0];
     assert.deepEqual(Object.keys(item).sort(), ['request', 'timeout']);
     assert.equal(compiled.provider, 'novelai');
-    assert.deepEqual(compiled.context, { key: 'secret', insecure: false });
+    assert.deepEqual(compiled.context, { key: 'secret', insecure: false, retryDelayMs: 15000 });
     assert.equal(item.request.transport, 'msgpack-stream');
     assert.equal(item.request.url, 'https://image.novelai.net/ai/generate-image-stream');
     assert.equal(item.request.payload.parameters.seed, 987654321);

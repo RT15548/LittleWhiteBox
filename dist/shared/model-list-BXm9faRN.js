@@ -1,0 +1,1 @@
+function e(t){return Array.isArray(t?.data)?t.data.map(r=>String(r?.id||r?.name||"").trim()).filter(Boolean):Array.isArray(t?.models)?t.models.map(r=>r?.id?String(r.id).trim():String(r?.name||"").trim().replace(/^models\//,"")).filter(Boolean):[]}export{e as t};

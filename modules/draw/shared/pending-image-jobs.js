@@ -202,6 +202,7 @@ function normalizeItem(source) {
             vibeNames: normalizeText(metadata.vibeNames),
             orientation: metadata.orientation ?? null,
             providerMetadata,
+            ...(metadata.easterEgg === true ? { easterEgg: true } : {}),
         },
     };
 }

@@ -1,0 +1,13 @@
+{
+    "name": "littlewhitebox-transfers",
+    "main": "worker.mjs",
+    "compatibility_date": "2026-12-11",
+    "workers_dev": true,
+    "d1_databases": [
+        {
+            "binding": "DB",
+            "database_name": "littlewhitebox-transfers",
+            "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+        }
+    ]
+}

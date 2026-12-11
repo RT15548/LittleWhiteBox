@@ -1,16 +1,13 @@
 import { SERVER_PLUGIN_BASE } from '../../../shared/server-plugin/identity.js';
 import { DRAWING_RUNTIME_ID, DRAWING_RUNTIME_ABI } from '../../../shared/server-plugin/runtime-build.js';
+import { serverRuntimeHeaders } from '../../../shared/server-plugin/runtime-headers.js';
 export { DRAWING_RUNTIME_ABI };
 
 export function isDrawingRuntimeHostCompatible(status) {
     return status?.runtimeHostAbi === DRAWING_RUNTIME_ABI;
 }
 
-export function drawingRuntimeHeaders() {
-    const match = new URL(import.meta.url).pathname.match(/\/scripts\/extensions\/third-party\/([^/]+)\//);
-    if (!match) throw new Error('无法确定小白盒安装目录');
-    return { 'X-LWB-Extension': decodeURIComponent(match[1]), 'X-LWB-Runtime': DRAWING_RUNTIME_ID };
-}
+export const drawingRuntimeHeaders = serverRuntimeHeaders;
 
 export async function prepareDrawingRuntime({ getHeaders, signal, fetchImpl = globalThis.fetch }) {
     const routing = drawingRuntimeHeaders();

@@ -37,22 +37,28 @@ export async function fetchWebContents(config, inputUrls, options = {}) {
     const urls = [...new Set(inputUrls.map(publicWebUrl))];
     const provider = resolveWebProvider(config);
     const received = await adapters[provider.id].contents(provider, urls, options);
+    return collectWebPages(provider.id, urls, { ...received, results: received.results.filter(item => item.text.trim()) });
+}
+
+export function collectWebPages(providerId, urls, received, byDocumentId = false) {
+    const normalize = byDocumentId ? value => value : publicWebUrl;
+    const requested = new Set(urls.map(normalize));
     const failuresByUrl = new Map();
     for (const failure of received.failures) {
         let url;
-        try { url = publicWebUrl(failure.url); } catch { continue; }
-        if (urls.includes(url)) failuresByUrl.set(url, { ...failure, url });
+        try { url = normalize(failure.url); } catch { continue; }
+        if (requested.has(url)) failuresByUrl.set(url, { ...failure, url });
     }
-    const texts = new Map();
+    const pages = new Map();
     for (const item of received.results) {
         let url;
-        try { url = publicWebUrl(item.url); } catch { continue; }
-        if (urls.includes(url) && !failuresByUrl.has(url) && item.text.trim()) texts.set(url, { ...item, url });
+        try { url = normalize(byDocumentId ? item.id : item.url); } catch { continue; }
+        if (requested.has(url) && !failuresByUrl.has(url)) pages.set(url, byDocumentId ? item : { ...item, url });
     }
-    const failures = urls.filter(url => !texts.has(url)).map(url => failuresByUrl.get(url) ?? { url, code: 'web_source_unavailable' });
+    const failures = [...requested].filter(url => !pages.has(url)).map(url => failuresByUrl.get(url) ?? { url, code: 'web_source_unavailable' });
     return {
-        provider: provider.id, ...(received.requestId ? { requestId: received.requestId } : {}),
-        results: urls.filter(url => texts.has(url)).map(url => texts.get(url)),
+        provider: providerId, ...(received.requestId ? { requestId: received.requestId } : {}),
+        results: [...requested].filter(url => pages.has(url)).map(url => pages.get(url)),
         failures, failedUrls: failures.map(failure => failure.url),
     };
 }

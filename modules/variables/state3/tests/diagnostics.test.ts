@@ -41,7 +41,7 @@ test('D4: host extension failures retain typed causes and source without request
 test('D5: assistant tool preserves thrown domain diagnostics and safely serializes nested errors', async () => {
     let original!: Error;
     try { compileDefinition({ definition: {}, functions: {} }); } catch (error) { original = error as Error; }
-    const result = await runJavaScriptApi({ code: 'return await st.state3.prepareRuleImport();', purpose: 'Inspect rules', expectedOutput: 'Diagnostic',
+    const result = await runJavaScriptApi({ code: 'return await st.state3.prepareRuleImport();', purpose: 'Inspect rules',
         manifest: withExtensionJsApiManifest(), st: { state3: state3JsApiNamespace({ prepareRuleImport() { throw original; } }) } });
     assert.equal(result.ok, false);
     const transferred = (result.execution as { error?: Record<string, unknown> }).error!;

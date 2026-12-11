@@ -1,9 +1,3 @@
-.littlewhitebox-section-divider-top {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-}
-
 .littlewhitebox-update-text {
     color: #28a745;
     margin-left: 5px;
@@ -12,7 +6,6 @@
 #littlewhitebox-update-extension {
     color: #28a745;
     cursor: pointer;
-    margin: 0 0 0 5px;
     transition: background-color .2s, color .2s, transform .2s;
 }
 

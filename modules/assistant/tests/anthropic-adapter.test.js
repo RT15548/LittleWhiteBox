@@ -160,7 +160,7 @@ test('Anthropic uses visible reasoning consistently when output is omitted', asy
     assert.deepEqual(offResult.thoughts, []);
 });
 
-test('older Claude names use the latest adaptive reasoning contract', () => {
+test('manual Claude exposes the actual budget and respects hidden thinking output', () => {
     const adapter = new AnthropicAdapter({
         apiKey: 'test-key',
         baseUrl: 'https://anthropic.example',
@@ -171,18 +171,17 @@ test('older Claude names use the latest adaptive reasoning contract', () => {
         maxTokens: 16000,
         reasoning: { mode: 'on', effort: 'high', budgetTokens: 8192, output: 'hide' },
     };
-    assert.deepEqual(adapter.buildRequestBody(task).thinking, {
-        type: 'adaptive',
-        display: 'omitted',
+    const inspection = adapter.inspectRequest(task);
+    assert.deepEqual(inspection.effectiveConfig.reasoningControlFields, {
+        thinking: { type: 'enabled', budget_tokens: 8192, display: 'omitted' },
     });
-    assert.deepEqual(adapter.buildRequestBody(task).output_config, { effort: 'high' });
 });
 
-test('Anthropic latest adaptive reasoning remains enabled with a forced tool contract', () => {
+test('Anthropic preserves forced tool choice, switching off only incompatible manual thinking', () => {
     const adapter = new AnthropicAdapter({
         apiKey: 'test-key',
         baseUrl: 'https://anthropic.example',
-        model: 'claude-sonnet-4-5',
+        model: 'claude-sonnet-4-6',
     });
     const task = {
         messages: [{ role: 'user', content: 'plan' }],
@@ -215,6 +214,14 @@ test('Anthropic latest adaptive reasoning remains enabled with a forced tool con
         thinking: { type: 'adaptive', display: 'summarized' },
         output_config: { effort: 'high' },
     });
+    const manual = new AnthropicAdapter({ ...adapter.config, model: 'claude-sonnet-4-5' });
+    const manualBody = manual.buildRequestBody(task);
+    assert.deepEqual(manualBody.tool_choice, { type: 'any' });
+    assert.deepEqual(manualBody.thinking, { type: 'disabled' });
+    const manualInspection = manual.inspectRequest(task, { body: manualBody });
+    assert.equal(manualInspection.notices.length, 1);
+    assert.equal(manualInspection.effectiveConfig.reasoningRequestedMode, 'on');
+    assert.equal(manualInspection.effectiveConfig.reasoningEffectiveMode, 'off');
 });
 
 test('Anthropic adapter groups consecutive tool results into one user message', () => {
@@ -259,7 +266,7 @@ test('Anthropic adapter groups consecutive tool results into one user message', 
     });
 });
 
-test('Anthropic adapter prefers repaired top-level tool arguments over raw preserved tool input', () => {
+test('Anthropic adapter preserves native tool input instead of overwriting it with portable arguments', () => {
     const messages = buildAnthropicMessages([
         { role: 'user', content: 'write file' },
         {
@@ -290,10 +297,7 @@ test('Anthropic adapter prefers repaired top-level tool arguments over raw prese
             type: 'tool_use',
             id: 'call-write',
             name: 'Write',
-            input: {
-                filePath: 'book/chapters/001.md',
-                content: '正文',
-            },
+            input: {},
         },
     ]);
 });

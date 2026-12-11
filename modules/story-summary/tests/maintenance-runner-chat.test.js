@@ -8,6 +8,7 @@ import { invalidateMemoryAnchorsAtFloors } from '../data/anchor-invalidation.js'
 import { projectMaintenanceRun } from '../maintenance/history.js';
 import { createSummaryBaseline } from '../data/summary-history.js';
 import { maintenanceFixture } from './fixtures/memory-maintenance.js';
+import { createAgentAdapter, NATIVE_SIMPLE } from '../../agent-core/provider-config.js';
 
 // These tests protect the side-effect boundary: a conversation is not a whole-
 // library maintenance run, and failed/retried provider messages cannot replay writes.
@@ -41,6 +42,35 @@ function assertPaired(messages) {
         assert.equal(results.length, tools.length);
     }
 }
+
+test('simplified native memory maintenance saves one real edit and never retries malformed arguments', async t => {
+    for (const valid of [true, false]) await t.test(valid ? 'save and replay' : 'reject without save', async t => {
+        const h = harness(), requests = [];
+        const wireArgs = JSON.stringify({ input_json: valid ? edit().arguments : '{' });
+        const providerConfig = { provider: 'openai-compatible', model: 'fixture', apiKey: 'offline-only',
+            baseUrl: 'https://offline.invalid/v1', toolMode: NATIVE_SIMPLE };
+        t.mock.method(globalThis, 'fetch', async (url, init) => {
+            assert.equal(new URL(url).hostname, 'offline.invalid');
+            requests.push(JSON.parse(init.body));
+            const choice = requests.length === 1 ? { finish_reason: 'tool_calls', delta: { role: 'assistant',
+                tool_calls: [{ index: 0, id: 'write', type: 'function', function: { name: 'EditMemory', arguments: wireArgs } }],
+            } } : { finish_reason: 'stop', delta: { role: 'assistant', content: '已处理。' } };
+            return new Response(`data: ${JSON.stringify({ choices: [choice] })}\n\ndata: [DONE]\n\n`,
+                { headers: { 'content-type': 'text/event-stream' } });
+        });
+        const result = await runMemoryAgent(h.session, { ...h.options, config: providerConfig,
+            mode: 'chat', question: '修正这条事实', adapter: createAgentAdapter(providerConfig) });
+        assert.equal(requests.length, valid ? 2 : 1);
+        assert.equal(h.commits.length, valid ? 1 : 0);
+        assert.equal(result.saved, valid ? 1 : 0);
+        if (valid) {
+            assert.equal(result.status, 'completed');
+            assert.equal(requests[1].messages.find(item => item.tool_calls).tool_calls[0].function.arguments, wireArgs);
+        } else {
+            assert.equal(result.error.code, 'AGENT_TOOL_ARGUMENTS_INVALID');
+        }
+    });
+});
 
 // A graph cleanup is an explicit user choice. It cannot erase story facts or
 // be performed by automatic maintenance; the model sees success only after save.

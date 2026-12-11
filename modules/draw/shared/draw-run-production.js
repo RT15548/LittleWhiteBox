@@ -1,6 +1,7 @@
 import { fetchImageBackendJobsStatus } from './backend-image-jobs.js';
 import { SERVER_PLUGIN_COPY } from '../../../shared/server-plugin/copy.js';
 import { publishDrawRunActivity } from './draw-run-activity.js';
+import { DRAW_RUN_SUBMISSION_COPY } from './draw-capsule-copy.js';
 import { prepareDrawingRuntime, isDrawingRuntimeHostCompatible } from './drawing-runtime-client.js';
 import { submitDrawRun } from './draw-run-coordinator.js';
 import { listActiveSwipeDrawRunMarkers } from './draw-run-markers.js';
@@ -130,7 +131,7 @@ export async function submitProviderDrawRun({
         );
     }
 
-    emit(onStateChange, 'submitting', { label: '提交后台' });
+    emit(onStateChange, 'submitting', { label: DRAW_RUN_SUBMISSION_COPY.submitting });
     const status = await runBeforeMarker(() => statusLoader({ getHeaders, signal }), signal);
     if (signal?.aborted) {
         const error = new Error('已取消');

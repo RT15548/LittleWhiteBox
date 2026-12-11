@@ -1,0 +1,87 @@
+<template id="reading">
+    <h2>朗读设置</h2>
+    <form>
+        <fieldset disabled>
+            <div class="tts-common-options">
+                <label><input type="checkbox" name="autoSpeak"> AI 回复后自动朗读</label>
+                <label><input type="checkbox" name="showFloorButton"> 显示楼层播放器</label>
+                <label><input type="checkbox" name="showFloatingButton"> 显示悬浮播放器</label>
+            </div>
+            <label class="tts-common-speed" for="tts-common-speed">语速
+                <input id="tts-common-speed" type="range" name="speed" min="0.5" max="2" step="0.1">
+                <output for="tts-common-speed"></output>
+            </label>
+            <h3>文本过滤</h3>
+            <p>适用于自动、楼层和悬浮朗读。起始或结束可以单独留空。</p>
+            <div class="tts-common-rule-header">
+                <strong>跳过区间</strong>
+                <button type="button" data-add-rule="skipRanges">添加跳过规则</button>
+            </div>
+            <div data-rules="skipRanges"></div>
+            <div class="tts-common-rule-header">
+                <label><input type="checkbox" name="readRangesEnabled"> 只读区间（仅朗读匹配内容）</label>
+                <button type="button" data-add-rule="readRanges">添加只读规则</button>
+            </div>
+            <div data-rules="readRanges"></div>
+            <div class="tts-common-actions">
+                <button class="tts-common-primary" type="submit">保存朗读设置</button>
+                <span role="status"></span>
+            </div>
+        </fieldset>
+    </form>
+</template>
+
+<template id="cache">
+    <h2>本机缓存</h2>
+    <dl class="tts-common-stats">
+        <div><dt>缓存条数</dt><dd data-stat="count">—</dd></div>
+        <div><dt>占用空间</dt><dd data-stat="sizeMB">—</dd></div>
+        <div><dt>命中</dt><dd data-stat="hits">—</dd></div>
+        <div><dt>未命中</dt><dd data-stat="misses">—</dd></div>
+    </dl>
+    <form>
+        <fieldset disabled>
+            <div class="tts-common-limits">
+                <label>保留天数<input type="number" name="days" min="1" required></label>
+                <label>最大条数<input type="number" name="maxEntries" min="10" required></label>
+                <label>最大容量 (MB)<input type="number" name="maxMB" min="10" step="any" required></label>
+            </div>
+            <div class="tts-common-actions">
+                <button class="tts-common-primary" type="submit">保存缓存设置</button>
+                <span role="status" data-cache-save-status></span>
+            </div>
+        </fieldset>
+    </form>
+    <div class="tts-common-actions">
+        <button type="button" data-cache-action="refresh">刷新统计</button>
+        <button type="button" data-cache-action="clear-expired">清理过期</button>
+        <button type="button" data-cache-action="clear-all">清空本机缓存</button>
+        <span role="status" data-cache-action-status></span>
+    </div>
+</template>
+
+<template id="guide">
+    <section class="tts-common-guide">
+        <div data-guide-slot="setup"></div>
+        <h3>开始朗读</h3>
+        <p>AI 每次回复完会自动朗读。也可以点回复旁的播放器随时开始、暂停或重读。自动朗读开关和语速在「朗读设置」。</p>
+        <h3>只读想听的部分</h3>
+        <p>想跳过状态栏，在「朗读设置 → 文本过滤」添加跳过规则；想只读对白，勾选「只读区间」并添加规则。改完保存朗读设置。</p>
+        <details>
+            <summary>进阶：给段落换音色、加情绪</summary>
+            <p>不用这些写法也能正常朗读。想让不同段落用不同声音或语气时，让 AI 在要读的那段前面另起一行写：</p>
+            <p><code>[tts:speaker=音色名;emotion=情绪;context=语气提示]</code></p>
+            <p>每条指令开始新的一段。三项只写需要的，用分号隔开；音色填「我的音色」里的名字，省略则用默认音色。</p>
+            <p>正文里写 <code>[voice:情绪:要读的话]</code> 会显示成语音气泡，点一下用默认音色播放，情绪可以省略。</p>
+            <div data-guide-slot="directives"></div>
+        </details>
+    </section>
+</template>
+
+<template id="rule">
+    <div class="tts-common-rule">
+        <input type="text" name="start" aria-label="起始" placeholder="起始">
+        <input type="text" name="end" aria-label="结束" placeholder="结束">
+        <button type="button" data-remove-rule>删除</button>
+    </div>
+</template>

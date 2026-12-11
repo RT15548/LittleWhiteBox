@@ -20,7 +20,7 @@ import { accepted, fixture } from '../../variables/state3/tests/fixture.js';
 import type { Bundle, Json } from '../../variables/state3/types.js';
 import type { checkDraft as DraftChecker } from '../../variables/state3/definition/authoring.js';
 
-interface JsRequest { code: string; purpose?: string; expectedOutput?: string; apiPaths?: string[]; manifest: ReturnType<typeof withExtensionJsApiManifest>; st?: object }
+interface JsRequest { code: string; purpose?: string; manifest: ReturnType<typeof withExtensionJsApiManifest>; st?: object }
 const analyze = analyzeRequest as unknown as (input: JsRequest) => { requestKind: string };
 const run = runRequest as unknown as (input: JsRequest) => Promise<{ ok: boolean; requestKind: string; output: unknown; execution: { errorCode: string } }>;
 
@@ -54,11 +54,11 @@ test('V3 assistant surface preserves read/effect classification and excludes pri
         assert.equal(analyze({ code: 'return await st.state3.' + name + '();', manifest }).requestKind, 'read');
     }
     for (const name of ['apply', 'undo', 'enable', 'importRules', 'openDraft', 'saveCardDraft']) {
-        assert.equal(analyze({ code: 'return await st.state3.' + name + '();', apiPaths: ['st.state3.' + name], manifest }).requestKind, 'effect');
+        assert.equal(analyze({ code: 'return await st.state3.' + name + '();', manifest }).requestKind, 'effect');
     }
-    const result = await run({ code: 'return await st.state3.apply([]);', purpose: 'Commit', expectedOutput: 'Result', apiPaths: ['st.state3.apply'], manifest, st: { state3: api } });
+    const result = await run({ code: 'return await st.state3.apply([]);', purpose: 'Commit', manifest, st: { state3: api } });
     assert.equal(result.ok, true); assert.equal(writes, 1);
-    const denied = await run({ code: 'return st.state3.secret();', purpose: 'Inspect', expectedOutput: 'Unavailable', manifest, st: { state3: api } });
+    const denied = await run({ code: 'return st.state3.secret();', purpose: 'Inspect', manifest, st: { state3: api } });
     assert.equal(denied.ok, false); assert.equal(denied.execution.errorCode, 'jsapi_execution_failed');
 });
 
@@ -90,8 +90,7 @@ test('documented authoring examples execute the production checker and leave cha
             const state = accepted(await host.service.inspect()).state, input = [7];
             assert.equal(await runFunctionInVm({ id: 'health_bonus', source: code, input, state, reads: [['hero', 'baseHealth']] }), Number(getAt(state, ['hero', 'baseHealth'])) + input[0]);
         } else {
-            const result = await run({ code, purpose: 'Trial documented example', expectedOutput: 'Settlement',
-                apiPaths: ['st.state3.openDraft', 'st.state3.checkDraft', 'st.state3.inspect', 'st.state3.tryDefinition', 'st.state3.preview'],
+            const result = await run({ code, purpose: 'Trial documented example',
                 manifest: withExtensionJsApiManifest(), st: { state3: namespace } });
             assert.equal(result.ok, true, JSON.stringify(result.execution));
             assert.equal((result.output as { ok: boolean }).ok, true);

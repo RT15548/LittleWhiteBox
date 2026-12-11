@@ -28,8 +28,8 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}, pullMode
     const globals = { document: globalThis.document, window: globalThis.window };
     Object.assign(globalThis, { document, window });
     let stored = normalizeAgentConfig({ currentPresetName: 'A', presets: {
-        A: { ...preset('a'), ...overrides }, B: preset('b'),
-    }, delegateConfigured: true, delegateConfig: { ...preset('delegate'), ...overrides } });
+        A: { ...preset('a'), ...overrides }, B: preset('b'), D: { ...preset('delegate'), ...overrides }, L: preset('logistics'),
+    }, delegatePresetName: 'D', logisticsPresetName: 'L' });
     const original = structuredClone(stored);
     const state = { config: stored };
     let submitted, allowed = savedOk;
@@ -44,6 +44,10 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}, pullMode
     const field = (scope, name) => document.getElementById(`xb-assistant-${scope === 'main' ? '' : `${scope}-`}${name}`);
     return { state, original, panel, stored: () => stored, submitted: () => submitted,
         allowSave: value => { allowed = value; },
+        saveFromAnotherPage(patch, notify) {
+            stored = normalizeAgentConfig(mergeSharedAgentSettings(stored, patch));
+            if (notify) panel.acceptSavedConfig(stored);
+        },
         edit(scope, name, value) {
             const input = field(scope, name); input.value = value;
             input.dispatchEvent(new window.Event(input.tagName === 'SELECT' ? 'change' : 'input'));
@@ -60,6 +64,26 @@ function fixture(t, overrides = {}, savedOk = true, markupOptions = {}, pullMode
 
 // Wrong-model requests / lost settings: the picker writes only the selected field
 // to the active saved preset; a failed save must never publish the settings draft.
+test('switching Claude editions and reopening settings preserves both thinking choices', t => {
+    const h = fixture(t, { provider: 'anthropic', model: 'claude-opus-4-7', maxTokens: 8192 });
+    const field = name => h.field('main', `reasoning-${name}`);
+    const effortOption = () => Array.from(field('effort').options).find(option => option.value === 'xhigh');
+    assert.equal(effortOption().disabled, false);
+    h.edit('main', 'model', 'claude-sonnet-4-6');
+    assert.equal(effortOption().disabled, true);
+    h.edit('main', 'model', 'claude-haiku-4.5');
+    h.edit('main', 'reasoning-budget', '2048');
+    h.save('main');
+    h.reload();
+    assert.equal(field('budget').value, '2048');
+    h.edit('main', 'model', 'claude-opus-5-5');
+    assert.equal(Array.from(field('mode').options).find(option => option.value === 'off').disabled, true);
+    assert.equal(effortOption().disabled, false);
+    assert.equal(field('effort').value, 'xhigh');
+    h.save('main');
+    assert.deepEqual(h.stored().mainConfig.reasoning, { mode: 'on', budgetTokens: 2048, effort: 'xhigh' });
+});
+
 test('picker and settings use one confirmed preset while retaining unrelated drafts', t => {
     const h = fixture(t, { savedModels: ['new-model'] }, false);
     h.edit('main', 'base-url', 'https://draft.invalid');
@@ -72,14 +96,14 @@ test('picker and settings use one confirmed preset while retaining unrelated dra
     h.allowSave(true);
     h.panel.saveModelSelection('model', 'new-model');
     assert.deepEqual(h.submitted(), { presetSelection: { presetName: 'A', field: 'model', value: 'new-model' } });
-    assert.deepEqual(h.stored().presets, { ...h.original.presets, A: { ...h.original.presets.A, model: 'new-model' } });
-    assert.equal(h.panel.getSavedConfig().presets.A.model, 'new-model');
+    assert.deepEqual(h.stored().presets, h.original.presets);
+    assert.equal(h.panel.getSavedConfig().mainConfig.model, 'new-model');
     assert.equal(h.field('main', 'model').value, 'new-model');
     assert.equal(h.field('main', 'base-url').value, 'https://draft.invalid');
     h.edit('main', 'preset-select', 'B');
     h.edit('main', 'model', 'draft-B');
     h.panel.saveModelSelection('provider', 'anthropic');
-    assert.deepEqual(h.stored().presets.A, { ...h.original.presets.A, model: 'new-model', provider: 'anthropic' });
+    assert.deepEqual(h.stored().mainConfig, { ...h.original.mainConfig, model: 'new-model', provider: 'anthropic' });
     assert.deepEqual(h.stored().presets.B, h.original.presets.B);
     assert.deepEqual(h.stored().delegateConfig, h.original.delegateConfig);
     assert.equal(h.field('main', 'preset-select').value, 'B');
@@ -87,19 +111,7 @@ test('picker and settings use one confirmed preset while retaining unrelated dra
     assert.equal(h.panel.getSavedConfig().currentPresetName, 'A');
     h.save('main');
     assert.equal(h.panel.getSavedConfig().currentPresetName, 'B');
-    assert.equal(h.panel.getSavedConfig().presets.B.model, 'draft-B');
-});
-
-test('another surface receives the saved combination without discarding unfinished edits', t => {
-    const h = fixture(t);
-    h.edit('main', 'api-key', 'draft-key');
-    const config = mergeSharedAgentSettings(h.stored(), { presetSelection: { presetName: 'A', field: 'provider', value: 'anthropic' } });
-    h.panel.acceptSavedConfig(config);
-    assert.equal(h.field('main', 'provider').value, 'anthropic');
-    assert.equal(h.field('main', 'api-key').value, 'draft-key');
-    const next = resolveActiveProviderConfig(h.panel.getSavedConfig());
-    assert.equal(next.provider, 'anthropic');
-    assert.equal(next.apiKey, h.original.presets.A.apiKey);
+    assert.equal(h.panel.getSavedConfig().mainConfig.model, 'draft-B');
 });
 
 // Wrong-model requests: catalog edits belong to just one preset, only after saving;
@@ -126,6 +138,61 @@ test('saved catalog survives reopen, prune and failed pull; late results cannot 
 
 // Image input belongs to each preset: the Assistant edits it per role, and surfaces
 // without the control must keep whatever the preset already stores.
+test('a delegate image binding uses the saved recipient when the editor previews another preset', t => {
+    const h = fixture(t, { imageInput: false }, true, { showImageInput: true });
+    h.edit('delegate', 'preset-select', 'B');
+    const binding = h.panel.bindImageInput({ role: 'delegate', runtime: true });
+    assert.equal(resolveActiveProviderConfig(h.panel.getSavedConfig(), { role: 'delegate' }).model, 'delegate-alias');
+    assert.equal(binding.enabled(), false);
+    h.toggle('delegate', 'model-image-input', false);
+    h.toggle('delegate', 'model-image-input', true);
+    assert.equal(binding.enabled(), false);
+    h.save('delegate');
+    assert.equal(h.panel.isImageInputEnabled({ role: 'delegate', runtime: true }), true);
+    assert.equal(binding.enabled(), false);
+    binding.release();
+});
+
+// Lost global credentials: saving a model must not send untouched web fields,
+// whether or not this host displays the web form.
+for (const showWebSettings of [false, true]) {
+    test(`model-only save preserves newer global credentials (web form: ${showWebSettings})`, t => {
+        const h = fixture(t, {}, true, { showWebSettings });
+        h.edit('main', 'model', 'local-model');
+        h.save('main');
+        const latest = mergeSharedAgentSettings(h.original, { exaApiKey: 'other-surface', webProvider: 'exa' });
+        const next = mergeSharedAgentSettings(latest, h.submitted());
+        assert.equal(next.exaApiKey, 'other-surface');
+        assert.equal(next.webProvider, 'exa');
+        assert.equal(next.mainConfig.model, 'local-model');
+    });
+}
+
+// Wrong recipient: a save must write the complete form the user sees, without
+// rewriting another role or the template it started from.
+for (const role of ['main', 'delegate', 'logistics']) {
+    for (const notify of [true, false]) {
+        test(`${role}: last complete form wins (${notify ? 'with' : 'without'} notification)`, t => {
+            const h = fixture(t);
+            const configKey = `${role}Config`, name = h.field(role, 'preset-select').value;
+            h.edit(role, 'model', 'local-model');
+            const remote = { ...h.original[configKey], baseUrl: 'https://new.invalid', apiKey: 'remote-key' };
+            h.saveFromAnotherPage({ formWrite: { role, name, preset: remote } }, notify);
+            assert.deepEqual(h.stored()[configKey], remote);
+            assert.equal(h.field(role, 'api-key').value, h.original[configKey].apiKey);
+            assert.equal(h.field(role, 'base-url').value, h.original[configKey].baseUrl);
+            h.save(role);
+            h.reload();
+            assert.deepEqual(h.stored()[configKey], { ...h.original[configKey], model: 'local-model' });
+            assert.equal(h.field(role, 'model').value, 'local-model');
+            for (const other of ['mainConfig', 'delegateConfig', 'logisticsConfig'].filter(key => key !== configKey)) {
+                assert.deepEqual(h.stored()[other], h.original[other]);
+            }
+            assert.deepEqual(h.stored().presets, h.original.presets);
+        });
+    }
+}
+
 for (const scope of ['main', 'delegate']) {
     test(`${scope}: a running recipient keeps its last permission when the form switches routes`, t => {
         const h = fixture(t, {}, true, { showImageInput: true });
@@ -148,15 +215,15 @@ for (const scope of ['main', 'delegate']) {
         assert.equal(h.panel.isImageInputEnabled({ role: scope }), false);
         assert.equal(h.panel.isImageInputEnabled({ role: other }), true);
         h.save(scope);
-        const saved = config => scope === 'main' ? config.presets.A : config.delegateConfig;
+        const saved = config => config[`${scope}Config`];
         assert.equal(saved(h.stored()).imageInput, false);
-        assert.equal((scope === 'main' ? h.stored().delegateConfig : h.stored().presets.A).imageInput, true);
+        assert.equal((scope === 'main' ? h.stored().delegateConfig : h.stored().mainConfig).imageInput, true);
         h.reload();
         assert.equal(h.field(scope, 'model-image-input').checked, false);
         assert.equal(h.panel.isImageInputEnabled({ role: scope }), false);
     });
     test(`${scope}: surfaces without the image input control keep the stored value`, t => {
-        const saved = config => scope === 'main' ? config.presets.A : config.delegateConfig;
+        const saved = config => config[`${scope}Config`];
         const plain = fixture(t, { imageInput: false });
         assert.equal(plain.field(scope, 'model-image-input'), null);
         plain.edit(scope, 'model', 'edited-alias');
@@ -169,19 +236,19 @@ for (const scope of ['main', 'delegate']) {
     for (const empty of [false, true]) {
         test(`${scope}: repeated provider switches preserve all ${empty ? 'empty' : 'populated'} fields`, t => {
             const h = fixture(t, empty ? { baseUrl: '', apiKey: '', model: '', reasoning: {} } : {});
-            const initial = scope === 'main' ? h.original.presets.A : h.original.delegateConfig;
+            const initial = scope === 'main' ? h.original.mainConfig : h.original.delegateConfig;
             const fields = { ...initial };
             delete fields.provider;
             for (const provider of [...PROVIDER_OPTIONS, ...PROVIDER_OPTIONS.toReversed()]) {
                 h.edit(scope, 'provider', provider.value);
                 h.save(scope);
-                const saved = scope === 'main' ? h.stored().presets.A : h.stored().delegateConfig;
+                const saved = scope === 'main' ? h.stored().mainConfig : h.stored().delegateConfig;
                 assert.deepEqual(saved, { provider: provider.value, ...fields });
                 assert.deepEqual(h.stored().presets.B, h.original.presets.B);
             }
             h.reload();
             h.save(scope);
-            assert.deepEqual(scope === 'main' ? h.stored().presets.A : h.stored().delegateConfig,
+            assert.deepEqual(scope === 'main' ? h.stored().mainConfig : h.stored().delegateConfig,
                 { ...fields, provider: PROVIDER_OPTIONS[0].value });
         });
     }
@@ -195,13 +262,13 @@ for (const scope of ['main', 'delegate']) {
             h.save(scope);
             h.edit(scope, 'provider', 'anthropic');
             h.save(scope);
-            const submitted = scope === 'main' ? h.submitted().presets.A : h.submitted().delegateConfig;
+            const submitted = h.submitted().formWrite.preset;
             assert.equal(submitted.baseUrl, 'https://edited.invalid');
             assert.equal(submitted.apiKey, 'edited-key');
             assert.equal(submitted.model, 'edited-alias');
-            const other = scope === 'main' ? h.submitted().delegateConfig : h.submitted().presets.A;
-            assert.deepEqual(other, scope === 'main' ? h.original.delegateConfig : h.original.presets.A);
-            const runtime = resolveActiveProviderConfig(h.submitted(), { role: scope });
+            const other = scope === 'main' ? h.stored().delegateConfig : h.stored().mainConfig;
+            assert.deepEqual(other, scope === 'main' ? h.original.delegateConfig : h.original.mainConfig);
+            const runtime = resolveActiveProviderConfig(mergeSharedAgentSettings(h.stored(), h.submitted()), { role: scope });
             assert.equal(runtime.apiKey, 'edited-key');
             assert.equal(runtime.model, 'edited-alias');
         });
@@ -223,8 +290,8 @@ test('saving the complete logistics form changes only that API, including after 
     h.toggle('logistics', 'model-image-input', false);
     h.field('logistics', 'model').reportValidity = () => true;
     h.save('logistics'); await Promise.resolve();
-    assert.deepEqual(Object.keys(h.submitted()), ['logisticsConfig']);
-    assert.deepEqual(h.stored().presets, h.original.presets);
+    assert.deepEqual(Object.keys(h.submitted()), ['formWrite']);
+    for (const [name, preset] of Object.entries(h.original.presets)) assert.deepEqual(h.stored().presets[name], preset);
     assert.deepEqual(h.stored().delegateConfig, h.original.delegateConfig);
     assert.equal(h.field('main', 'model').value, 'unsaved-main');
     h.reload();
@@ -236,7 +303,7 @@ test('saving the complete logistics form changes only that API, including after 
     assert.equal(h.field('logistics', 'model').value, 'gpt-5');
 });
 
-test('logistics loads an existing preset into its form and saves an independent copy', async t => {
+test('logistics switches to a shared preset and edits only the logistics form after a confirmed save', async t => {
     const h = fixture(t, {}, true, { showImageInput: true });
     const source = h.original.presets.B;
     h.edit('logistics', 'preset-select', 'B');
@@ -252,8 +319,52 @@ test('logistics loads an existing preset into its form and saves an independent 
     assert.deepEqual(h.stored(), {
         ...h.original,
         updatedAt: h.stored().updatedAt,
+        logisticsPresetName: 'B',
         logisticsConfig: { ...source, model: 'compression-model' },
     });
     h.reload();
+    assert.equal(h.field('logistics', 'preset-select').value, 'B');
     assert.equal(h.field('logistics', 'model').value, 'compression-model');
+});
+
+// Wrong endpoint / credentials: the single-feature editor, runtime and persisted
+// execution choice must agree, including on a rejected switch and a cold reopen.
+test('single-feature selector edits exactly its execution form; a failed switch restores the saved role', t => {
+    const h = fixture(t, {}, true, { executionScope: 'draw' });
+    const doc = h.field('main', 'provider').ownerDocument;
+    const selector = doc.querySelector('[data-agent-execution]');
+    const visible = () => [...doc.querySelectorAll('[data-config-page-panel]')].filter(p => !p.hidden).map(p => p.dataset.configPagePanel);
+    const choose = role => { selector.value = role; selector.dispatchEvent(new window.Event('change')); };
+    assert.equal(doc.querySelector('[data-config-page], [data-agent-execution-configure]'), null);
+    for (const role of ['delegate', 'logistics', 'main']) {
+        choose(role);
+        assert.deepEqual(visible(), [role]);
+        h.edit(role, 'preset-select', 'A');
+        h.edit(role, 'model', role);
+        h.save(role);
+    }
+    h.allowSave(false); choose('delegate');
+    assert.equal(selector.value, 'main'); assert.deepEqual(visible(), ['main']);
+    h.allowSave(true); choose('logistics'); h.reload();
+    assert.deepEqual(visible(), ['logistics']);
+    assert.equal(h.stored().executionApis.draw, 'logistics');
+    assert.deepEqual(h.stored().presets, h.original.presets);
+    for (const role of ['main', 'delegate', 'logistics']) assert.equal(resolveActiveProviderConfig(h.stored(), { role }).model, role);
+});
+
+test('multi-role assistant keeps all three pages and an explicit template update never changes another saved form', t => {
+    const h = fixture(t);
+    const doc = h.field('main', 'provider').ownerDocument;
+    assert.equal(doc.querySelector('[data-agent-execution]'), null);
+    for (const role of ['main', 'delegate', 'logistics']) {
+        doc.querySelector(`[data-config-page="${role}"]`).click();
+        assert.equal(doc.querySelector(`[data-config-page-panel="${role}"]`).hidden, false);
+        assert.deepEqual([...h.field(role, 'preset-select').options].map(o => o.value).filter(Boolean), Object.keys(h.original.presets));
+    }
+    h.edit('logistics', 'preset-select', 'A');
+    h.edit('logistics', 'model', 'template-only');
+    h.field('logistics', 'update-preset').click();
+    assert.equal(h.stored().presets.A.model, 'template-only');
+    assert.equal(h.stored().mainConfig.model, h.original.mainConfig.model);
+    assert.deepEqual(h.stored().logisticsConfig, h.original.logisticsConfig);
 });

@@ -22,6 +22,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const host = globalThis.__maintenanceSchedulerTest = {};
 const shims = {
     'extensions.js': 'export const getContext=()=>globalThis.__maintenanceSchedulerTest.context;',
+    'memory-context.js': 'export const getContext=()=>globalThis.__maintenanceSchedulerTest.context;',
     'script.js': 'export let chat_metadata=globalThis.__maintenanceSchedulerTest.metadata; export function reload(){chat_metadata=globalThis.__maintenanceSchedulerTest.metadata;} export const getRequestHeaders=()=>({});',
     'modules/story-summary/data/store.js': 'export const getSummaryStore=()=>globalThis.__maintenanceSchedulerTest.metadata.extensions.LittleWhiteBox.storySummary;',
     'modules/story-summary/data/config.js': 'export const getSummaryPanelConfig=()=>globalThis.__maintenanceSchedulerTest.config;',
@@ -215,6 +216,20 @@ for (const disabled of ['feature/chat', 'maintenance']) {
         assert.equal((await host.maintenance.results()).state.status, 'idle');
     });
 }
+
+// Turning off the master switch without a chat must release maintenance so
+// Story Summary can finish unregistering its listeners and interceptor.
+test('maintenance stops cleanly when the master switch is turned off without a chat', () => {
+    host.context = { chat: [] };
+    host.enabled = false;
+    try {
+        host.maintenance.stop();
+        assert.equal(host.requests.length, 0);
+        assert.equal(host.writes, 0);
+    } finally {
+        loadChatFile(host.currentFile);
+    }
+});
 
 test('disabling an accepted task before it drains prevents a model call', async () => {
     let enabled = true, requests = 0;

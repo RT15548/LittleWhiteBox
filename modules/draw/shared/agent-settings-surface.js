@@ -1,4 +1,5 @@
 import { normalizeAgentConfig } from '../../agent-core/config.js';
+import { DRAW_AGENT_SCOPE } from './agent-execution.js';
 import { getProviderLabel } from '../../agent-core/provider-resolution.js';
 import {
     loadSharedAgentSettings,
@@ -39,10 +40,9 @@ function escapeHtml(text = '') {
         .replace(/'/g, '&#39;');
 }
 
-function buildRuntimeSummary({ draft = {}, providerLabel = '' } = {}) {
-    const presetName = String(draft.currentPresetName || '默认');
+function buildRuntimeSummary({ draft = {}, roleLabel, providerLabel = '' } = {}) {
     const model = String(draft.model || '').trim() || '未选择模型';
-    return `预设「${presetName}」 · ${providerLabel || getProviderLabel(draft.provider)} / ${model}`;
+    return `${roleLabel} · ${providerLabel || getProviderLabel(draft.provider)} / ${model}`;
 }
 
 export function buildDrawAgentSettingsSurfaceMarkup(state = {}) {
@@ -59,10 +59,9 @@ export function buildDrawAgentSettingsSurfaceMarkup(state = {}) {
             inlineToastText: state.inlineToastText,
             showInlineToast: true,
             showAssistantPermissions: false,
-            showDelegateSettings: false,
+            executionScope: DRAW_AGENT_SCOPE,
             activePage: 'main',
             isBusy: state.configSave?.status === 'saving',
-            canDeletePreset: Object.keys(state.config?.presets || {}).length > 1,
             // 与仓库其他 Agent API 面板一致：预设下拉框 + 操作按钮。
         });
 }
@@ -214,7 +213,6 @@ export function createDrawAgentSettingsSurface(options = {}) {
             configSave: state.configSave,
             inlineToastText: state.inlineToastText,
             isBusy: state.configSave.status === 'saving',
-            canDeletePreset: Object.keys(state.config?.presets || {}).length > 1,
         });
     }
 

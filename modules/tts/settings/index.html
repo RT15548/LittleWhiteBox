@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>语音设置</title>
+    <link rel="stylesheet" href="../tts-settings.css">
+    <link rel="stylesheet" href="./common-settings.css">
+</head>
+<body>
+    <main class="studio">
+        <header class="heading">
+            <h1 id="provider-name">语音设置</h1>
+            <button type="button" id="close-settings" class="plain">关闭</button>
+        </header>
+        <div data-build-failure role="alert"></div>
+        <nav class="views" aria-label="语音设置" hidden>
+            <button type="button" data-view="library">音色库</button>
+            <button type="button" data-view="favorites">我的音色 <span id="favorite-count"></span></button>
+            <button type="button" data-view="connection">连接设置</button>
+            <button type="button" data-view="reading">朗读设置</button>
+            <button type="button" data-view="cache">本机缓存</button>
+            <button type="button" data-view="guide">使用说明</button>
+        </nav>
+        <div id="preview-sample" hidden>
+            <label for="preview-text">试听文本</label>
+            <input id="preview-text" type="text" value="你好。故事才刚刚开始，你想听接下来发生了什么吗？" autocomplete="off">
+        </div>
+        <section id="view-library" hidden></section>
+        <section id="view-favorites" hidden></section>
+        <section id="view-connection" hidden></section>
+        <section id="view-reading" hidden></section>
+        <section id="view-cache" hidden></section>
+        <section id="view-guide" hidden><h2>使用说明</h2></section>
+        <footer>
+            <div id="provider-status" role="status"></div>
+            <div class="preview">
+                <span id="preview-status" role="status"></span>
+                <button type="button" class="plain" id="stop-preview" hidden>停止试听</button>
+            </div>
+        </footer>
+    </main>
+    <template id="api-address-field">
+        <div class="address address-with-reset">
+            <label for="address">API 地址</label>
+            <button id="reset-address" class="plain" type="button" disabled>恢复官方地址</button>
+            <input id="address" type="url" spellcheck="false" autocomplete="off" disabled>
+        </div>
+    </template>
+    <script type="module">
+        import { loadBuildEntry, reportBuildFailure } from '../../../core/build-assets.js';
+        loadBuildEntry('apps/tts-provider-settings').catch(reportBuildFailure);
+    </script>
+</body>
+</html>

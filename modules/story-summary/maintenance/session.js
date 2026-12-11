@@ -14,7 +14,7 @@ import { projectMaintenanceResult } from './result.js';
 export { projectMemoryRecord } from './records.js';
 export { MEMORY_PAGE_CHARS, MEMORY_PAGE_SIZE, OPENING_TOKENS } from './limits.js';
 
-const generation = ({ maintenance: _receipts, ...batch }) => batch;
+const generation = ({ maintenance: _receipts, source: _sourceProof, ...batch }) => batch;
 const find = (memory, { collection, key }) => {
     const value = memoryItems(memory, collection).find(item => memoryKey(collection, item) === key) ?? null;
     return collection === 'facts' && value?.retracted ? null : value;

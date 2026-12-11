@@ -106,12 +106,16 @@ export async function runWebFetchTool(config = {}, args = {}, options = {}) {
     try {
         if (!Array.isArray(args.urls)) throw new WebRequestError('web_url_limit');
         const result = await fetchWebContents(config, args.urls, options);
-        if (!result.failures.length) return { ok: true, ...result };
-        const detail = result.failures.map(failure => [failure.url, failure.code, failure.httpStatus, failure.message].filter(Boolean).join(': '));
-        if (result.requestId) detail.push(`requestId: ${result.requestId}`);
-        return { ...buildWebFailureResult(new WebRequestError('web_extract_failed', { provider: result.provider, detail: detail.join('\n') })), ...result };
+        return webPagesReceipt(result);
     } catch (error) {
         if (options.signal?.aborted || error?.name === 'AbortError') throw error;
         return buildWebFailureResult(error);
     }
+}
+
+export function webPagesReceipt(result) {
+    if (!result.failures.length) return { ok: true, ...result };
+    const detail = result.failures.map(failure => [failure.url, failure.code, failure.httpStatus, failure.message].filter(Boolean).join(': '));
+    if (result.requestId) detail.push(`requestId: ${result.requestId}`);
+    return { ...buildWebFailureResult(new WebRequestError('web_extract_failed', { provider: result.provider, detail: detail.join('\n') })), ...result };
 }

@@ -2,6 +2,7 @@
 
 const { MAX_TIMEOUT_MS } = require('../providers/upstream.js');
 const vertexContract = require('../../../agent-core/vertex-contract.cjs');
+const { NATIVE_SIMPLE, TOOL_MODE_OPTIONS, isToolModeProvider } = require('../../../agent-core/tool-mode-contract.cjs');
 const { normalizeImageApiContext } = require('../providers/image-api.js');
 const { validateReferenceImages } = require('../../shared/reference-image-contract.cjs');
 const { readOpenAiImageApi } = require('../../shared/multimodal-image-protocol.cjs');
@@ -181,8 +182,11 @@ function validatePlanner(value, runtime, natural) {
 
     const context = assertExactKeys(
         planner.validationContext,
-        ['sceneSource', 'effectiveMaxImages', 'maxPlanImages', 'effectiveMaxCharactersPerImage', 'centerMode', ...(natural ? ['promptStyle'] : [])],
+        ['sceneSource', 'effectiveMaxImages', 'maxPlanImages', 'effectiveMaxCharactersPerImage', 'centerMode',
+            ...(natural ? ['promptStyle'] : []), 'easterEgg'],
         'planner.validationContext',
+        ['sceneSource', 'effectiveMaxImages', 'maxPlanImages', 'effectiveMaxCharactersPerImage', 'centerMode',
+            ...(natural ? ['promptStyle'] : [])],
     );
     const sceneSource = validateSceneSource(context.sceneSource, runtime);
     const effectiveMaxImages = requireInteger(
@@ -198,6 +202,7 @@ function validatePlanner(value, runtime, natural) {
         MAX_IMAGE_ITEMS,
     );
     if (effectiveMaxImages > maxPlanImages) throw invalid('effectiveMaxImages exceeds maxPlanImages');
+    if (Object.hasOwn(context, 'easterEgg')) requireBoolean(context.easterEgg, 'planner.validationContext.easterEgg');
     const effectiveMaxCharactersPerImage = requireInteger(
         context.effectiveMaxCharactersPerImage,
         'planner.validationContext.effectiveMaxCharactersPerImage',
@@ -238,6 +243,7 @@ function validatePlanner(value, runtime, natural) {
             effectiveMaxCharactersPerImage,
             centerMode: context.centerMode,
             ...(natural ? { promptStyle: context.promptStyle } : {}),
+            ...(context.easterEgg === true ? { easterEgg: true } : {}),
         },
         presentCharacters: cloneJson(planner.presentCharacters),
     };
@@ -281,7 +287,8 @@ function validateAgent(value) {
     }
     requirePositiveNumber(config.maxTokens, 'agent.providerConfig.maxTokens');
     requirePositiveNumber(config.timeoutMs, 'agent.providerConfig.timeoutMs');
-    if (config.toolMode !== 'native' && config.toolMode !== 'tagged-json') {
+    if (!TOOL_MODE_OPTIONS.some(option => option.value === config.toolMode)
+        || (config.toolMode === NATIVE_SIMPLE && !isToolModeProvider(config.provider))) {
         throw invalid('agent.providerConfig.toolMode is invalid');
     }
     assertPlainObject(config.reasoning, 'agent.providerConfig.reasoning');
@@ -299,6 +306,31 @@ function validateCommonRecipe(recipe, path) {
     requireString(recipe.negativePrefix, `${path}.negativePrefix`, { allowEmpty: true });
 }
 
+function validateNovelVibeReferences(references, path) {
+    if (!Array.isArray(references)) throw invalid(`${path} must be an array`);
+    references.forEach((reference, index) => {
+        const field = `${path}[${index}]`;
+        assertExactKeys(reference, ['encoding', 'strength', 'name'], field, ['encoding', 'strength']);
+        requireString(reference.encoding, `${field}.encoding`);
+        requirePositiveNumber(reference.strength, `${field}.strength`, { allowZero: true });
+        if (reference.strength > 1) throw invalid(`${field}.strength must not exceed 1`);
+        if (reference.name !== undefined) requireString(reference.name, `${field}.name`, { allowEmpty: true });
+    });
+}
+
+function validateNovelEggOverride(value, path) {
+    const preset = assertExactKeys(value, ['presetId', 'seed', 'positivePrefix', 'negativePrefix',
+        'params', 'vibeReferences', 'preferCharacterReference', 'overrideSize'], path);
+    requireString(preset.presetId, `${path}.presetId`);
+    requireInteger(preset.seed, `${path}.seed`, 0, 0xFFFFFFFF);
+    requireString(preset.positivePrefix, `${path}.positivePrefix`, { allowEmpty: true });
+    requireString(preset.negativePrefix, `${path}.negativePrefix`, { allowEmpty: true });
+    requireString(preset.overrideSize, `${path}.overrideSize`, { allowEmpty: true });
+    requireBoolean(preset.preferCharacterReference, `${path}.preferCharacterReference`);
+    assertPlainObject(preset.params, `${path}.params`);
+    validateNovelVibeReferences(preset.vibeReferences, `${path}.vibeReferences`);
+}
+
 function validateGenerationRecipe(provider, value, imageCount) {
     const path = 'generationRecipe';
     let recipe;
@@ -306,7 +338,7 @@ function validateGenerationRecipe(provider, value, imageCount) {
         recipe = assertExactKeys(value, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
             'baseHref', 'resolveForBackend', 'params', 'positivePrefix', 'negativePrefix',
-            'knownCharacters', 'autoLearnEnabled', 'autoLearnMode', 'seeds', 'vibeReferences', 'presetId', 'preferCharacterReference',
+            'knownCharacters', 'autoLearnEnabled', 'autoLearnMode', 'seeds', 'vibeReferences', 'presetId', 'preferCharacterReference', 'easterEggOverride',
         ], path, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
             'resolveForBackend', 'params', 'positivePrefix', 'negativePrefix', 'knownCharacters',
@@ -314,17 +346,8 @@ function validateGenerationRecipe(provider, value, imageCount) {
         ]);
         validateCommonRecipe(recipe, path);
         if (recipe.presetId !== undefined) requireString(recipe.presetId, 'generationRecipe.presetId', { allowEmpty: true });
-        if (recipe.vibeReferences !== undefined) {
-            if (!Array.isArray(recipe.vibeReferences)) throw invalid('generationRecipe.vibeReferences must be an array');
-            recipe.vibeReferences.forEach((reference, index) => {
-                const field = `${path}.vibeReferences[${index}]`;
-                assertExactKeys(reference, ['encoding', 'strength', 'name'], field, ['encoding', 'strength']);
-                requireString(reference.encoding, `${field}.encoding`);
-                requirePositiveNumber(reference.strength, `${field}.strength`, { allowZero: true });
-                if (reference.strength > 1) throw invalid(`${field}.strength must not exceed 1`);
-                if (reference.name !== undefined) requireString(reference.name, `${field}.name`, { allowEmpty: true });
-            });
-        }
+        if (recipe.vibeReferences !== undefined) validateNovelVibeReferences(recipe.vibeReferences, `${path}.vibeReferences`);
+        if (recipe.easterEggOverride !== undefined) validateNovelEggOverride(recipe.easterEggOverride, `${path}.easterEggOverride`);
         // 空值是 NovelAI 官方图片域名的现行设置语义；compiler 会在服务端解析为官方端点。
         requireString(recipe.apiBaseUrl, `${path}.apiBaseUrl`, { allowEmpty: true });
         requireString(recipe.apiKey, `${path}.apiKey`);

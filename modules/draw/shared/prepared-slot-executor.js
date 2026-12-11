@@ -158,6 +158,7 @@ export async function executePreparedSlots({ items, backend, store, remove, sele
                         const item = items[sourceIndex];
                         return { index, slotId: item.slotId, imgId: item.imgId, discarded: item.discarded,
                         previewMetadata: { tags: item.tags, title: item.title, positive: item.positive, postPrompt: item.postPrompt, presetId: item.presetId,
+                            ...(item.easterEgg === true ? { easterEgg: true } : {}),
                             orientation: item.orientation ?? null, providerMetadata: item.providerMetadata,
                             characterPrompts: item.characterPrompts, negativePrompt: item.negativePrompt,
                             vibeNames: item.vibeNames || '',

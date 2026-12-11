@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { createPreset } from '../model.js';
 import { generateText, listTextModels, testTextConnection, resolveConnection, connectionError } from '../runtime.js';
 import { createAgentAdapter } from '../../agent-core/provider-config.js';
+import { DEFAULT_MAX_TOKENS } from '../../agent-core/config.js';
 import { createHostChatCompletionsClient, setHostChatCompletionsRequestHeadersProvider } from '../../../shared/host-llm/chat-completions/client.js';
 
 const messages = [{ role: 'system', content: 'fixture' }, { role: 'user', content: 'input {nested}; text' }];
@@ -58,7 +59,7 @@ async function service(t, provider, { status = 200, hang = false } = {}) {
     return { url: `http://127.0.0.1:${server.address().port}`, requests };
 }
 
-test('real SDK requests use the selected protocol, one resolved version prefix and only explicit parameters', async t => {
+test('real SDK requests use the selected protocol and version prefix without adding optional sampling parameters', async t => {
     for (const provider of ['openai-compatible', 'openai-responses', 'anthropic', 'google']) {
         for (const apiKey of ['', 'fixture-key']) {
             for (const stream of [false, true]) {
@@ -78,7 +79,9 @@ test('real SDK requests use the selected protocol, one resolved version prefix a
                     }
                     const body = wire.requests[1].body;
                     const parameters = provider === 'google' ? body.generationConfig || {} : body;
-                    for (const key of ['temperature', 'max_tokens', 'max_output_tokens', 'maxOutputTokens', 'top_p', 'topP']) assert.equal(parameters[key], undefined);
+                    for (const key of ['temperature', 'max_output_tokens', 'maxOutputTokens', 'top_p', 'topP']) assert.equal(parameters[key], undefined);
+                    // Claude Messages requires an output limit even when the user leaves it blank.
+                    assert.equal(parameters.max_tokens, provider === 'anthropic' ? DEFAULT_MAX_TOKENS : undefined);
                     assert.equal(body.tools, undefined);
                     assert.equal(deltas.at(-1)?.[1], 'OK');
                     assert.deepEqual(preset.sampling, {});

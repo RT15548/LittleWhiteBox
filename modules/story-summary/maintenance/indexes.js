@@ -1,4 +1,5 @@
-import { getContext } from '../../../../../../extensions.js';
+import { getContext } from '../data/memory-context.js';
+import { getMemorySourceEnd } from '../data/memory-source-end.js';
 import { getVectorConfig } from '../data/config.js';
 import { getSummaryStore } from '../data/store.js';
 import { assertMemoryWritable, waitForMemoryCommit } from '../data/memory-commit.js';
@@ -36,8 +37,11 @@ export async function inspectMaintenanceIndexes(chatId, impact) {
     const sourceEvents = (getSummaryStore()?.json?.events || []).filter(event => impact.eventIds.includes(event.id));
     const sourceAtoms = getStateAtoms().filter(atom => impact.atomIds.includes(atom.atomId));
     const missingEventIds = new Set(selectMissingEventVectorPairs(sourceEvents, eventVectors, fingerprint).map(pair => pair.id));
-    const events = sourceEvents.filter(event => missingEventIds.has(event.id));
-    const atoms = selectMissingStateVectorAtoms(sourceAtoms, stateVectors, fingerprint);
+    const heldEvents = new Set(meta?.legacyHeld?.events), heldAtoms = new Set(meta?.legacyHeld?.states);
+    const endFloor = getMemorySourceEnd(getContext().chat);
+    const events = sourceEvents.filter(event => missingEventIds.has(event.id) && !heldEvents.has(event.id));
+    const eligibleAtoms = sourceAtoms.filter(atom => atom.floor <= endFloor && !heldAtoms.has(atom.atomId));
+    const atoms = selectMissingStateVectorAtoms(eligibleAtoms, stateVectors, fingerprint);
     const obsoleteEventIds = orphanVectorIds(eventVectors.filter(vector => impact.eventIds.includes(vector.eventId)),
         new Set(sourceEvents.map(event => event.id)), 'eventId');
     const obsoleteAtomIds = orphanVectorIds(stateVectors.filter(vector => impact.atomIds.includes(vector.atomId)),

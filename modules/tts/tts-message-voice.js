@@ -1,4 +1,4 @@
-import { playTransientVoice, stopTransientVoice } from './tts-playback-runtime.js';
+import { stopTransientVoice } from './tts-playback-runtime.js';
 import { createMessageVoiceRegex, replaceMessageVoiceMarkers } from './tts-message-markup.js';
 
 const STYLE_ID = 'xb-tts-message-voice-styles';
@@ -98,7 +98,7 @@ export function stopMessageVoicePlayback() {
 }
 
 export function hydrateMessageVoiceBubbles(root, options = {}) {
-    const play = options.play || playTransientVoice;
+    const play = options.play || ((...args) => window.xiaobaixTts.playTransient(...args));
     const enabled = options.isEnabled || isEnabled;
     root?.querySelectorAll?.('[data-xb-tts-message-voice="1"]').forEach((bubble) => {
         if (bubble.dataset.bound === '1') return;

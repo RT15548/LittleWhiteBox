@@ -38,23 +38,35 @@ async function withStore(mode, fn) {
     });
 }
 
-export async function getCacheEntry(key) {
-    const entry = await withStore('readonly', store => {
+function editCacheEntry(key, update) {
+    return withStore('readwrite', store => {
         return new Promise((resolve, reject) => {
             const req = store.get(key);
-            req.onsuccess = () => resolve(req.result || null);
+            req.onsuccess = () => {
+                const entry = req.result;
+                if (!entry) return resolve(null);
+                const next = update(entry);
+                if (next === null) store.delete(key);
+                else if (next) store.put(next);
+                resolve(next === undefined ? entry : next);
+            };
             req.onerror = () => reject(req.error);
         });
     });
+}
 
-    if (!entry) return null;
+export function getCacheEntry(key) {
+    return editCacheEntry(key, entry => {
+        const now = Date.now();
+        if (entry.lastAccessAt !== now) return { ...entry, lastAccessAt: now };
+    });
+}
 
-    const now = Date.now();
-    if (entry.lastAccessAt !== now) {
-        entry.lastAccessAt = now;
-        await withStore('readwrite', store => store.put(entry));
-    }
-    return entry;
+// Validation can finish after another request replaced or cleared the recording.
+export function updateCacheEntry(previous, update) {
+    return editCacheEntry(previous.key, entry => {
+        if (entry.createdAt === previous.createdAt) return update(entry);
+    });
 }
 
 export async function setCacheEntry(key, blob, meta = {}) {

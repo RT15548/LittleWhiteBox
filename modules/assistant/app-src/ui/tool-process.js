@@ -79,7 +79,8 @@ export function createToolProcess({ project, renderText, renderThoughts }) {
         if (counts.total && counts.succeeded === counts.total) parts.push(C.allSucceeded);
         toggle.textContent = parts.join(' · ');
         toggle.hidden = live;
-        const expanded = live || (opened ?? rows.some(row => row.actions?.length));
+        node.hidden = !rows.length;
+        const expanded = live || (opened ?? rows.some(row => row.attention || row.actions?.length));
         toggle.setAttribute('aria-expanded', String(expanded));
         node.classList.toggle('is-running', live);
         body.hidden = !expanded;

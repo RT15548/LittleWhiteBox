@@ -1,6 +1,7 @@
 import { ASSISTANT_WINDOW_COPY } from '../../shared/window-layout.js';
 
 export const ACTIVITY_COPY = {
+    callsInCode: paths => `代码涉及的调用：${paths.join(', ')}`,
     planUpdated: '更新任务计划',
     author: { user: '你', assistant: '小白助手' },
     statuses: {
@@ -24,7 +25,7 @@ export const ACTIVITY_COPY = {
     resultPage: (offset, total) => `结果片段 ${offset} / ${total}`,
     resultExpired: '这份结果已过期，请重新读取来源。',
     resultRangeInvalid: '读取位置无效，请使用结果提供的下一页位置。',
-    process: count => `处理经过 · ${count} 项操作`,
+    process: count => count ? `处理经过 · ${count} 项操作` : '处理经过',
     failures: count => `${count} 项失败`,
     unresolved: count => `${count} 项未完成或未确认`,
     allSucceeded: '全部成功',
@@ -66,7 +67,7 @@ export const ACTIVITY_COPY = {
     summaryTruncated: '模型生成的摘要被截断',
     summaryOverBudget: (used, limit) => `摘要输入估算为 ${used} tokens，超过可用输入预算 ${limit}，已停止发送`,
     summaryFailed: (reason, presetName) => `历史压缩失败${presetName ? `（${presetName}）` : ''}：${reason}。本次待压缩记录和原摘要已保留，可重试。`,
-    compactionApiSaveFailed: '压缩设置保存失败。本次选择仍然生效，重新打开后需再选。',
+    compactionApiSaveFailed: '执行 API 保存失败，已保留原选择。',
     clearConversation: '清空对话',
     conversationCleared: '对话已清空，工作区已保留',
     clearFailed: reason => `对话清空失败：${reason}`,

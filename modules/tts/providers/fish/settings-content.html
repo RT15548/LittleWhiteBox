@@ -1,0 +1,84 @@
+<template id="connection">
+        <h2>连接设置</h2>
+        <form id="connection" class="connection connection-with-address">
+            <div data-api-address></div>
+            <label>请求方式
+                <select id="delivery" disabled></select>
+            </label>
+            <label class="key">API Key
+                <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Fish Audio API Key" disabled>
+            </label>
+            <label class="model">合成模型
+                <input id="model" list="models" required spellcheck="false" autocomplete="off" disabled>
+                <datalist id="models"></datalist>
+            </label>
+            <button id="save-connection" type="submit" disabled>保存连接</button>
+        </form>
+</template>
+
+<template id="guide-setup">
+    <h3>第一次使用</h3>
+    <ol>
+        <li>在「连接设置」填 API Key，点「保存连接」。Fish 官方的 Key 在 <a href="https://fish.audio/app/api-keys" target="_blank" rel="noopener noreferrer">Fish Audio API Keys</a> 获取；用第三方接口时，填它的地址和 Key。</li>
+        <li>在「音色库」试听，把喜欢的音色收藏起来。</li>
+        <li>在「我的音色」把一个音色设为默认。不设也能读，会用 Fish 的默认声音。</li>
+    </ol>
+</template>
+
+<template id="guide-directives">
+    <p>Fish 会把情绪和语气提示变成 <code>[开心]</code> 这样的标签放在这段开头。</p>
+</template>
+
+<template id="library">
+            <form id="search" class="filters" role="search">
+                <div class="find">
+                    <input id="query" type="search" aria-label="搜索音色" placeholder="搜索音色，如 御姐、温柔" autocomplete="off">
+                    <button type="submit" class="accent">在线搜索</button>
+                </div>
+                <div class="refine">
+                    <div class="gender" role="group" aria-label="按性别筛选">
+                        <button type="button" data-gender="" aria-pressed="true">全部</button>
+                        <button type="button" data-gender="female" aria-pressed="false">女声</button>
+                        <button type="button" data-gender="male" aria-pressed="false">男声</button>
+                    </div>
+                    <select id="language" aria-label="音色语言">
+                        <option value="zh">中文</option>
+                        <option value="">不限语言</option>
+                        <option value="ja">日语</option>
+                        <option value="en">英语</option>
+                    </select>
+                    <select id="sort" aria-label="音色排序">
+                        <option value="task_count">热度</option>
+                        <option value="score">综合分</option>
+                        <option value="created_at">最新</option>
+                    </select>
+                </div>
+            </form>
+            <div class="list-heading">
+                <span id="search-status" role="status"></span>
+                <button type="button" id="recommendations" class="plain" hidden>回到推荐</button>
+            </div>
+            <ul class="voice-list" id="results"></ul>
+</template>
+
+<template id="favorites">
+            <form id="add-voice" class="add-voice">
+                <input id="voice-id" aria-label="音色 ID" placeholder="音色 ID" required spellcheck="false">
+                <input id="voice-name" aria-label="音色名称" placeholder="名称（选填）">
+                <button type="submit">按 ID 收藏</button>
+            </form>
+            <div class="empty" id="no-favorites">
+                <p>还没有收藏的音色</p>
+                <button type="button" id="browse-voices">去选音色</button>
+            </div>
+            <ul class="voice-list" id="saved-voices"></ul>
+    <dialog id="rename-voice">
+        <form id="rename-form">
+            <label>音色名称 <input id="rename-name" required></label>
+            <div class="voice-actions">
+                <button type="button" id="cancel-rename">取消</button>
+                <button type="submit" class="accent">保存名称</button>
+            </div>
+        </form>
+    </dialog>
+</template>

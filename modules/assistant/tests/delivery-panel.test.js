@@ -75,8 +75,9 @@ test('choosing unconfigured logistics opens its API editor immediately; follow-m
     const { root, bindPage, get, openSettings, event, openApi } = mount({ load: () => ({}), save: assert.fail });
     installSelectValue(t, root.ownerDocument.defaultView);
     let choice = 'main', configured = false, opens = 0;
-    bindCompactionPanel(root, { bindPage, getConfig: () => ({ logisticsConfig: configured ? { model: 'Cheap' } : null }),
-        getMainModel: () => 'Main', getChoice: () => choice, choose(role) { choice = role; }, openLogistics() { opens++; openApi(); } });
+    bindCompactionPanel(root, { bindPage, getConfig: () => ({ currentPresetName: 'Main',
+        logisticsPresetName: configured ? 'Cheap' : '', presets: { Main: { model: 'Main' }, Cheap: { model: 'Cheap' } } }),
+        getChoice: () => choice, choose(role) { choice = role; }, openApi(role) { assert.equal(role, 'logistics'); opens++; openApi(); } });
     openSettings();
     get('#xb-assistant-compaction-summary').click();
     const select = get('#xb-assistant-compaction-api');

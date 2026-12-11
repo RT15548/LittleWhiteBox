@@ -1,7 +1,7 @@
 // Story Summary - Generator
 // 调用 LLM 生成总结
 
-import { getContext } from "../../../../../../extensions.js";
+import { getContext } from '../data/memory-context.js';
 import { xbLog } from "../../../core/debug-core.js";
 import {
     addSummarySnapshot,

@@ -107,11 +107,6 @@ export function createApprovalController(deps) {
             kind: 'jsapi-run',
             code: String(args.code || '').trim(),
             purpose: String(args.purpose || '').trim(),
-            apiPaths: Array.isArray(args.apiPaths)
-                ? args.apiPaths.map((item) => String(item || '').trim()).filter(Boolean)
-                : [],
-            safety: String(args.safety || '').trim(),
-            expectedOutput: String(args.expectedOutput || '').trim(),
             requestKind: normalizeJsApiRequestKind(analysis.requestKind),
             usedApis: Array.isArray(analysis.usedApis) ? analysis.usedApis : [],
             calledApis: Array.isArray(analysis.calledApis) ? analysis.calledApis : [],

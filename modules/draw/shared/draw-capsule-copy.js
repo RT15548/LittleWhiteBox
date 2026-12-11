@@ -18,6 +18,13 @@ export const DRAW_CAPSULE_COPY = Object.freeze({
     error: '失败',
 });
 
+export const DRAW_RUN_SUBMISSION_COPY = Object.freeze({
+    submitting: '提交后台',
+    accepted: '提交后台完成，可关闭页面',
+    uncertain: '正在确认后台任务',
+    failed: '提交失败',
+});
+
 /**
  * Agent 请求失败后的重试：有“第几次 / 共几次”就显示 `重2/3`，否则只显示“重试”。
  * 胶囊只有 74px，扣掉图标和边距后放不下 `重试1/3`（会被省略号截成 `重试1…`），所以带次数时压成单字“重”。

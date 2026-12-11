@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { GOOGLE_SYNTHETIC_HISTORY_SIGNATURE } from '../../../../shared/host-llm/google-tool-history.js';
+import { NATIVE_SIMPLE } from '../../../agent-core/provider-resolution.js';
 import * as drawRuntime from '../../node-entry.js';
 import {
     beginDrawScenePlannerDiagnostic,
@@ -199,6 +200,13 @@ test('backend admission preserves serialized prompt history and retains the mess
     assert.equal(task.toolChoice, 'auto');
     input.planner.prompt.messages = Array.from({ length: 1001 }, () => ({ role: 'user', content: 'Task.' }));
     assert.throws(() => validate(input), { code: 'invalid_draw_run', status: 400 });
+});
+
+test('backend drawing can use a preset with simplified native tools', () => {
+    const input = envelope();
+    input.agent.providerConfig.toolMode = NATIVE_SIMPLE;
+    const accepted = createEnvelopeValidator(drawRuntime)(input).envelope;
+    assert.equal(accepted.agent.providerConfig.toolMode, NATIVE_SIMPLE);
 });
 
 for (const toolMode of ['native', 'tagged-json']) {

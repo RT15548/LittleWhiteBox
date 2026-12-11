@@ -1,7 +1,7 @@
 // Story Summary - Store
 // 大总结以一份 JSON 保存 events、characters、arcs、facts 等；L3 Facts 是召回时的投影名称，不是另一份总结存储。
 
-import { getContext } from "../../../../../../extensions.js";
+import { getContext } from './memory-context.js';
 import { chat_metadata } from "../../../../../../../script.js";
 import { EXT_ID } from "../../../core/constants.js";
 import { xbLog } from "../../../core/debug-core.js";
@@ -26,7 +26,7 @@ import { maintenanceImpact, sameMemory, restoreMaintenance } from '../maintenanc
 import { deleteStateVectorsByIds, deleteStateVectorsFromFloor, deleteStateVectorsAtFloors } from '../vector/storage/state-store.js';
 import { readSummaryMemory, getPublishedSummaryMemory, commitSummaryMemory, getMemoryCommitState, assertMemoryWritable, rememberLoadedMemory,
     getRuntimeInvalidSourceFloor, getRuntimeSourceRollbackFloor, noteInvalidMemorySource, waitForMemoryCommit,
-    publishSummaryMemory, retireSummaryMemorySources } from './memory-commit.js';
+    publishSummaryMemory, retireSummaryMemorySources, hasUnconfirmedAnchorRetirement } from './memory-commit.js';
 import { invalidateMemoryAnchors, updateMaintainedAnchorIndex } from './anchor-invalidation.js';
 
 const MODULE_ID = 'summaryStore';
@@ -300,7 +300,8 @@ export function getPublishedSummaryStore() {
 
 export function addSummarySnapshot(store, previousEndMesId, endMesId, undo, policy) {
     store.summaryHistory ||= [];
-    store.summaryHistory.push(createSummaryBatch(previousEndMesId, endMesId, undo, policy));
+    const batch = createSummaryBatch(previousEndMesId, endMesId, undo, policy);
+    store.summaryHistory.push(batch);
 }
 
 export function isSummaryRollbackRequired(store, currentLength) {
@@ -576,36 +577,54 @@ export function mergeNewData(oldJson, parsed, endMesId, options = {}) {
 // 回滚
 // ═══════════════════════════════════════════════════════════════════════════
 
-// 删除时有效原文前缀由聊天长度决定；swipe 则从被替换楼层起失效。
-export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalidateFromFloor = null, invalidateFloors = null, invalidateSourceCache = null } = {}) {
-    const { chat, chatId } = getContext();
-    const currentLength = Array.isArray(chat) ? chat.length : 0;
+// The source tracker owns both the cache retirement and the summary undo boundary.
+export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalidateFromFloor = null, invalidateFloors = null,
+    invalidateSourceCache = null, sourceChange = null, isCurrent = () => true } = {}) {
+    const { chatId } = getContext();
+    if (sourceChange) {
+        changedFromFloor = sourceChange.rollbackFromFloor;
+        invalidateFromFloor = sourceChange.fromFloor;
+        invalidateFloors = sourceChange.anchorFloors;
+        if (changedFromFloor == null && invalidateFromFloor == null && !invalidateFloors.length
+            && !sourceChange.bodyFloors.length) return { status: 'not_needed' };
+    }
     const ownerStore = getSummaryStore();
+    const stillOwns = () => isCurrent() && getContext().chatId === chatId && getSummaryStore() === ownerStore;
     // Retire synchronously, including the rollback view of an in-flight manual save.
-    retireSummaryMemorySources(chatId, invalidateFloors !== null && changedFromFloor === null
-        ? { floors: invalidateFloors } : { fromFloor: Math.min(currentLength, invalidateFromFloor ?? changedFromFloor ?? currentLength) });
-    const needsUndo = isSummaryRollbackRequired(ownerStore, Math.min(currentLength, changedFromFloor ?? Infinity,
+    if (!sourceChange && (invalidateFloors !== null || invalidateFromFloor !== null || changedFromFloor !== null)) {
+        retireSummaryMemorySources(chatId, invalidateFloors !== null && changedFromFloor === null
+            ? { floors: invalidateFloors } : { fromFloor: invalidateFromFloor ?? changedFromFloor });
+    }
+    const needsUndo = isSummaryRollbackRequired(ownerStore, Math.min(changedFromFloor ?? Infinity,
         ownerStore?.sourceRollbackFromFloor ?? Infinity, getRuntimeSourceRollbackFloor() ?? Infinity));
     if (!await waitForMemoryCommit(undefined, { recover: needsUndo })) return { status: 'deferred' };
-    if (getContext().chatId !== chatId || getSummaryStore() !== ownerStore) return { status: 'stale' };
+    if (!stillOwns()) return { status: 'stale' };
     assertMemoryWritable(chatId);
     const store = getSummaryStore();
     // Cache cleanup failures never imply an L2 undo. Only observed deletion/swipe
     // or an explicitly retained rollback boundary can shorten valid L2 source.
-    const validPrefixLength = Math.min(currentLength, changedFromFloor ?? Infinity,
+    const validPrefixLength = Math.min(changedFromFloor ?? Infinity,
         store?.sourceRollbackFromFloor ?? Infinity, getRuntimeSourceRollbackFloor() ?? Infinity);
-    const pendingCacheFloor = Math.min(store?.sourceInvalidFromFloor ?? Infinity, getRuntimeInvalidSourceFloor() ?? Infinity);
+    const pendingCacheFloor = sourceChange ? Infinity
+        : Math.min(store?.sourceInvalidFromFloor ?? Infinity, getRuntimeInvalidSourceFloor() ?? Infinity);
     // Retire before undo, including operations whose anchors were already deleted by the Agent.
     const rollbackRequired = store && isSummaryRollbackRequired(store, validPrefixLength);
     const localEdit = invalidateFloors !== null && pendingCacheFloor === Infinity
-        && validPrefixLength === currentLength && changedFromFloor === null && !rollbackRequired;
-    const invalidFrom = Math.min(currentLength, pendingCacheFloor, invalidateFromFloor ?? changedFromFloor ?? currentLength, ...(invalidateFloors || []));
-    if (localEdit) retireSummaryMemorySources(chatId, { floors: invalidateFloors });
+        && validPrefixLength === Infinity && changedFromFloor === null && !rollbackRequired;
+    const invalidFrom = Math.min(pendingCacheFloor, invalidateFromFloor ?? changedFromFloor ?? Infinity, ...(invalidateFloors || []));
+    if (!rollbackRequired && !Number.isFinite(invalidFrom)) return { status: 'not_needed' };
+    if (sourceChange) {
+        if (invalidateFromFloor != null) retireSummaryMemorySources(chatId, { fromFloor: invalidateFromFloor });
+        if (invalidateFloors.length) retireSummaryMemorySources(chatId, { floors: invalidateFloors, previousBody: sourceChange.previousBody });
+    } else if (localEdit) retireSummaryMemorySources(chatId, { floors: invalidateFloors });
     else retireSummaryMemorySources(chatId, { fromFloor: invalidFrom });
     const previous = readSummaryMemory();
     let next = previous;
     const invalidate = async () => {
-        if (localEdit) await deleteStateVectorsAtFloors(chatId, invalidateFloors);
+        if (sourceChange) {
+            if (invalidateFromFloor != null) await deleteStateVectorsFromFloor(chatId, invalidateFromFloor);
+            if (invalidateFloors.length) await deleteStateVectorsAtFloors(chatId, invalidateFloors);
+        } else if (localEdit) await deleteStateVectorsAtFloors(chatId, invalidateFloors);
         else await deleteStateVectorsFromFloor(chatId, invalidFrom);
         // A reloaded page has no tracker callback. A retained cache boundary may
         // also predate this page's narrower observation; retire that whole suffix.
@@ -615,11 +634,16 @@ export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalid
     if (!rollbackRequired) {
         try {
             await invalidate();
-            if (getContext().chatId !== chatId || getSummaryStore() !== ownerStore) return { status: 'stale' };
+            if (!stillOwns()) return { status: 'stale' };
+            if (sourceChange?.deletion && hasUnconfirmedAnchorRetirement()) {
+                const retired = readSummaryMemory();
+                await commitSummaryMemory(chatId, retired, { previous: retired, validate: assertSourceOwner });
+            }
+            if (sourceChange && changedFromFloor === null) return { status: 'not_needed' };
             if (ownerStore.sourceInvalidFromFloor == null && ownerStore.sourceRollbackFromFloor == null
                 && getRuntimeInvalidSourceFloor() == null && getRuntimeSourceRollbackFloor() == null) return { status: 'not_needed' };
             if (!await waitForMemoryCommit(undefined, { recover: false })) return { status: 'deferred' };
-            if (getContext().chatId !== chatId || getSummaryStore() !== ownerStore) return { status: 'stale' };
+            if (!stillOwns()) return { status: 'stale' };
             const latest = readSummaryMemory();
             const remainingCacheFloor = Math.min(latest.storySummary.sourceInvalidFromFloor ?? Infinity, getRuntimeInvalidSourceFloor() ?? Infinity);
             const remainingRollbackFloor = Math.min(latest.storySummary.sourceRollbackFromFloor ?? Infinity, getRuntimeSourceRollbackFloor() ?? Infinity);
@@ -634,7 +658,7 @@ export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalid
             error.code ||= 'memory_cache_invalidation_failed';
             // The host has already edited/deleted the source. A failed cleanup must not
             // leave its old anchors consumable, even when no L2 rollback was required.
-            if (getContext().chatId === chatId && getSummaryStore() === ownerStore) {
+            if (!sourceChange && stillOwns()) {
                 noteInvalidMemorySource(invalidFrom);
                 if (getMemoryCommitState() === 'source_invalid') {
                     const latest = readSummaryMemory();
@@ -649,7 +673,10 @@ export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalid
         // checked by its own consumers, not by the raw-source maintenance gate.
         return { status: 'not_needed' };
     }
-    noteInvalidMemorySource(invalidFrom, validPrefixLength);
+    function assertSourceOwner() {
+        if (!stillOwns()) throw Object.assign(new Error('summary_chat_changed_before_save'), { code: 'summary_chat_changed_before_save' });
+    }
+    noteInvalidMemorySource(sourceChange ? null : invalidFrom, validPrefixLength);
     // Real L2 undo mutates its draft; never let it change the detached baseline.
     next = structuredClone(next);
     const history = next.storySummary.summaryHistory || [];
@@ -658,14 +685,17 @@ export async function rollbackSummaryIfNeeded({ changedFromFloor = null, invalid
     if (baseline && target < baseline.endMesId) {
         delete next.storySummary.sourceInvalidFromFloor;
         next.storySummary.sourceRollbackFromFloor = validPrefixLength;
-        await commitSummaryMemory(chatId, next, { previous, invalidate, resolvesSourceInvalidity: true });
+        await commitSummaryMemory(chatId, next, { previous, invalidate, validate: assertSourceOwner, resolvesSourceInvalidity: true });
         return { status: 'failed', reason: 'source_boundary_invalid', targetEndMesId: target };
     }
-    const rollback = await executeRollback(chatId, store, target, { previous, next, invalidate, resolvesSourceInvalidity: true });
-    if (rollback.status === 'failed' && getMemoryCommitState() !== 'unconfirmed') {
+    const rollback = await executeRollback(chatId, store, target, {
+        previous, next, invalidate, resolvesSourceInvalidity: true, preserveAnchors: !!sourceChange,
+        validate: assertSourceOwner, sourceOperationId: sourceChange?.operationId,
+    });
+    if (rollback.status === 'failed' && stillOwns() && getMemoryCommitState() !== 'unconfirmed') {
         const blocked = structuredClone(previous);
         if (rollback.reason === 'history_discontinuous') blocked.storySummary.summaryInvalid = true;
-        blocked.storySummary.sourceInvalidFromFloor = invalidFrom;
+        if (!sourceChange) blocked.storySummary.sourceInvalidFromFloor = invalidFrom;
         blocked.storySummary.sourceRollbackFromFloor = validPrefixLength;
         // Cache cleanup failed or undo conflicted: preserve memory, persist only the source/integrity block.
         await commitSummaryMemory(chatId, blocked, { previous });
@@ -730,8 +760,10 @@ export async function executeRollback(chatId, store, targetEndMesId, options = {
     const retainedEvents = new Map((restored.json.events || []).map(event => [event.id, event]));
     const deletedEventIds = oldEvents.filter(event => !sameMemory(event, retainedEvents.get(event.id))).map(event => event.id);
     draft.json = hasSummaryContent(restored.json) ? restored.json : null;
-    next.stateAtoms = restored.atoms;
-    updateMaintainedAnchorIndex(next, impact.floors);
+    if (!options.preserveAnchors) {
+        next.stateAtoms = restored.atoms;
+        updateMaintainedAnchorIndex(next, impact.floors);
+    }
     draft.lastSummarizedMesId = targetEndMesId;
     draft.summaryHistory = (draft.summaryHistory || []).filter(entry => entry.endMesId <= targetEndMesId);
     if (maintenanceOnly) draft.summaryHistory.find(entry => entry.endMesId === targetEndMesId).maintenance = [];
@@ -749,13 +781,22 @@ export async function executeRollback(chatId, store, targetEndMesId, options = {
         else delete draft.pendingImportBoundary;
     } else delete draft.pendingImportBoundary;
     draft.updatedAt = Date.now();
+    const receipt = options.sourceOperationId && draft.sourceOperations?.find(op => op.id === options.sourceOperationId);
+    if (receipt) {
+        // Commit the L2 undo and its exact cache work in the same host save.
+        // The cache transaction consumes this even following a crash.
+        if (targetEndMesId < 0 && !draft.json) receipt.retiredEvents = 'all';
+        else if (deletedEventIds.length) receipt.retiredEvents = deletedEventIds;
+    }
     try {
         // Both runtime boundaries are now either resolved or represented in draft.
-        await commitSummaryMemory(chatId, next, { previous, resolvesSourceInvalidity: true, invalidate: async () => {
+        await commitSummaryMemory(chatId, next, { previous, validate: options.validate, resolvesSourceInvalidity: true, invalidate: async () => {
             await options.invalidate?.();
-            if (targetEndMesId < 0 && !draft.json) await clearEventVectors(chatId);
-            else if (deletedEventIds.length) await deleteEventVectorsByIds(chatId, deletedEventIds);
-            if (impact.atomIds.length) await deleteStateVectorsByIds(chatId, impact.atomIds);
+            if (!receipt) {
+                if (targetEndMesId < 0 && !draft.json) await clearEventVectors(chatId);
+                else if (deletedEventIds.length) await deleteEventVectorsByIds(chatId, deletedEventIds);
+            }
+            if (!options.preserveAnchors && impact.atomIds.length) await deleteStateVectorsByIds(chatId, impact.atomIds);
         } });
     } catch (error) {
         xbLog.error(MODULE_ID, '总结回滚未提交', error);
@@ -823,8 +864,7 @@ export async function clearSummaryData(chatId) {
 // facts 数据读取（供提示词装配和召回使用）
 // ═══════════════════════════════════════════════════════════════════════════
 
-export function getFacts() {
-    const store = getPublishedSummaryStore();
+export function getFacts(store = getPublishedSummaryStore()) {
     return (store?.json?.facts || []).filter(f => !f.retracted);
 }
 

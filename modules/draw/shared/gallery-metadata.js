@@ -3,9 +3,15 @@
 import { hasPreviewImage } from './image-record.js';
 
 export const GALLERY_METADATA_INDEX = 'galleryMetadata';
+export const BONUS_HISTORY_INDEX = 'bonusHistoryKey';
+
+export function bonusHistoryKey(record) {
+    const title = record.easterEgg === true && record.status === 'success' && String(record.title || '').trim();
+    return title && record.chatId ? [String(record.chatId), Number(record.timestamp) || 0, String(record.messageId ?? ''), title] : null;
+}
 
 export function withGalleryMetadata(record) {
-    return { ...record, galleryMetadata: [
+    const indexed = { ...record, galleryMetadata: [
         Number(record.timestamp) || 0,
         String(record.slotId || record.imgId),
         String(record.characterName || 'Unknown'),
@@ -15,6 +21,10 @@ export function withGalleryMetadata(record) {
         String(record.presetId || ''),
         String(record.vibeNames || ''),
     ] };
+    const key = bonusHistoryKey(record);
+    if (key) indexed[BONUS_HISTORY_INDEX] = key;
+    else delete indexed[BONUS_HISTORY_INDEX];
+    return indexed;
 }
 
 export function galleryMetadataFromKey(key, imgId) {

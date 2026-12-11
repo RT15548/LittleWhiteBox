@@ -19,7 +19,6 @@ const JSAPI_SEMANTICS = Object.freeze({
 });
 
 const CALLABLE_ST_EXTENSIONS = new Set([
-    'getContext',
     'getApiUrl',
     'cancelDebouncedMetadataSave',
     'saveMetadataDebounced',
@@ -36,22 +35,6 @@ const CALLABLE_ST_SLASH = new Set([
     'registerSlashCommand',
 ]);
 
-const SPECIAL_CTX_ALIASES = new Map([
-    ['variables.get', ['ctx.variables.local.get']],
-    ['variables.set', ['ctx.variables.local.set']],
-    ['variables.del', ['ctx.variables.local.del']],
-    ['variables.add', ['ctx.variables.local.add']],
-    ['variables.inc', ['ctx.variables.local.inc']],
-    ['variables.dec', ['ctx.variables.local.dec']],
-    ['variables.has', ['ctx.variables.local.has']],
-    ['global.get', ['ctx.variables.global.get']],
-    ['global.set', ['ctx.variables.global.set']],
-    ['global.del', ['ctx.variables.global.del']],
-    ['global.add', ['ctx.variables.global.add']],
-    ['global.inc', ['ctx.variables.global.inc']],
-    ['global.dec', ['ctx.variables.global.dec']],
-    ['global.has', ['ctx.variables.global.has']],
-]);
 
 const EXACT_API_SEMANTICS = new Map([
     ['ctx.getCurrentChatId', JSAPI_SEMANTICS.READ],
@@ -78,7 +61,7 @@ const EXACT_API_SEMANTICS = new Map([
     ['st.script.getRequestHeaders', JSAPI_SEMANTICS.READ],
     ['st.script.getCurrentChatId', JSAPI_SEMANTICS.READ],
     ['st.extensions.getApiUrl', JSAPI_SEMANTICS.READ],
-    ['st.extensions.getContext', JSAPI_SEMANTICS.READ],
+    ['getContext', JSAPI_SEMANTICS.READ],
     ['st.extensions.renderExtensionTemplate', JSAPI_SEMANTICS.READ],
     ['st.extensions.renderExtensionTemplateAsync', JSAPI_SEMANTICS.READ],
     ['st.slash.getSlashCommandsHelp', JSAPI_SEMANTICS.READ],
@@ -158,27 +141,16 @@ const REQUIRED_ALLOWED_PATHS = [
     'ctx.chatMetadata',
     'ctx.eventSource',
     'ctx.eventTypes',
-    'st.extensions.getContext',
+    'getContext',
     'st.slash.executeSlashCommandsWithOptions',
     'st.script.getRequestHeaders',
 ];
 
-function normalizeSourcePath(raw) {
-    return String(raw || '')
-        .trim()
-        .replace(/\\/g, '/')
-        .replace(/:\d+$/g, '')
-        .toLowerCase();
-}
 
 function normalizeTypeText(raw) {
     return String(raw || '').trim().toLowerCase();
 }
 
-function extractInlineBacktickValue(line) {
-    const match = String(line || '').match(/`([^`]+)`/);
-    return match ? match[1].trim() : '';
-}
 
 function readFencedCodeBlock(lines, startIndex) {
     let index = startIndex;
@@ -206,12 +178,16 @@ function parseReferenceEntries(markdown) {
     const entries = [];
 
     for (let index = 0; index < lines.length; index += 1) {
-        const headingMatch = lines[index].trim().match(/^### `(.+?)`$/);
-        if (!headingMatch) continue;
+        const heading = lines[index].trim();
+        if (!heading.startsWith('### `')) continue;
+        const paths = heading.slice(4).split(' · ').map(token => {
+            const match = /^`(getContext|(?:ctx|st\.(?:script|extensions|slash))(?:\.[\w$]+)+)`$/.exec(token);
+            if (!match) throw new Error(`Invalid assistant API path in heading: ${heading}`);
+            return match[1];
+        });
 
         const entry = {
-            name: headingMatch[1].trim(),
-            source: '',
+            paths,
             type: '',
             signature: '',
             doc: '',
@@ -226,10 +202,6 @@ function parseReferenceEntries(markdown) {
             if (trimmed.startsWith('### ')) {
                 index -= 1;
                 break;
-            }
-            if (trimmed.startsWith('**源文件**:')) {
-                entry.source = extractInlineBacktickValue(trimmed);
-                continue;
             }
             if (trimmed.startsWith('**类型**:')) {
                 entry.type = trimmed.replace('**类型**:', '').trim();
@@ -273,38 +245,6 @@ function isCallableSignature(signatureText) {
         || /=\s*(?:async\s*)?[a-zA-Z_$][\w$]*\s*=>/.test(normalized);
 }
 
-function isSlashSource(sourcePath) {
-    return sourcePath === 'scripts/slash-commands.js' || sourcePath.startsWith('scripts/slash-commands/');
-}
-
-function getDerivedPaths(entry) {
-    const sourcePath = normalizeSourcePath(entry.source);
-    const paths = {
-        ctx: [],
-        script: [],
-        extensions: [],
-        slash: [],
-    };
-
-    if (!isSlashSource(sourcePath)) {
-        const aliased = SPECIAL_CTX_ALIASES.get(entry.name);
-        paths.ctx = Array.isArray(aliased) ? aliased : [`ctx.${entry.name}`];
-    }
-
-    if (sourcePath === 'script.js') {
-        paths.script.push(`st.script.${entry.name}`);
-    }
-
-    if (sourcePath === 'scripts/extensions.js') {
-        paths.extensions.push(`st.extensions.${entry.name}`);
-    }
-
-    if (isSlashSource(sourcePath)) {
-        paths.slash.push(`st.slash.${entry.name}`);
-    }
-
-    return paths;
-}
 
 function shouldTreatAsCallable(entry, pathText) {
     const normalizedPath = String(pathText || '').trim();
@@ -315,8 +255,8 @@ function shouldTreatAsCallable(entry, pathText) {
     }
 
     const normalizedType = normalizeTypeText(entry.type);
-    if (normalizedPath.startsWith('st.extensions.') && CALLABLE_ST_EXTENSIONS.has(entry.name)) return true;
-    if (normalizedPath.startsWith('st.slash.') && CALLABLE_ST_SLASH.has(entry.name)) return true;
+    if (normalizedPath.startsWith('st.extensions.') && CALLABLE_ST_EXTENSIONS.has(normalizedPath.slice('st.extensions.'.length))) return true;
+    if (normalizedPath.startsWith('st.slash.') && CALLABLE_ST_SLASH.has(normalizedPath.slice('st.slash.'.length))) return true;
     if (normalizedType.includes('函数')) return true;
     if (normalizedType.includes('变量')) return false;
     return isCallableSignature(entry.signature);
@@ -412,59 +352,24 @@ function classifyApiSemantic(pathText) {
 }
 
 function buildManifest(entries) {
-    const ctxPaths = new Set();
-    const scriptPaths = new Set();
-    const extensionPaths = new Set();
-    const slashPaths = new Set();
     const allowedPaths = new Set();
     const callablePaths = new Set();
     const asyncPaths = new Set();
 
-    entries.forEach((entry) => {
-        const derivedPaths = getDerivedPaths(entry);
-        if (/\basync\s+(?:function\b|\([^)]*\)\s*=>|[a-zA-Z_$][\w$]*\s*=>)/.test(entry.signature)) {
-            for (const item of Object.values(derivedPaths).flat()) {
-                if (shouldTreatAsCallable(entry, item)) asyncPaths.add(item);
-            }
+    for (const entry of entries) {
+        const asyncSignature = /\basync\s+(?:function\b|\([^)]*\)\s*=>|[a-zA-Z_$][\w$]*\s*=>)/.test(entry.signature);
+        for (const item of entry.paths) {
+            addAllowedPathWithParents(item, allowedPaths);
+            if (!shouldTreatAsCallable(entry, item)) continue;
+            callablePaths.add(item);
+            if (asyncSignature) asyncPaths.add(item);
         }
-        derivedPaths.ctx.forEach((item) => {
-            ctxPaths.add(item);
-            addAllowedPathWithParents(item, allowedPaths);
-            if (shouldTreatAsCallable(entry, item)) {
-                callablePaths.add(item);
-            }
-        });
-        derivedPaths.script.forEach((item) => {
-            scriptPaths.add(item);
-            addAllowedPathWithParents(item, allowedPaths);
-            if (shouldTreatAsCallable(entry, item)) {
-                callablePaths.add(item);
-            }
-        });
-        derivedPaths.extensions.forEach((item) => {
-            extensionPaths.add(item);
-            addAllowedPathWithParents(item, allowedPaths);
-            if (shouldTreatAsCallable(entry, item)) {
-                callablePaths.add(item);
-            }
-        });
-        derivedPaths.slash.forEach((item) => {
-            slashPaths.add(item);
-            addAllowedPathWithParents(item, allowedPaths);
-            if (shouldTreatAsCallable(entry, item)) {
-                callablePaths.add(item);
-            }
-        });
-    });
+    }
 
-    Array.from(EXACT_API_SEMANTICS.keys()).forEach((item) => {
-        addAllowedPathWithParents(item, allowedPaths);
-        callablePaths.add(item);
-    });
-    PREFIX_API_SEMANTICS.forEach(([prefix]) => {
-        addAllowedPathWithParents(prefix, allowedPaths);
-        callablePaths.add(prefix);
-    });
+    // Effect annotations classify documented calls; they cannot expose another API.
+    for (const item of [...EXACT_API_SEMANTICS.keys(), ...PREFIX_API_SEMANTICS.map(([prefix]) => prefix)]) {
+        if (!callablePaths.has(item)) throw new Error(`Undocumented JS API classification: ${item}`);
+    }
 
     // Deliberately free of a build timestamp: the manifest is a pure function of the
     // scanned sources, so rebuilding without source changes must produce no diff.
@@ -472,11 +377,11 @@ function buildManifest(entries) {
         version: 1,
         sourceEntryCount: entries.length,
         namespaces: {
-            ctx: uniqueSorted([...ctxPaths, ...Array.from(allowedPaths).filter((item) => item.startsWith('ctx.'))]),
+            ctx: uniqueSorted(Array.from(allowedPaths).filter(item => item.startsWith('ctx.'))),
             st: {
-                script: uniqueSorted([...scriptPaths, ...Array.from(allowedPaths).filter((item) => item.startsWith('st.script.'))]),
-                extensions: uniqueSorted([...extensionPaths, ...Array.from(allowedPaths).filter((item) => item.startsWith('st.extensions.'))]),
-                slash: uniqueSorted([...slashPaths, ...Array.from(allowedPaths).filter((item) => item.startsWith('st.slash.'))]),
+                script: uniqueSorted(Array.from(allowedPaths).filter(item => item.startsWith('st.script.'))),
+                extensions: uniqueSorted(Array.from(allowedPaths).filter(item => item.startsWith('st.extensions.'))),
+                slash: uniqueSorted(Array.from(allowedPaths).filter(item => item.startsWith('st.slash.'))),
             },
         },
         callablePaths: uniqueSorted(callablePaths),

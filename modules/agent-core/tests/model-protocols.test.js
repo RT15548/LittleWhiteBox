@@ -33,8 +33,8 @@ test('Google adds budget and XHIGH support without requiring official addresses 
     }
 });
 
-test('Claude-compatible channels preserve cross-model controls, sampling and caller settings', () => {
-    for (const model of ['deepseek-chat', '商家自定义', 'claude-sonnet-4-5', 'claude-opus-5-5']) {
+test('Claude-compatible channels preserve aliased models, sampling and caller settings', () => {
+    for (const model of ['deepseek-chat', '商家自定义', 'claude-rebranded']) {
         const saved = { ...config(model), sampling };
         const before = structuredClone(saved);
         const adapter = new AnthropicAdapter(saved);
@@ -49,6 +49,80 @@ test('Claude-compatible channels preserve cross-model controls, sampling and cal
             assert.equal(on.top_k, 37);
         }
         assert.deepEqual(saved, before);
+    }
+});
+
+// A wrong thinking mode or effort can make every chat request for a preset fail.
+test('native Claude picks thinking, effort and temperature without rewriting model IDs', () => {
+    for (const model of ['L/claude-haiku-4.5', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+        'claude-opus-4-1-20250805', 'claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219']) {
+        const adapter = new AnthropicAdapter(config(model));
+        const body = adapter.buildRequestBody({
+            ...task, temperature: 0.4, reasoning: { mode: 'on', effort: 'xhigh', budgetTokens: 2048 },
+        });
+        assert.equal(body.model, model);
+        assert.equal(body.thinking.type, 'enabled');
+        assert.equal(body.thinking.budget_tokens, 2048);
+        assert.equal(body.output_config, undefined);
+        assert.equal(body.temperature, undefined);
+    }
+    for (const [model, effort] of [['claude-sonnet-4.6', 'max'], ['claude-opus-4-8', 'xhigh']]) {
+        const adapter = new AnthropicAdapter(config(model));
+        const body = adapter.buildRequestBody({ ...task, temperature: 0.4, reasoning: { mode: 'on', effort } });
+        assert.equal(body.thinking.type, 'adaptive');
+        assert.equal(body.output_config.effort, effort);
+        assert.equal(body.temperature, undefined);
+    }
+    for (const [model, temperature] of [['claude-haiku-4-5', 0.4], ['claude-opus-4-6', 0.4],
+        ['claude-opus-4-7', undefined], ['claude-opus-5-5', undefined], ['claude-unknown-version', undefined]]) {
+        const adapter = new AnthropicAdapter(config(model));
+        const body = adapter.buildRequestBody({ ...task, temperature: 0.4, reasoning: { mode: 'inherit', effort: 'max', budgetTokens: 2048 } });
+        assert.equal(body.thinking, undefined);
+        assert.equal(body.output_config, undefined);
+        assert.equal(body.temperature, temperature);
+    }
+});
+
+test('native Claude rejects unsupported settings before dispatch, while valid budgets reach the SDK', async t => {
+    t.mock.method(console, 'info', () => {});
+    const requests = [];
+    const adapterFor = model => {
+        const adapter = new AnthropicAdapter({ ...config(model), maxTokens: 2048 });
+        adapter.client = adapter.client.withOptions({ fetch: async (_url, init) => {
+            requests.push(JSON.parse(init.body));
+            return Response.json({ id: 'fixture', model, type: 'message', role: 'assistant',
+                stop_reason: 'end_turn', content: [{ type: 'text', text: 'ok' }] });
+        } });
+        return adapter;
+    };
+    const manual = adapterFor('claude-sonnet-4-5');
+    for (const [maxTokens, budgetTokens] of [[8192, 1023], [2048, 2048], [2048, 2049], [1024, undefined]]) {
+        await assert.rejects(manual.chat({ ...task, maxTokens, reasoning: { mode: 'on', budgetTokens } }), { code: 'REASONING_CONFIG_INVALID' });
+    }
+    await assert.rejects(adapterFor('claude-opus-4-6').chat({ ...task, reasoning: { mode: 'on', effort: 'xhigh' } }), { code: 'REASONING_CONFIG_INVALID' });
+    for (const model of ['claude-opus-5-5', 'claude-fable-5-2', 'claude-mythos-preview']) {
+        await assert.rejects(adapterFor(model).chat({ ...task, reasoning: { mode: 'off' } }), { code: 'REASONING_CAPABILITY_UNSUPPORTED' });
+    }
+    assert.equal(requests.length, 0);
+    await manual.chat({ ...task, maxTokens: undefined, reasoning: { mode: 'on' } });
+    await manual.chat({ ...task, maxTokens: 8192, reasoning: { mode: 'on', budgetTokens: 3000 } });
+    assert.deepEqual(requests.map(body => [body.thinking.type, body.thinking.budget_tokens, body.max_tokens]), [
+        ['enabled', 1024, 2048], ['enabled', 3000, 8192],
+    ]);
+});
+
+test('Claude off requests use the supported mode and leave the saved on effort alone', () => {
+    const reasoning = { mode: 'off', effort: 'max' };
+    for (const [model, type, temperature] of [
+        ['claude-sonnet-4-5', 'disabled', 0.4], ['claude-sonnet-5', 'disabled', undefined],
+        ['claude-opus-5', 'disabled', undefined], ['claude-haiku-5.5', 'disabled', undefined],
+        ['L/claude-sonnet-5-5', 'between_tools', undefined],
+    ]) {
+        const body = new AnthropicAdapter(config(model)).buildRequestBody({ ...task, reasoning, temperature: 0.4 });
+        assert.deepEqual(body.thinking, { type });
+        assert.equal(body.output_config, undefined);
+        assert.equal(body.temperature, temperature);
+        assert.deepEqual(reasoning, { mode: 'off', effort: 'max' });
     }
 });
 

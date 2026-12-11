@@ -13,12 +13,16 @@ import type { UpdaterSettings } from '../runtime/settings.js';
 import { createAuthorExtensions } from './author-extensions.js';
 import { EXTENSION_COPY as EC } from '../extensions/copy.js';
 import { fieldName } from '../definition/schema-fields.js';
+import { createVariableApiSettings } from '../../shared/agent-api-settings.js';
 
 type Action = (signal: AbortSignal) => unknown | Promise<unknown>;
 export function createState3Page(api: State3Api) {
     const style = element('style', styleText + controlsCss), dialog = element('dialog', undefined, 'lwb-state3-dialog');
     const header = element('header'), nav = element('nav'), main = element('main'), notice = element('output');
     const resultDialog = createResultDialog(api);
+    let apiEditor: ReturnType<typeof createVariableApiSettings> | undefined;
+    let settingsRender = 0;
+    function destroyApiEditor() { settingsRender++; apiEditor?.destroy(); apiEditor = undefined; }
     notice.setAttribute('role', 'status');
     let page: 'play' | 'author' = 'play', draft: Draft | undefined, working = new Map<string, string>(), selectedFile = '';
     let authorTab: 'rules' | 'extensions' = 'rules', sourceOpen = false;
@@ -137,12 +141,14 @@ export function createState3Page(api: State3Api) {
         for (const stage of ['before', 'after'] as const) { const option = element('option', COPY.stageNames[stage]); option.value = stage; requestStage.append(option); }
         requestStage.value = 'after';
         code.append(row(button(COPY.previewRequest, async signal => {
-            request.textContent = JSON.stringify(await api.previewRequest({ signal, stage: requestStage.value as UpdateStage }), null, 2); request.hidden = false;
+            const { wireTools, ...task } = await api.previewRequest({ signal, stage: requestStage.value as UpdateStage });
+            request.textContent = JSON.stringify(wireTools ? { ...task, tools: wireTools } : task, null, 2); request.hidden = false;
         }), requestStage), request);
     }
     function currentDraftBaseline() { if (!draft) {throw new Error(COPY.notEnabled);} return draft; }
-    async function renderPlay() {
+    async function renderPlay(revision: number) {
         const status = await api.inspect();
+        if (revision !== settingsRender) {return;}
         if (!status.ok) {
             const last = api.lastResult();
             if (last && !last.ok) {showDiagnostics(main, last.diagnostics);}
@@ -160,18 +166,20 @@ export function createState3Page(api: State3Api) {
         auto.addEventListener('change', save); source.addEventListener('change', save);
         const autoLabel = element('label', undefined, 'lwb-state3-check'); autoLabel.append(auto, COPY.auto);
         if (hasAfter) {settings.append(autoLabel, element('p', COPY.afterHelp, 'lwb-state3-help'));}
-        settings.append(label(COPY.model, source));
+        apiEditor = createVariableApiSettings(source);
+        settings.append(label(COPY.model, source), apiEditor.element);
         main.append(settings);
         const trust = api.extensionTrust();
         if (trust === 'allowed') {main.append(button(EC.revoke, async () => { api.revokeExtensionTrust(); await render(); notice.textContent = EC.revoked; }));}
         if (trust === 'required') {main.append(element('p', EC.trustRequired), button(EC.authorize, async signal => {await api.authorizeExtensions({ signal }); await render();}));}
     }
     async function render() {
+        destroyApiEditor();
         main.replaceChildren(); nav.replaceChildren();
         for (const [key, text] of [['play', COPY.play], ['author', COPY.author]] as const) {
             const tab = button(text, async () => { page = key; await render(); }); tab.setAttribute('aria-selected', String(key === page)); nav.append(tab);
         }
-        if (page === 'author') {await renderAuthor();} else { await renderPlay(); return; }
+        if (page === 'author') {await renderAuthor();} else { await renderPlay(settingsRender); return; }
         const picker = element('input'); picker.type = 'file'; picker.accept = '.json,application/json'; picker.hidden = true;
         const importButton = button(COPY.importRules, () => picker.click());
         picker.addEventListener('change', () => {
@@ -196,6 +204,7 @@ export function createState3Page(api: State3Api) {
     }
     header.append(element('h2', COPY.title), button(COPY.close, () => dialog.close()));
     dialog.addEventListener('close', cancel); dialog.addEventListener('cancel', cancel);
+    dialog.addEventListener('close', () => { if (!dialog.open) {destroyApiEditor();} });
     dialog.append(header, nav, main, notice); document.head.append(style); document.body.append(dialog);
     return {
         async open(nextPage: 'play' | 'author' = 'play', tab?: typeof authorTab, path?: string) {
@@ -205,6 +214,7 @@ export function createState3Page(api: State3Api) {
             await render(); if (!dialog.open) {dialog.showModal();}
         },
         targetChanged() {
+            destroyApiEditor();
             if (draft && hasEdits()) {editing.set(draft.avatar, { draft, working, selectedFile });}
             cancel(); authorExtensions.clear(); latestAiIndex = latestUserIndex = -1; resultDialog.clear(); draft = undefined; working = new Map(); if (dialog.open) {dialog.close();}
         },
@@ -254,6 +264,6 @@ export function createState3Page(api: State3Api) {
                 }
             }
         },
-        dispose() { cancel(); api.cancel(); resultDialog.dispose(); dialog.remove(); style.remove(); document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); },
+        dispose() { destroyApiEditor(); cancel(); api.cancel(); resultDialog.dispose(); if (dialog.open) {dialog.close();} dialog.remove(); style.remove(); document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); },
     };
 }

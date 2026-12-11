@@ -45,9 +45,9 @@ for (const ending of ['length', undefined]) {
             let writeChecks = 0;
             const run = runSharedManagerToolLoop({
                 sessionId: session.id, caller: 'chat',
-                agentConfig: { delegateConfigured: true, delegateConfig: {
+                agentConfig: { delegatePresetName: 'fixture', presets: { fixture: {
                     provider: 'openai-compatible', apiKey: 'offline-fixture', model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, toolMode: 'native',
-                } },
+                } } },
                 messages: [{ role: 'user', content: '记下线索。' }],
                 beforeWriteGuard: () => { writeChecks++; },
             });

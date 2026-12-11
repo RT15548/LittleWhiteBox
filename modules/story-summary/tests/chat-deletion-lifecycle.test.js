@@ -32,7 +32,7 @@ const bundled = await build({
         api.onResolve({ filter: /(^|\/)script\.js$/ }, () => ({ path: 'script.js', namespace: 'host' }));
         api.onLoad({ filter: /.*/, namespace: 'host' }, () => ({ contents: `
             export const eventSource=globalThis.__chatDeletionEvents;
-            export const event_types={CHAT_DELETED:'chat-deleted',GROUP_CHAT_DELETED:'group-chat-deleted'};` }));
+            export const event_types={CHAT_DELETED:'chat-deleted',GROUP_CHAT_DELETED:'group-chat-deleted',CHARACTER_RENAMED:'character-renamed'};` }));
     } }],
 });
 // eslint-disable-next-line no-unsanitized/method -- Generated local test bundle, never external code.
@@ -103,17 +103,24 @@ function masterToggle(enabled) {
     document.dispatchEvent(new CustomEvent('xiaobaixEnabledChanged', { detail: { enabled } }));
 }
 
+let testCache;
 async function deleteChat(type, id) {
+    if (testCache) {
+        const group = type === mod.event_types.GROUP_CHAT_DELETED;
+        statuses.set(group ? 'group' : 'alice.png', 404);
+        testCache.add(mod.getChatIdentity({ ...context, groupId: group ? 'group-a' : null, characterId: 0, chatId: id }));
+    }
     // SillyTavern awaits event handlers before completing chat deletion.
     await Promise.all(hostEvents.listeners(type).map(handler => handler(id)));
 }
 
-function start() {
-    mod.initChatDeletionLifecycle(async chatId => { deleted.push(chatId); });
+function start(withCache = false) {
+    testCache = withCache ? new Set() : null;
+    mod.initChatDeletionLifecycle(async owner => { deleted.push(JSON.parse(owner)[2]); }, async () => testCache || new Set());
 }
 
 test('master off/on restores both character and group chat deletion handling', async () => {
-    start();
+    start(true);
     await deleteChat(mod.event_types.CHAT_DELETED, 'before-toggle');
     masterToggle(false);
     await deleteChat(mod.event_types.CHAT_DELETED, 'while-disabled');
@@ -124,7 +131,7 @@ test('master off/on restores both character and group chat deletion handling', a
 });
 
 test('repeated enabling and off/on cycles never duplicate deletion work', async () => {
-    start();
+    start(true);
     for (let cycle = 0; cycle < 3; cycle++) {
         masterToggle(false);
         masterToggle(true);
@@ -137,7 +144,7 @@ test('repeated enabling and off/on cycles never duplicate deletion work', async 
 
 test('initially disabled plugin starts deletion handling on enable without any summary-feature event', async () => {
     window.isXiaobaixEnabled = false;
-    start();
+    start(true);
     await deleteChat(mod.event_types.CHAT_DELETED, 'before-enable');
     assert.deepEqual(deleted, []);
     // No summary-toggle event is sent when that feature remains disabled.
@@ -185,13 +192,22 @@ test('a failed group deletion notification cannot discard receipts for a file th
     assert.ok(failureFor(group));
 });
 
-test('failed deletion verification preserves receipts and does not prevent existing cache cleanup', async () => {
+test('two missing same-name files cannot identify which owner the deletion event concerns', async () => {
+    start();
+    const alice = await rememberFailure(), bob = await rememberFailure({ characterId: 1 });
+    statuses.set('alice.png', 404); statuses.set('bob.png', 404);
+    await deleteChat(mod.event_types.CHAT_DELETED, 'same-name');
+    assert.deepEqual(deleted, []);
+    assert.ok(failureFor(alice)); assert.ok(failureFor(bob));
+});
+
+test('failed deletion verification preserves both receipts and cache', async () => {
     start();
     const alice = await rememberFailure();
     statuses.set('alice.png', 500);
     await assert.rejects(deleteChat(mod.event_types.CHAT_DELETED, 'same-name'));
     assert.ok(failureFor(alice));
-    assert.deepEqual(deleted, ['same-name']);
+    assert.deepEqual(deleted, []);
 });
 
 test('deleting a chat without request receipts does not fetch any chat content', async () => {
@@ -199,4 +215,22 @@ test('deleting a chat without request receipts does not fetch any chat content',
     await deleteChat(mod.event_types.CHAT_DELETED, 'no-receipts');
     await deleteChat(mod.event_types.GROUP_CHAT_DELETED, 'no-receipts');
     assert.deepEqual(requests, []);
+});
+
+test('character rename transfers that avatar’s cache and receipt-only chats, leaving namesakes untouched', async () => {
+    const receipt = await rememberFailure({ chatId: 'receipt-only', persistedOnly: true });
+    const bob = await rememberFailure({ chatId: 'receipt-only', characterId: 1, persistedOnly: true });
+    const cache = mod.getChatIdentity({ ...context, characterId: 0, chatId: 'cached' });
+    const renamed = [];
+    mod.initChatDeletionLifecycle(assert.fail, async () => new Set([cache, bob, 'old-filename']),
+        (a, b) => { renamed.push([a,b]); mod.renameStoredEmbeddings(a, b); });
+    globalThis.fetch = async (url, init) => {
+        assert.equal(url, '/api/characters/chats');
+        assert.equal(JSON.parse(init.body).avatar_url, 'new.png');
+        return Response.json([{ file_name: 'receipt-only.jsonl' }]);
+    };
+    await Promise.all(hostEvents.listeners(mod.event_types.CHARACTER_RENAMED).map(f => f('alice.png', 'new.png')));
+    const renamedId = id => JSON.stringify(['character', 'new.png', JSON.parse(id)[2]]);
+    assert.deepEqual(renamed, [[cache, renamedId(cache)], [receipt, renamedId(receipt)]]);
+    assert.ok(failureFor(renamedId(receipt))); assert.ok(failureFor(bob));
 });

@@ -1,6 +1,6 @@
 # LittleWhiteBox Server
 
-小白盒统一后端。`image-jobs/` 与 `draw-runs/` 只管理任务，绘图业务从扩展内的签名执行包加载；Exa 继续由 `web/` 所有。只需安装一次，不需要给每个 App 单独安装后端。
+小白盒统一后端。画图、联网、语音是各自独立的业务模块，随扩展的签名执行包更新。后端插件负责用户隔离、加载执行包与任务／请求生命周期。
 
 开启小白X后台任务后，Scene Planner 与整批图片任务都在 Node 进程中执行；前端显示“提交后台”完成后，切后台、断网、刷新、WebView 冻结或关闭浏览器都不会暂停已创建的任务，重新打开后会自动接回。Exa 联网则是随当前调用结束的一次性请求，不进入绘图队列。
 
@@ -14,6 +14,8 @@
 ## 升级
 
 从未提供 `runtimeHostAbi` 的旧后台升级时，先完成并接回现有任务，再停止酒馆，用本目录完整替换 `SillyTavern/plugins/littlewhitebox-server/`，然后重启。以后普通绘图更新只需更新 LittleWhiteBox 扩展，不再复制后台目录或重启。聊天、图片和设置不迁移、不清理。
+
+首次升级到 **3.2.0** 时，更新扩展并替换一次后端目录，再重启酒馆。之后画图、联网和语音的业务更新都随扩展生效，不再替换后端或重启；后端自身的安全修复、宿主契约升级仍需更新后端。
 
 从 `littlewhitebox-image-jobs` 升级时：先等待任务完成并接回，停止酒馆，移除 `plugins/littlewhitebox-image-jobs/`（以及更早的 `littlewhitebox-nai/`），放入本目录，同步更新前端后重启。旧后端没有需要迁移的持久化任务数据；已落库的图片与聊天记录不删除。新前端只调用新插件 ID，不探测或回退旧接口。不能只更改旧目录名，也不能只更新前端。
 
@@ -41,7 +43,13 @@ Scene Planner 支持免密反代，Agent API Key 可以留空；图片生成供�
 
 联网接口受酒馆登录与 CSRF 保护，仅能调用固定 Exa 官方地址的两个操作，不接收任意目标地址、方法或转发头，不跟随重定向。请求体上限 32 KiB，供应商响应上限 2 MiB，上游请求限时 30 秒。每次请求独立，不新增数据库、缓存或恢复记录。
 
-联网协议与 HTTP 处理的源码在 `modules/agent-core/web/`，本包 `web/web-runtime.cjs` 由同一源码生成，随插件统一构建与验收，见[构建规则](../../scripts/build/README.md)。删除联网功能时删除 `web/`、入口注册、对应前端路由与生成任务即可，不影响绘图任务。
+联网协议与 HTTP 处理的源码在 `modules/agent-core/web/`，随扩展签名更新。旧联网 URL 继续使用同一个业务实现。
+
+## 语音与服务入口
+
+`/v1/services/:domain/:provider/:operation` 只分发签名执行包 [runtime-entry.mjs](../../shared/server-plugin/runtime-entry.mjs) 显式注册的操作。壳校验登录、限制请求体大小、转发结果和断开信号；服务自己定义参数、上游请求和结果。没有跨请求存储。下线某个服务时删除业务实现与签名包注册即可。
+
+Fish 的音色目录和合成协议在 `modules/tts/providers/fish/`。语音地址由当前用户配置，后端只访问公开 HTTPS 地址，并固定连接到已验证的公网 IP；不跟随跳转，不发送酒馆 Cookie 或 CSRF 令牌。目录请求不带合成 Key。合成原样流式传出音频字节，关闭或停止播放会取消上游。
 
 ## 图片保存与打开文件夹
 
@@ -120,9 +128,9 @@ NovelAI、SD WebUI 与 ComfyUI 开启“小白X后台任务”后，将场景分
 
 直接连接 OpenAI compatible、OpenAI Responses、Anthropic 或 Google 的 Agent 配置会由 Node 访问所填 Base URL；其中 `127.0.0.1` 指 SillyTavern 服务器本机。任务内凭证只保存在进程内存且不写入恢复 journal：Agent 凭证在 Planner 结束后释放；图片凭证会转交 child job，保留到该图片任务终态后释放。
 
-## Agent Core Node 产物
+## 服务执行包
 
-扩展的 `dist/server/runtime-<摘要>.cjs` 包含 Agent Core、模型 SDK、规划器、图片编译及传输、QuickJS/WASM 工具沙盒；`runtime.json` 包含宿主 ABI、SHA-256 摘要和 Ed25519 签名，许可证位于同目录。宿主只读取当前用户个人／全局扩展目录中的包，不接收上传代码、任意路径或下载地址。验签后执行已读取的同一份字节，运行环境无需 `npm install`。
+扩展的 `dist/server/runtime-<摘要>.cjs` 包含画图、联网与语音的后端业务；`runtime.json` 包含宿主 ABI、SHA-256 摘要和 Ed25519 签名，许可证位于同目录。宿主只读取当前用户个人／全局扩展目录中的包，不接收上传代码、任意路径或下载地址。验签后执行已读取的同一份字节，运行环境无需 `npm install`。
 
 仓库开发者在 Agent Core 或相关 SDK 升级后运行：
 

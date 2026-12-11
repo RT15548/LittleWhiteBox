@@ -12,10 +12,11 @@ import { observeBackgroundTask } from '../../shared/common/async-errors.js';
 import { formatPath } from './state2/path.js';
 
 
+export function createDefaultVariablesPanelSettings() { return { enabled: true }; }
+
 const CONFIG = {
   extensionName: "variables-panel",
   extensionFolderPath,
-  defaultSettings: { enabled: false },
   watchInterval: 1500, touchTimeout: 4000, longPressDelay: 700,
 };
 
@@ -209,7 +210,7 @@ class VariablesPanel {
     }
   }
 
-  getSettings(){ extension_settings.LittleWhiteBox ??= {}; return extension_settings.LittleWhiteBox.variablesPanel ??= {...CONFIG.defaultSettings}; }
+  getSettings(){ extension_settings.LittleWhiteBox ??= {}; return extension_settings.LittleWhiteBox.variablesPanel ??= createDefaultVariablesPanelSettings(); }
   vt(t){ return VT[t]; }
   store(t){ return this.vt(t).storage(); }
 

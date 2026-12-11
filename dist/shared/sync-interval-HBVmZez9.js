@@ -1,0 +1,1 @@
+import{a as e}from"./error-Dd7u1OvI.js";var n=15e3,o=5e3;function s(r,t){if(!(r>=5e3))throw new e(`${t} must be at least ${o}ms (got ${r}); to run without memory sync, pass \`memorySyncIntervalMs: null\` to the worker instead`)}export{o as n,s as r,n as t};

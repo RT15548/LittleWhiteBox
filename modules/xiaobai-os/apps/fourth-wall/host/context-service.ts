@@ -2,8 +2,7 @@ import { buildFourthWallAgentRequest, counterMessages } from '../domain/agent-re
 import { buildMemoryRequest, formatMemoryMessage } from '../domain/memory-prompt.js';
 import { CONTEXT_LIMIT, SUMMARY_TRIGGER, getArchiveEnd } from '../domain/context-policy.js';
 import type { resolveConversationTokens } from '../../../../agent-core/runtime/context-tokens.js';
-import { normalizeAgentSettings } from '../../../../agent-core/config.js';
-import { resolveActiveProviderConfig } from '../../../../agent-core/provider-resolution.js';
+import { resolveOsAgentProvider } from '../../../capabilities/agent/execution.js';
 import type { XiaobaiOsAgentGateway } from '../../../capabilities/agent/gateway.js';
 import type { FourthWallBuiltPrompt, FourthWallGenerationResult, FourthWallSession, FourthWallTaskPhase } from '../types.js';
 
@@ -115,7 +114,7 @@ export function createFourthWallContextService(deps: {
 export function createGatewayContextService(gateway: XiaobaiOsAgentGateway, countTokens: typeof resolveConversationTokens): FourthWallContextService {
     return createFourthWallContextService({
         async count(request, config, signal) {
-            const providerConfig = resolveActiveProviderConfig(normalizeAgentSettings(config || {}));
+            const providerConfig = resolveOsAgentProvider(config);
             return (await countTokens({ messages: counterMessages(request), providerConfig, signal })).tokens;
         },
         async summarize(request, config, signal) {

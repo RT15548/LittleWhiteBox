@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
 import { OpenAICompatibleAdapter } from '../../../agent-core/adapters/openai-compatible.js';
+import { mergeSharedAgentSettings } from '../../../agent-core/settings-repository.js';
 import { createDefaultLayout, addBlock, createCustomBlock } from '../scene-planner-layout.js';
 import { createPromptLayoutEditor } from '../prompt-layout-editor.js';
 import { callDrawScenePlannerAgentRuntime, getDrawAgentDiagnosticHistory, resetDrawAgentRuntimeForTests } from '../draw-agent-runtime.js';
@@ -12,7 +13,7 @@ import { DEFAULT_TOOL_CODE } from '../custom-tools.js';
 // Acceptance contracts:
 // Provider errors/refusals must not retain echoed credentials in diagnostics (credential disclosure).
 // Undo belongs to one preset, even when host selection changes (overwriting another preset).
-// Preset-row saves and background refreshes preserve newer form edits on every outcome (lost edits).
+// API form saves and background refreshes preserve newer edits without overwriting the shared preset (lost edits).
 // Tool drafts belong to their preset, even when imported messages share an id (wrong executable code).
 
 test('tool drafts cannot cross preset ownership with the same block id', t => {
@@ -113,7 +114,7 @@ for (const renderAfterSwitch of [false, true]) {
 }
 
 for (const outcome of ['success', 'error', 'throw']) {
-    test(`API preset save preserves submitted edits and rejects stale background refresh on ${outcome}`, async (t) => {
+    test(`API form save preserves submitted edits and rejects stale background refresh on ${outcome}`, async (t) => {
         const { document, window } = parseHTML('<html><body><div id="agent-root"></div></body></html>');
         const selectPrototype = window.HTMLSelectElement.prototype;
         const originalValue = Object.getOwnPropertyDescriptor(selectPrototype, 'value');
@@ -140,7 +141,7 @@ for (const outcome of ['success', 'error', 'throw']) {
                 finishSave = () => {
                     if (outcome === 'throw') reject(new Error('save failed'));
                     else if (outcome === 'error') resolve({ ok: false, error: 'save failed' });
-                    else { stored = patch; resolve({ ok: true, config: patch }); }
+                    else { stored = mergeSharedAgentSettings(stored, patch); resolve({ ok: true, config: stored }); }
                 };
             }),
         });
@@ -172,7 +173,8 @@ for (const outcome of ['success', 'error', 'throw']) {
             await surface.refresh({ background: true });
             assert.equal(loads, 2);
         } else {
-            assert.equal(stored.presets.A.model, 'newer-model');
+            assert.equal(stored.mainConfig.model, 'newer-model');
+            assert.equal(stored.presets.A.model, 'saved-model');
         }
         assert.equal(root.querySelector('#xb-assistant-model').value, 'newer-model');
         assert.equal(surface.getState().configDraft.model, 'newer-model');

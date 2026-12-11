@@ -1,4 +1,4 @@
-import { SCENE_TITLE_MAX_LENGTH, SUBMIT_SCENE_PLAN_TOOL_NAME } from './scene-plan-contract.js';
+import { MIN_EASTER_EGG_PLAN_IMAGES, SCENE_TITLE_MAX_LENGTH, SUBMIT_SCENE_PLAN_TOOL_NAME } from './scene-plan-contract.js';
 import { normalizeScenePlannerProfile } from './scene-planner-profile.js';
 
 // Model-facing instructions are prepared in the browser, not bundled into the executor.
@@ -120,6 +120,7 @@ export function createSubmitScenePlanTool(options = {}) {
     const maxPlanImages = normalizeLimit(options.maxPlanImages);
     const maxCharactersPerImage = normalizeLimit(options.maxCharactersPerImage);
     const insertPointCount = normalizeLimit(options.insertPointCount);
+    const easterEgg = options.easterEgg === true;
     const profile = normalizeScenePlannerProfile(options.profile);
     const descriptions = options.descriptions && typeof options.descriptions === 'object' ? options.descriptions : {};
     const maxPlanItems = maxImages || maxPlanImages;
@@ -136,9 +137,10 @@ export function createSubmitScenePlanTool(options = {}) {
     };
     const imagesSchema = {
         type: 'array',
-        minItems: maxImages || 1,
+        minItems: maxImages || (easterEgg ? MIN_EASTER_EGG_PLAN_IMAGES : 1),
         ...(maxPlanItems ? { maxItems: maxPlanItems } : {}),
-        description: '图片任务，按阅读顺序排列。数量约束见绘图要求。',
+        description: '图片任务，按阅读顺序排列。数量约束见绘图要求。'
+            + (easterEgg ? ' 数组最后一项是彩蛋图，不计入正文张数。' : ''),
         items: {
             type: 'object',
             additionalProperties: false,

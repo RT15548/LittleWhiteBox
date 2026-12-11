@@ -108,8 +108,6 @@ export function renderAppChrome(root, state, options = {}) {
 
     renderApiSummary(root, apiSummary);
 
-    const deletePresetButton = root.querySelector('#xb-assistant-delete-preset');
-    deletePresetButton.disabled = state.isBusy || (state.config?.presetNames || []).length <= 1;
 
     const saveButton = root.querySelector('#xb-assistant-save');
     const saveState = state.configSave.status;

@@ -6,12 +6,13 @@ import { EXT_ID, extensionFolderPath } from "../../core/constants.js";
 import { createModuleEvents } from "../../core/event-manager.js";
 import { TtsStorage } from "../../core/server-storage.js";
 import { initAfterAiGate, notifyAfterAiHint, registerAfterAiHandler } from "../../core/after-ai-gate.js";
-import { extractSpeakText, parseTtsSegments, DEFAULT_SKIP_TAGS, normalizeEmotion, splitTtsSegmentsForFree } from "./tts-text.js";
+import { extractSpeakText, parseTtsSegments } from "./tts-text.js";
 import { TtsPlayer } from "./tts-player.js";
 import { createTtsPlaybackOwnership } from './tts-playback-ownership.js';
-import { createTtsExternalSynthesis, readTtsVoices } from './tts-external.js';
-import { prepareTtsRequest } from './tts-request.js';
-import { buildTtsV3Body } from './tts-request-body.js';
+import { createTtsExternalSynthesis } from './tts-external.js';
+import { createSettingsPreview } from './settings/host-preview.js';
+import { getTtsProvider, ttsSettingsPath, unconfiguredTtsVoices } from './providers/registry.js';
+import { readTtsConfig, mergeTtsConfig, settingsView } from './tts-config.js';
 import { MediaApiError } from '../../shared/media-api.js';
 import { playTransientVoice } from "./tts-playback-runtime.js";
 import {
@@ -23,7 +24,6 @@ import {
     releaseMessageVoiceBubbles,
     stopMessageVoicePlayback,
 } from './tts-message-voice.js';
-import { synthesizeV3, FREE_DEFAULT_VOICE } from "./tts-api.js";
 import { 
     ensureTtsPanel, 
     mountTtsPanel,
@@ -40,15 +40,7 @@ import {
     resetFloatingState,
     updateButtonVisibility,
 } from "./tts-panel.js";
-import { getCacheEntry, setCacheEntry, getCacheStats, clearExpiredCache, clearAllCache, pruneCache } from './tts-cache.js';
-import { speakMessageFree, clearAllFreeQueues, clearFreeQueueForMessage } from './tts-free-provider.js';
-import { inferResourceIdBySpeaker } from './tts-voices.js';
-import { 
-    speakMessageAuth, 
-    speakSegmentAuth, 
-    buildV3Headers, 
-    speedToV3SpeechRate 
-} from './tts-auth-provider.js';
+import { getCacheEntry, setCacheEntry, updateCacheEntry, getCacheStats, clearExpiredCache, clearAllCache, pruneCache } from './tts-cache.js';
 import { postToIframe, isTrustedIframeEvent } from "../../core/iframe-messaging.js";
 import { createConfigSaveQueue } from "./config-save-queue.js";
 import { createTtsDirectiveRegex } from './tts-message-markup.js';
@@ -61,7 +53,8 @@ const handleIframeMessageEvent = observeAsyncCallback(handleIframeMessage, { sou
 
 const MODULE_ID = 'tts';
 const OVERLAY_ID = 'xiaobaix-tts-overlay';
-const HTML_PATH = `${extensionFolderPath}/modules/tts/tts-overlay.html`;
+let backend = null;
+let pendingInit = null;
 let playbackOwnership = null;
 let externalSpeech = null;
 let runtimeOptions = { ownsMessageDom: true, onUiChanged: null };
@@ -96,15 +89,6 @@ export function mountTtsMessageContent(content) {
         releaseMessageVoiceBubbles(content);
     };
 }
-
-const FREE_VOICE_KEYS = new Set([
-    'female_1', 'female_2', 'female_3', 'female_4',
-    'hk_female_1', 'hk_female_2', 'hk_male_1',
-    'tw_female_1', 'tw_female_2', 'tw_male_1',
-    'male_1', 'male_2', 'male_3', 'male_4',
-    'en_female_1', 'en_female_2', 'en_female_3', 'en_male_1', 'en_male_2',
-    'ja_female_1', 'ja_male_1',
-]);
 
 // ============ NovelDraw 兼容 ============
 
@@ -176,10 +160,12 @@ function cleanupNovelDrawObserver() {
 let player = null;
 let moduleInitialized = false;
 let overlay = null;
+let settingsPreview = null;
 let config = null;
 let configLoaded = false;
 let lifecycleEpoch = 0;
 const messageStateMap = new Map();
+const pendingBatches = new Map();
 const cacheCounters = { hits: 0, misses: 0 };
 let afterAiGateDispose = null;
 
@@ -242,36 +228,14 @@ function cleanupDirectiveObserver() {
 // ============ 模块状态检查 ============
 
 function isModuleEnabled() {
-    if (!moduleInitialized) return false;
-    try {
-        const settings = extension_settings[EXT_ID];
-        if (!settings?.enabled) return false;
-        if (!settings?.tts?.enabled) return false;
-        return true;
-    } catch {
-        return false;
-    }
+    const settings = extension_settings[EXT_ID];
+    return Boolean(moduleInitialized && settings?.enabled && getTtsProvider(settings.ttsProvider));
 }
 
 // ============ 工具函数 ============
 
-function hashString(input) {
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < input.length; i++) {
-        hash ^= input.charCodeAt(i);
-        hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24);
-    }
-    return (hash >>> 0).toString(16);
-}
-
 function generateBatchId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function normalizeSpeed(value) {
-    const num = Number.isFinite(value) ? value : 1.0;
-    if (num >= 0.5 && num <= 2.0) return num;
-    return Math.min(2.0, Math.max(0.5, 1 + num / 100));
 }
 
 function escapeHtml(str) {
@@ -282,107 +246,21 @@ function escapeHtml(str) {
         .replace(/"/g, '&quot;');
 }
 
-// ============ 音色来源判断 ============
-
-function getVoiceSource(value) {
-    if (!value) return 'free';
-    if (FREE_VOICE_KEYS.has(value)) return 'free';
-    return 'auth';
-}
-
-function isAuthConfigured() {
-    return !!(config?.volc?.appId && config?.volc?.accessKey);
-}
-
-function resolveSpeakerWithSource(speakerName, mySpeakers, defaultSpeaker) {
-    const list = Array.isArray(mySpeakers) ? mySpeakers : [];
-    
-    // ★ 调试日志
-    if (speakerName) {
-        console.log('[TTS Debug] resolveSpeaker:', {
-            查找的名称: speakerName,
-            mySpeakers: list.map(s => ({ name: s.name, value: s.value, source: s.source })),
-            默认音色: defaultSpeaker
-        });
-    }
-    
-    if (!speakerName) {
-        const defaultItem = list.find(s => s.value === defaultSpeaker);
-        return {
-            value: defaultSpeaker,
-            source: defaultItem?.source || getVoiceSource(defaultSpeaker),
-            resourceId: defaultItem?.resourceId || null
-        };
-    }
-    
-    const byName = list.find(s => s.name === speakerName);
-    console.log('[TTS Debug] byName 查找结果:', byName); // ★ 调试
-    
-    if (byName?.value) {
-        return {
-            value: byName.value,
-            source: byName.source || getVoiceSource(byName.value),
-            resourceId: byName.resourceId || null
-        };
-    }
-    
-    const byValue = list.find(s => s.value === speakerName);
-    console.log('[TTS Debug] byValue 查找结果:', byValue); // ★ 调试
-    
-    if (byValue?.value) {
-        return {
-            value: byValue.value,
-            source: byValue.source || getVoiceSource(byValue.value),
-            resourceId: byValue.resourceId || null
-        };
-    }
-    
-    if (FREE_VOICE_KEYS.has(speakerName)) {
-        return { value: speakerName, source: 'free', resourceId: null };
-    }
-    
-    // ★ 回退到默认，这是问题发生的地方
-    console.warn('[TTS Debug] 未找到匹配音色，回退到默认:', defaultSpeaker);
-    
-    const defaultItem = list.find(s => s.value === defaultSpeaker);
-    return {
-        value: defaultSpeaker,
-        source: defaultItem?.source || getVoiceSource(defaultSpeaker),
-        resourceId: defaultItem?.resourceId || null
-    };
-}
-
 // ============ 缓存管理 ============
 
-function buildCacheKey(params) {
-    const payload = {
-        providerMode: params.providerMode || 'auth',
-        body: buildTtsV3Body(params),
-        resourceId: params.resourceId ?? '',
-        freeSpeed: params.freeSpeed ?? null,
-        appId: params.appId ?? '',
-    };
-    return `tts:${hashString(JSON.stringify(payload))}`;
+async function getSettingsCacheStats() {
+    const stats = await getCacheStats();
+    return { ...stats, hits: cacheCounters.hits, misses: cacheCounters.misses };
 }
 
-async function getCacheStatsSafe() {
-    try {
-        const stats = await getCacheStats();
-        return { ...stats, hits: cacheCounters.hits, misses: cacheCounters.misses };
-    } catch {
-        return { count: 0, sizeMB: '0', totalBytes: 0, hits: cacheCounters.hits, misses: cacheCounters.misses };
-    }
-}
-
-async function tryLoadLocalCache(params) {
-    if (!config.volc.localCacheEnabled) return null;
-    const key = buildCacheKey(params);
+async function tryLoadLocalCache(params, buildKey, { days }) {
+    const key = buildKey(params);
     try {
         const entry = await getCacheEntry(key);
         if (entry?.blob) {
-            const cutoff = Date.now() - (config.volc.cacheDays || 7) * 24 * 60 * 60 * 1000;
+            const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
             if (entry.createdAt && entry.createdAt < cutoff) {
-                await clearExpiredCache(config.volc.cacheDays || 7);
+                await clearExpiredCache(days);
                 cacheCounters.misses += 1;
                 return null;
             }
@@ -401,13 +279,25 @@ function reportCacheWriteFailure(error) {
     console.warn({ source: import.meta.url, operation: 'storeLocalCache' }, error);
 }
 
-async function storeLocalCache(key, blob, meta) {
-    if (!config.volc.localCacheEnabled) return;
+function cacheForCurrentRun() {
+    const policy = config.cache;
+    const { buildCacheKey } = backend;
+    return {
+        tryLoadLocalCache: params => tryLoadLocalCache(params, buildCacheKey, policy),
+        storeLocalCache: (key, blob, meta) => storeLocalCache(key, blob, meta, policy),
+        updateLocalCacheEntry: updateCacheEntry,
+    };
+}
+
+// A settings preview can include a sentence drafted for this window; never save it as a recording.
+const previewCache = Object.freeze({ tryLoadLocalCache: () => null, storeLocalCache: () => {} });
+
+async function storeLocalCache(key, blob, meta, { maxEntries, maxMB }) {
     try {
         await setCacheEntry(key, blob, meta);
         await pruneCache({
-            maxEntries: config.volc.cacheMaxEntries,
-            maxBytes: config.volc.cacheMaxMB * 1024 * 1024,
+            maxEntries,
+            maxBytes: maxMB * 1024 * 1024,
         });
     } catch (error) { reportCacheWriteFailure(error); }
 }
@@ -457,7 +347,11 @@ function getSpeakTextFromMessage(message) {
 // ============ 队列管理 ============
 
 function clearMessageFromQueue(messageId) {
-    clearFreeQueueForMessage(messageId);
+    const state = messageStateMap.get(messageId);
+    if (state) delete state.retry;
+    pendingBatches.get(messageId)?.abort();
+    pendingBatches.delete(messageId);
+    backend?.clearMessage?.(messageId);
     if (!player) return;
     const prefix = `msg-${messageId}-`;
     player.queue = player.queue.filter(item => !item.id?.startsWith(prefix));
@@ -467,6 +361,11 @@ function clearMessageFromQueue(messageId) {
         player.isPlaying = false;
         player._playNext();
     }
+}
+
+function abortBatches() {
+    for (const controller of pendingBatches.values()) controller.abort();
+    pendingBatches.clear();
 }
 
 // ============ 状态保护更新器 ============
@@ -492,115 +391,6 @@ function createProtectedStateUpdater(messageId) {
         
         updateTtsPanel(messageId, st);
     };
-}
-
-// ============ 混合模式辅助 ============
-
-function expandMixedSegments(resolvedSegments) {
-    const expanded = [];
-    
-    for (const seg of resolvedSegments) {
-        if (seg.resolvedSource === 'free' && seg.text && seg.text.length > 200) {
-            const splitSegs = splitTtsSegmentsForFree([{
-                text: seg.text,
-                emotion: seg.emotion || '',
-                context: seg.context || '',
-                speaker: seg.speaker || '',
-            }]);
-            
-            for (const splitSeg of splitSegs) {
-                expanded.push({
-                    ...splitSeg,
-                    resolvedSpeaker: seg.resolvedSpeaker,
-                    resolvedSource: 'free',
-                });
-            }
-        } else {
-            expanded.push(seg);
-        }
-    }
-    
-    return expanded;
-}
-
-async function speakSingleFreeSegment(messageId, segment, segmentIndex, batchId) {
-    const state = ensureMessageState(messageId);
-    
-    state.status = 'sending';
-    state.currentSegment = segmentIndex + 1;
-    state.text = segment.text;
-    state.textLength = segment.text.length;
-    state.updatedAt = Date.now();
-    updateTtsPanel(messageId, state);
-
-    const freeSpeed = normalizeSpeed(config?.volc?.speechRate);
-    const voiceKey = segment.resolvedSpeaker || FREE_DEFAULT_VOICE;
-    const emotion = normalizeEmotion(segment.emotion);
-
-    const cacheParams = {
-        providerMode: 'free',
-        text: segment.text,
-        speaker: voiceKey,
-        freeSpeed,
-        emotion: emotion || '',
-    };
-
-    const cacheHit = await tryLoadLocalCache(cacheParams);
-    if (cacheHit?.entry?.blob) {
-        state.cached = true;
-        state.status = 'cached';
-        updateTtsPanel(messageId, state);
-        player.enqueue({
-            id: `msg-${messageId}-batch-${batchId}-seg-${segmentIndex}`,
-            messageId,
-            segmentIndex,
-            batchId,
-            audioBlob: cacheHit.entry.blob,
-            text: segment.text,
-        });
-        return;
-    }
-
-    try {
-        const { synthesizeFreeV1 } = await import('./tts-api.js');
-        const { audioBase64 } = await synthesizeFreeV1({
-            text: segment.text,
-            voiceKey,
-            speed: freeSpeed,
-            emotion: emotion || null,
-        });
-
-        const byteString = atob(audioBase64);
-        const bytes = new Uint8Array(byteString.length);
-        for (let j = 0; j < byteString.length; j++) {
-            bytes[j] = byteString.charCodeAt(j);
-        }
-        const audioBlob = new Blob([bytes], { type: 'audio/mpeg' });
-
-        const cacheKey = buildCacheKey(cacheParams);
-        storeLocalCache(cacheKey, audioBlob, {
-            text: segment.text.slice(0, 200),
-            textLength: segment.text.length,
-            speaker: voiceKey,
-            resourceId: 'free',
-        }).catch(reportCacheWriteFailure);
-
-        state.status = 'queued';
-        updateTtsPanel(messageId, state);
-
-        player.enqueue({
-            id: `msg-${messageId}-batch-${batchId}-seg-${segmentIndex}`,
-            messageId,
-            segmentIndex,
-            batchId,
-            audioBlob,
-            text: segment.text,
-        });
-    } catch (err) {
-        state.status = 'error';
-        state.error = err?.message || '合成失败';
-        updateTtsPanel(messageId, state);
-    }
 }
 
 // ============ 主播放入口 ============
@@ -642,8 +432,10 @@ async function speakMessage(messageId, { mode = 'manual' } = {}) {
     ensureTtsPanel(messageEl, messageId, handleMessagePlayClick);
 
     const speakText = getSpeakTextFromMessage(message);
+    const state = ensureMessageState(messageId);
+    const retry = mode === 'manual' && state.retry?.source === speakText ? state.retry.cursor : undefined;
+    delete state.retry;
     if (!speakText.trim()) {
-        const state = ensureMessageState(messageId);
         state.status = 'idle';
         state.text = '';
         state.currentSegment = 0;
@@ -652,13 +444,8 @@ async function speakMessage(messageId, { mode = 'manual' } = {}) {
         return;
     }
 
-    const mySpeakers = config.volc?.mySpeakers || [];
-    const defaultSpeaker = config.volc.defaultSpeaker || FREE_DEFAULT_VOICE;
-    const defaultResolved = resolveSpeakerWithSource('', mySpeakers, defaultSpeaker);
-
-    let segments = parseTtsSegments(speakText);
+    const segments = parseTtsSegments(speakText);
     if (!segments.length) {
-        const state = ensureMessageState(messageId);
         state.status = 'idle';
         state.currentSegment = 0;
         state.totalSegments = 0;
@@ -666,31 +453,15 @@ async function speakMessage(messageId, { mode = 'manual' } = {}) {
         return;
     }
 
-    const resolvedSegments = segments.map(seg => {
-        const resolved = seg.speaker 
-            ? resolveSpeakerWithSource(seg.speaker, mySpeakers, defaultSpeaker)
-            : defaultResolved;
-        return { 
-            ...seg, 
-            resolvedSpeaker: resolved.value, 
-            resolvedSource: resolved.source,
-            resolvedResourceId: resolved.resourceId
-        };
-    });
-
-    const needsAuth = resolvedSegments.some(s => s.resolvedSource === 'auth');
-    if (needsAuth && !isAuthConfigured()) {
-        toastr?.warning?.('部分音色需要配置鉴权 API，将仅播放免费音色');
-        const freeOnly = resolvedSegments.filter(s => s.resolvedSource === 'free');
-        if (!freeOnly.length) {
-            const state = ensureMessageState(messageId);
-            state.status = 'error';
-            state.error = '所有音色均需要鉴权';
+    const { playable, missing } = backend.prepareSegments(segments, config);
+    if (missing.length) {
+        const reason = missing.join('；');
+        if (!playable.length) {
+            Object.assign(state, { status: 'error', error: reason });
             updateTtsPanel(messageId, state);
             return;
         }
-        resolvedSegments.length = 0;
-        resolvedSegments.push(...freeOnly);
+        toastr?.warning?.(`${reason}。将播放其余可用音色。`);
     }
 
     const batchId = generateBatchId();
@@ -700,91 +471,22 @@ async function speakMessage(messageId, { mode = 'manual' } = {}) {
         else player.activate();
     }
 
-    const hasFree = resolvedSegments.some(s => s.resolvedSource === 'free');
-    const hasAuth = resolvedSegments.some(s => s.resolvedSource === 'auth');
-    const isMixed = hasFree && hasAuth;
-
-    const state = ensureMessageState(messageId);
-
-    if (isMixed) {
-        const expandedSegments = expandMixedSegments(resolvedSegments);
-        
-        state.totalSegments = expandedSegments.length;
-        state.currentSegment = 0;
-        state.status = 'sending';
-        updateTtsPanel(messageId, state);
-        
-        const ctx = {
-            config,
-            player,
-            tryLoadLocalCache,
-            storeLocalCache,
-            buildCacheKey,
-            updateState: (updates) => {
+    const controller = new AbortController();
+    pendingBatches.get(messageId)?.abort();
+    pendingBatches.set(messageId, controller);
+    try {
+        await backend.enqueueMessage({
+            messageId, batchId, segments: playable, config, player, cache: cacheForCurrentRun(), signal: controller.signal, retry,
+            updateQueueState: createProtectedStateUpdater(messageId),
+            updateState: ({ retry: cursor, ...updates }) => {
+                if (controller.signal.aborted) return;
                 Object.assign(state, updates);
+                if (cursor) state.retry = { source: speakText, cursor };
                 updateTtsPanel(messageId, state);
             },
-        };
-        
-        for (let i = 0; i < expandedSegments.length; i++) {
-            if (!isModuleEnabled()) return;
-            
-            const seg = expandedSegments[i];
-            state.currentSegment = i + 1;
-            updateTtsPanel(messageId, state);
-            
-            if (seg.resolvedSource === 'free') {
-                await speakSingleFreeSegment(messageId, seg, i, batchId);
-            } else {
-                await speakSegmentAuth(messageId, seg, i, batchId, { 
-                    isFirst: i === 0, 
-                    ...ctx 
-                });
-            }
-        }
-        return;
-    }
-
-    state.totalSegments = resolvedSegments.length;
-    state.currentSegment = 0;
-    state.status = 'sending';
-    updateTtsPanel(messageId, state);
-
-    if (hasFree) {
-        await speakMessageFree({
-            messageId,
-            segments: resolvedSegments,
-            defaultSpeaker,
-            mySpeakers,
-            player,
-            config,
-            tryLoadLocalCache,
-            storeLocalCache,
-            buildCacheKey,
-            updateState: createProtectedStateUpdater(messageId),
-            clearMessageFromQueue,
-            mode,
         });
-        return;
-    }
-
-    if (hasAuth) {
-        await speakMessageAuth({
-            messageId,
-            segments: resolvedSegments,
-            batchId,
-            config,
-            player,
-            tryLoadLocalCache,
-            storeLocalCache,
-            buildCacheKey,
-            updateState: (updates) => {
-                const st = ensureMessageState(messageId);
-                Object.assign(st, updates);
-                updateTtsPanel(messageId, st);
-            },
-            isModuleEnabled,
-        });
+    } finally {
+        if (pendingBatches.get(messageId) === controller) pendingBatches.delete(messageId);
     }
 }
 
@@ -1005,7 +707,8 @@ function onCharacterMessageRendered(data) {
 
 function onChatChanged() {
     const operationEpoch = lifecycleEpoch;
-    clearAllFreeQueues();
+    abortBatches();
+    backend?.clearQueues?.();
     if (player) player.clear();
     messageStateMap.clear();
     removeAllTtsPanels();
@@ -1024,60 +727,8 @@ async function loadConfig(epoch = lifecycleEpoch) {
     try {
         const storedConfig = await TtsStorage.load({ strict: true });
         if (!isCurrentLifecycle(epoch)) return false;
-        const nextConfig = structuredClone(storedConfig);
-        nextConfig.volc = nextConfig.volc || {};
-
-        let legacyPurged = false;
-        if (Array.isArray(nextConfig.volc.mySpeakers)) {
-            const normalized = nextConfig.volc.mySpeakers.map(s => ({
-                ...s,
-                source: s.source || getVoiceSource(s.value)
-            }));
-            const filtered = normalized.filter(s => {
-                // Purge legacy free voices that are no longer supported by the current free voice map.
-                if (s.source === 'free' && !FREE_VOICE_KEYS.has(s.value)) {
-                    legacyPurged = true;
-                    return false;
-                }
-                return true;
-            });
-            nextConfig.volc.mySpeakers = filtered;
-        }
-
-        if (nextConfig.volc.defaultSpeaker && getVoiceSource(nextConfig.volc.defaultSpeaker) === 'free' && !FREE_VOICE_KEYS.has(nextConfig.volc.defaultSpeaker)) {
-            nextConfig.volc.defaultSpeaker = FREE_DEFAULT_VOICE;
-            legacyPurged = true;
-        }
-
-        nextConfig.volc.disableMarkdownFilter = nextConfig.volc.disableMarkdownFilter !== false;
-        nextConfig.volc.disableEmojiFilter = nextConfig.volc.disableEmojiFilter === true;
-        nextConfig.volc.enableLanguageDetector = nextConfig.volc.enableLanguageDetector === true;
-        nextConfig.volc.explicitLanguage = typeof nextConfig.volc.explicitLanguage === 'string' ? nextConfig.volc.explicitLanguage : '';
-        nextConfig.volc.speechRate = normalizeSpeed(Number.isFinite(nextConfig.volc.speechRate) ? nextConfig.volc.speechRate : 1.0);
-        nextConfig.volc.maxLengthToFilterParenthesis = Number.isFinite(nextConfig.volc.maxLengthToFilterParenthesis) ? nextConfig.volc.maxLengthToFilterParenthesis : 100;
-        nextConfig.volc.postProcessPitch = Number.isFinite(nextConfig.volc.postProcessPitch) ? nextConfig.volc.postProcessPitch : 0;
-        nextConfig.volc.emotionScale = Math.min(5, Math.max(1, Number.isFinite(nextConfig.volc.emotionScale) ? nextConfig.volc.emotionScale : 5));
-        nextConfig.volc.serverCacheEnabled = nextConfig.volc.serverCacheEnabled === true;
-        nextConfig.volc.localCacheEnabled = true;
-        nextConfig.volc.cacheDays = Math.max(1, Number.isFinite(nextConfig.volc.cacheDays) ? nextConfig.volc.cacheDays : 7);
-        nextConfig.volc.cacheMaxEntries = Math.max(10, Number.isFinite(nextConfig.volc.cacheMaxEntries) ? nextConfig.volc.cacheMaxEntries : 200);
-        nextConfig.volc.cacheMaxMB = Math.max(10, Number.isFinite(nextConfig.volc.cacheMaxMB) ? nextConfig.volc.cacheMaxMB : 200);
-        nextConfig.volc.usageReturn = nextConfig.volc.usageReturn === true;
-        nextConfig.autoSpeak = nextConfig.autoSpeak !== false;
-        nextConfig.skipTags = nextConfig.skipTags || [...DEFAULT_SKIP_TAGS];
-        nextConfig.skipCodeBlocks = nextConfig.skipCodeBlocks !== false;
-        nextConfig.skipRanges = Array.isArray(nextConfig.skipRanges) ? nextConfig.skipRanges : [];
-        nextConfig.readRanges = Array.isArray(nextConfig.readRanges) ? nextConfig.readRanges : [];
-        nextConfig.readRangesEnabled = nextConfig.readRangesEnabled === true;
-        nextConfig.showFloorButton = nextConfig.showFloorButton !== false;
-        nextConfig.showFloatingButton = nextConfig.showFloatingButton === true;
-
-        if (legacyPurged) {
-            if (!isCurrentLifecycle(epoch)) return false;
-            await TtsStorage.replaceAndSave(nextConfig, { silent: false });
-            if (!isCurrentLifecycle(epoch)) return false;
-            console.info('[TTS] Purged legacy free voices from mySpeakers.');
-        }
+        const { config: nextConfig, migrated } = readTtsConfig(storedConfig, backend);
+        if (migrated) await TtsStorage.replaceAndSave(nextConfig, { silent: false });
 
         if (!isCurrentLifecycle(epoch)) return false;
         config = nextConfig;
@@ -1106,14 +757,7 @@ const configSaveQueue = createConfigSaveQueue({
     commitConfig: (next) => { config = next; },
     currentEpoch: () => lifecycleEpoch,
     persist: (next) => TtsStorage.replaceAndSave(next, { silent: false }),
-    mergePatch: (current, patch) => {
-        const next = structuredClone(current);
-        Object.assign(next, patch);
-        if (patch.volc && typeof patch.volc === 'object' && !Array.isArray(patch.volc)) {
-            next.volc = { ...(current.volc || {}), ...patch.volc };
-        }
-        return next;
-    },
+    mergePatch: (current, patch) => mergeTtsConfig(current, patch, backend.settingsKey),
     onError: (error) => console.error('[TTS] 配置保存失败:', error),
 });
 
@@ -1152,7 +796,7 @@ function openSettings() {
     `;
 
     const iframe = document.createElement('iframe');
-    iframe.src = HTML_PATH;
+    iframe.src = `${extensionFolderPath}/${backend.settingsPath}`;
     iframe.style.cssText = `
         width: min(1300px, 96vw); 
         height: min(1050px, 94vh);
@@ -1184,6 +828,7 @@ function openSettings() {
 }
 
 function closeSettings() {
+    stopSettingsPreview();
     window.removeEventListener('message', handleIframeMessageEvent);
     const overlayEl = document.getElementById(OVERLAY_ID);
     if (overlayEl) {
@@ -1203,56 +848,33 @@ async function handleIframeMessage(ev) {
 
     switch (type) {
         case 'xb-tts:ready': {
-            const cacheStats = await getCacheStatsSafe();
+            await configSaveQueue.whenIdle();
+            const cacheStats = await getSettingsCacheStats().catch(error => {
+                console.warn('[TTS] 读取缓存统计失败:', error);
+                return null;
+            });
             if (!isCurrentLifecycle(messageEpoch)) return;
-            postToIframe(iframe, { type: 'xb-tts:config', payload: { ...config, cacheStats } });
+            postToIframe(iframe, { type: 'xb-tts:config', payload: { ...settingsView(config, backend.settingsKey), cacheStats } });
             break;
         }
         case 'xb-tts:close':
             closeSettings();
             break;
         case 'xb-tts:save-config': {
-            const requestId = payload?.requestId || '';
-            const patch = (payload && typeof payload.patch === 'object') ? payload.patch : payload;
-            const ok = await saveConfig(patch);
+            const { requestId, patch } = payload;
+            const ok = await saveConfig(settingsView(patch, backend.settingsKey));
             if (!isCurrentLifecycle(messageEpoch)) return;
             if (ok) {
-                const cacheStats = await getCacheStatsSafe();
-                if (!isCurrentLifecycle(messageEpoch)) return;
-                postToIframe(iframe, { type: 'xb-tts:config-saved', payload: { ...config, cacheStats, requestId } });
+                postToIframe(iframe, { type: 'xb-tts:config-saved', payload: { ...settingsView(config, backend.settingsKey), requestId } });
                 updateAutoSpeakAll();
                 updateSpeedAll();
                 updateVoiceAll();
-            } else {
-                postToIframe(iframe, { type: 'xb-tts:config-save-error', payload: { message: '保存失败', requestId, config } });
-            }
-            break;
-        }
-        case 'xb-tts:save-button-mode': {
-            const { showFloorButton, showFloatingButton } = payload;
-            const ok = await saveConfig({ showFloorButton, showFloatingButton });
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            if (ok) {
-                updateButtonVisibility(showFloorButton, showFloatingButton);
-                if (showFloorButton) {
-                    renderExistingMessageUIs();
+                if (Object.hasOwn(patch, 'showFloorButton') || Object.hasOwn(patch, 'showFloatingButton')) {
+                    updateButtonVisibility(config.showFloorButton, config.showFloatingButton);
+                    if (config.showFloorButton) renderExistingMessageUIs();
                 }
-                postToIframe(iframe, {
-                    type: 'xb-tts:button-mode-saved',
-                    payload: {
-                        showFloorButton: config.showFloorButton,
-                        showFloatingButton: config.showFloatingButton,
-                    },
-                });
             } else {
-                postToIframe(iframe, {
-                    type: 'xb-tts:button-mode-save-error',
-                    payload: {
-                        message: '显示设置保存失败',
-                        showFloorButton: config.showFloorButton,
-                        showFloatingButton: config.showFloatingButton,
-                    },
-                });
+                postToIframe(iframe, { type: 'xb-tts:config-save-error', payload: { message: '保存失败', requestId } });
             }
             break;
         }
@@ -1262,98 +884,56 @@ async function handleIframeMessage(ev) {
             else toastr.info(payload.message);
             break;
         case 'xb-tts:test-speak':
-            await handleTestSpeak(payload, iframe, messageEpoch);
+            await settingsPreview.start(payload, config, (type, result) => {
+                if (isCurrentLifecycle(messageEpoch)) postToIframe(iframe, { type: `xb-tts:${type}`, payload: result });
+            });
+            break;
+        case 'xb-tts:test-cancel':
+            stopSettingsPreview();
             break;
         case 'xb-tts:clear-queue':
+            abortBatches();
             player.clear();
             break;
-        case 'xb-tts:cache-refresh': {
-            const stats = await getCacheStatsSafe();
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            postToIframe(iframe, { type: 'xb-tts:cache-stats', payload: stats });
-            break;
-        }
-        case 'xb-tts:cache-clear-expired': {
-            const removed = await clearExpiredCache(config.volc.cacheDays || 7);
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            const stats = await getCacheStatsSafe();
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            postToIframe(iframe, { type: 'xb-tts:cache-stats', payload: stats });
-            postToIframe(iframe, { type: 'xb-tts:toast', payload: { type: 'success', message: `已清理 ${removed} 条` } });
-            break;
-        }
-        case 'xb-tts:cache-clear-all': {
-            await clearAllCache();
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            const stats = await getCacheStatsSafe();
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            postToIframe(iframe, { type: 'xb-tts:cache-stats', payload: stats });
-            postToIframe(iframe, { type: 'xb-tts:toast', payload: { type: 'success', message: '已清空全部' } });
+        case 'xb-tts:cache-action': {
+            const action = payload?.action;
+            if (!['refresh', 'clear-expired', 'clear-all'].includes(action)) return;
+            const result = { action };
+            try {
+                if (action === 'clear-expired') result.removed = await clearExpiredCache(config.cache.days);
+                if (action === 'clear-all') await clearAllCache();
+            } catch (error) {
+                console.error('[TTS] 清理缓存失败:', error);
+                result.failed = true;
+            }
+            try { result.stats = await getSettingsCacheStats(); }
+            catch (error) { console.warn('[TTS] 读取缓存统计失败:', error); }
+            if (isCurrentLifecycle(messageEpoch)) postToIframe(iframe, { type: 'xb-tts:cache-result', payload: result });
             break;
         }
     }
 }
 
-async function handleTestSpeak(payload, iframe, operationEpoch) {
-    try {
-        const { text, speaker, source, resourceId } = payload;
-        const testText = text || '你好，这是一段测试语音。';
-        
-        if (source === 'free') {
-            const { synthesizeFreeV1 } = await import('./tts-api.js');
-            if (!isCurrentLifecycle(operationEpoch)) return;
-            const { audioBase64 } = await synthesizeFreeV1({
-                text: testText,
-                voiceKey: speaker || FREE_DEFAULT_VOICE,
-                speed: normalizeSpeed(config.volc?.speechRate),
-            });
-            if (!isCurrentLifecycle(operationEpoch)) return;
-            
-            const byteString = atob(audioBase64);
-            const bytes = new Uint8Array(byteString.length);
-            for (let j = 0; j < byteString.length; j++) bytes[j] = byteString.charCodeAt(j);
-            const audioBlob = new Blob([bytes], { type: 'audio/mpeg' });
-            
-            player.enqueue({ id: 'test-' + Date.now(), audioBlob });
-            postToIframe(iframe, { type: 'xb-tts:test-done' });
-        } else {
-            if (!isAuthConfigured()) {
-                postToIframe(iframe, { 
-                    type: 'xb-tts:test-error', 
-                    payload: '请先配置 AppID 和 Access Token' 
-                });
-                return;
-            }
-            
-            const rid = resourceId || inferResourceIdBySpeaker(speaker);
-            const result = await synthesizeV3({
-                appId: config.volc.appId,
-                accessKey: config.volc.accessKey,
-                resourceId: rid,
-                speaker: speaker || config.volc.defaultSpeaker,
-                text: testText,
-                speechRate: speedToV3SpeechRate(config.volc.speechRate),
-                emotionScale: config.volc.emotionScale,
-            }, buildV3Headers(rid, config));
-            if (!isCurrentLifecycle(operationEpoch)) return;
-            
-            player.enqueue({ id: 'test-' + Date.now(), audioBlob: result.audioBlob });
-            postToIframe(iframe, { type: 'xb-tts:test-done' });
-        }
-    } catch (err) {
-        if (!isCurrentLifecycle(operationEpoch)) return;
-        postToIframe(iframe, { 
-            type: 'xb-tts:test-error', 
-            payload: err.message 
-        });
-    }
+function stopSettingsPreview() {
+    settingsPreview?.stop();
 }
 
 // ============ 初始化与清理 ============
 
-export async function initTts() {
-    if (moduleInitialized) return;
-    const initEpoch = lifecycleEpoch;
+export function initTts() {
+    const selected = getTtsProvider(extension_settings[EXT_ID]?.ttsProvider);
+    if (moduleInitialized || !selected) return;
+    if (!pendingInit) {
+        const job = initializeTts(selected, lifecycleEpoch).finally(() => { if (pendingInit === job) pendingInit = null; });
+        pendingInit = job;
+    }
+    return pendingInit;
+}
+
+async function initializeTts(selected, initEpoch) {
+    const implementation = await selected.load();
+    if (!isCurrentLifecycle(initEpoch)) return false;
+    backend = { ...implementation, settingsPath: ttsSettingsPath(selected) };
 
     try {
         await configSaveQueue.whenIdle();
@@ -1367,7 +947,16 @@ export async function initTts() {
     const ownership = createTtsPlaybackOwnership();
     playbackOwnership = ownership;
     player = new TtsPlayer({ ownership });
-    externalSpeech = createTtsExternalSynthesis({ isEnabled: isModuleEnabled, synthesize: synthesizeForExternal });
+    externalSpeech = createTtsExternalSynthesis({
+        isEnabled: isModuleEnabled,
+        synthesize: (text, options, purpose, onChunk) => implementation.synthesize(text, options, config,
+            purpose === 'preview' ? previewCache : cacheForCurrentRun(), purpose, onChunk),
+    });
+    settingsPreview = createSettingsPreview({
+        ownership, synthesize: externalSpeech.synthesize, pcmSampleRate: implementation.previewPcmSampleRate,
+        describeError: implementation.describeError,
+        enqueueLegacy: audioBlob => player.enqueue({ id: 'test-' + Date.now(), audioBlob }),
+    });
     initTtsPanelStyles();
     moduleInitialized = true;
     initMessageVoiceUi({ isEnabled: isModuleEnabled });
@@ -1385,12 +974,18 @@ export async function initTts() {
     });
 
     setPanelConfigHandlers({
-        getConfig: () => config,
+        getConfig: () => config && ({ ...implementation.playbackPreferences(config), autoSpeak: config.autoSpeak,
+            showFloorButton: config.showFloorButton, showFloatingButton: config.showFloatingButton }),
+        selectVoice: async speaker => {
+            const notice = implementation.changeVoiceNotice?.(config, speaker);
+            if (notice && !confirm(notice)) return false;
+            return saveConfig(implementation.voicePatch(speaker));
+        },
+        setSpeed: speed => saveConfig(implementation.speedPatch(speed)),
         saveConfig: (updates) => isCurrentLifecycle(initEpoch) ? saveConfig(updates) : Promise.resolve(false),
         openSettings: openSettings,
         clearQueue: (messageId) => {
             clearMessageFromQueue(messageId);
-            clearFreeQueueForMessage(messageId);
             
             const state = ensureMessageState(messageId);
             state.status = 'idle';
@@ -1413,7 +1008,7 @@ export async function initTts() {
             if (currentMessageId !== messageId) return false;
             return player.seek(seconds);
         },
-        setPlaybackRate: (rate) => player.setPlaybackRate(rate),
+        setPlaybackRate: (rate) => implementation.setLiveSpeed?.(player, rate),
     });
 
     initFloatingPanel();
@@ -1446,6 +1041,7 @@ export async function initTts() {
                 break;
                 
             case 'ended': {
+                if (msgState.error) { msgState.status = 'error'; break; }
                 // 检查是否是最后一个段落
                 const segIdx = typeof item?.segmentIndex === 'number' ? item.segmentIndex : -1;
                 const total = msgState.totalSegments || 1;
@@ -1532,48 +1128,16 @@ export async function initTts() {
             if (!isCurrentLifecycle(initEpoch) || !isModuleEnabled()) throw new Error('TTS 模块未启用');
             return ownership.register(interrupt);
         },
-        playTransient: playTransientVoice,
+        playTransient: (text, emotion, callbacks) => playTransientVoice(text, implementation.normalizeEmotion(emotion), callbacks),
         speak: async (text, options = {}) => {
-            if (!isModuleEnabled()) return;
-            
-            const mySpeakers = config.volc?.mySpeakers || [];
-            const resolved = options.speaker 
-                ? resolveSpeakerWithSource(options.speaker, mySpeakers, config.volc.defaultSpeaker)
-                : { value: config.volc.defaultSpeaker, source: getVoiceSource(config.volc.defaultSpeaker) };
-            
-            if (resolved.source === 'free') {
-                const { synthesizeFreeV1 } = await import('./tts-api.js');
-                const { audioBase64 } = await synthesizeFreeV1({
-                    text,
-                    voiceKey: resolved.value,
-                    speed: normalizeSpeed(config.volc?.speechRate),
-                    emotion: options.emotion || null,
-                });
-                
-                const byteString = atob(audioBase64);
-                const bytes = new Uint8Array(byteString.length);
-                for (let j = 0; j < byteString.length; j++) bytes[j] = byteString.charCodeAt(j);
-                const audioBlob = new Blob([bytes], { type: 'audio/mpeg' });
-                
-                player.enqueue({ id: 'manual-' + Date.now(), audioBlob, text });
-            } else {
-                if (!isAuthConfigured()) {
-                    toastr?.error?.('请先配置鉴权 API');
-                    return;
-                }
-                
-                const resourceId = options.resourceId || resolved.resourceId || inferResourceIdBySpeaker(resolved.value);
-                const result = await synthesizeV3({
-                    appId: config.volc.appId,
-                    accessKey: config.volc.accessKey,
-                    resourceId,
-                    speaker: resolved.value,
-                    text,
-                    speechRate: speedToV3SpeechRate(config.volc.speechRate),
-                    ...options,
-                }, buildV3Headers(resourceId, config));
-                
-                player.enqueue({ id: 'manual-' + Date.now(), audioBlob: result.audioBlob, text });
+            if (!isCurrentLifecycle(initEpoch) || !isModuleEnabled()) return;
+            try {
+                const audioBlob = await externalSpeech.synthesize(text, options, 'manual');
+                if (isCurrentLifecycle(initEpoch)) player.enqueue({ id: 'manual-' + Date.now(), audioBlob, text });
+            } catch (error) {
+                if (!isCurrentLifecycle(initEpoch)) return;
+                if (error.code === 'not_configured') toastr?.error?.(error.message);
+                else throw error;
             }
         },
     };
@@ -1584,7 +1148,7 @@ export async function initTts() {
 
 const publicTtsApi = {
     isEnabled: isModuleEnabled,
-    getVoices: () => readTtsVoices(config),
+    getVoices: () => getTtsProvider(extension_settings[EXT_ID]?.ttsProvider)?.publicVoices(config) ?? unconfiguredTtsVoices(),
     async synthesize(text, options) {
         if (!externalSpeech || !isModuleEnabled()) throw new MediaApiError('disabled');
         return externalSpeech.synthesize(text, options);
@@ -1595,76 +1159,10 @@ export function installTtsPublicApi() {
     window.xiaobaixTts = publicTtsApi;
 }
 
-async function synthesizeForExternal(text, options = {}) {
-    if (!isModuleEnabled()) {
-        throw new Error('TTS 模块未启用');
-    }
-
-    const snapshot = structuredClone(config);
-    const request = prepareTtsRequest(snapshot, text, options);
-    const signal = options.signal;
-    if (request.providerMode === 'free') {
-        return await synthesizeFreeBlob(request.text, request.speaker, request.emotion, signal, request.speed, options.onProgress);
-    }
-    return await synthesizeAuthBlob({ ...request, signal, onProgress: options.onProgress }, snapshot);
-}
-
-async function synthesizeFreeBlob(text, voiceKey, emotion, signal, speed, onProgress) {
-    const freeSpeed = normalizeSpeed(speed);
-
-    const cacheParams = {
-        providerMode: 'free',
-        text,
-        speaker: voiceKey,
-        freeSpeed,
-        emotion: emotion || '',
-    };
-
-    const cacheHit = await tryLoadLocalCache(cacheParams);
-    signal?.throwIfAborted();
-    if (cacheHit?.entry?.blob) {
-        onProgress?.({ state: 'cached' });
-        return cacheHit.entry.blob;
-    }
-
-    const { synthesizeFreeV1 } = await import('./tts-api.js');
-    onProgress?.({ state: 'generating' });
-    const { audioBase64 } = await synthesizeFreeV1({ text, voiceKey, speed: freeSpeed, emotion: emotion || null }, { signal });
-    signal?.throwIfAborted();
-
-    const byteString = atob(audioBase64);
-    const bytes = new Uint8Array(byteString.length);
-    for (let j = 0; j < byteString.length; j++) bytes[j] = byteString.charCodeAt(j);
-    const blob = new Blob([bytes], { type: 'audio/mpeg' });
-    onProgress?.({ state: 'complete', receivedBytes: blob.size });
-
-    const cacheKey = buildCacheKey(cacheParams);
-    storeLocalCache(cacheKey, blob, { text: text.slice(0, 200), textLength: text.length, speaker: voiceKey, resourceId: 'free' }).catch(reportCacheWriteFailure);
-
-    return blob;
-}
-
-async function synthesizeAuthBlob(params, snapshot) {
-    const { signal, resourceId, text, speaker } = params;
-    const headers = buildV3Headers(resourceId, snapshot);
-    const cacheHit = await tryLoadLocalCache(params);
-    signal?.throwIfAborted();
-    if (cacheHit?.entry?.blob) {
-        params.onProgress?.({ state: 'cached' });
-        return cacheHit.entry.blob;
-    }
-
-    const result = await synthesizeV3(params, headers);
-    signal?.throwIfAborted();
-
-    const cacheKey = buildCacheKey(params);
-    storeLocalCache(cacheKey, result.audioBlob, { text: text.slice(0, 200), textLength: text.length, speaker, resourceId, usage: result.usage || null }).catch(reportCacheWriteFailure);
-
-    return result.audioBlob;
-}
-
 export function cleanupTts() {
     lifecycleEpoch++;
+    pendingInit = null;
+    abortBatches();
     moduleInitialized = false;
     externalSpeech?.dispose();
     externalSpeech = null;
@@ -1676,7 +1174,8 @@ export function cleanupTts() {
     events.cleanup();
     afterAiGateDispose?.();
     afterAiGateDispose = null;
-    clearAllFreeQueues();
+    backend?.clearQueues?.();
+    backend = null;
     cleanupMessageVoiceUi();
     cleanupNovelDrawObserver();
     cleanupDirectiveObserver();
@@ -1687,6 +1186,7 @@ export function cleanupTts() {
     }
 
     closeSettings();
+    settingsPreview = null;
     removeAllTtsPanels();
     destroyFloatingPanel();
 

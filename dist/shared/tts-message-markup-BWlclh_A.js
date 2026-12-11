@@ -1,0 +1,1 @@
+function o(){return/\[tts:([^\]]*)\]/gi}function a(){return/\[(?:voice|语音)\s*:([^\]]+)\]/gi}function g(i,n){return String(i||"").replace(a(),(r,e)=>{const t=e.indexOf(":"),c=t<0?"":e.slice(0,t).trim().toLowerCase(),s=(t<0?e:e.slice(t+1)).trim();return s?n(s,c,r):r})}export{o as n,g as r,a as t};

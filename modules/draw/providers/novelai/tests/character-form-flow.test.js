@@ -727,3 +727,56 @@ test('Vibe selection and late encoding survive an intervening page refresh', asy
     assert.equal(saved.encodings['v4-5full@0.30'], undefined);
     assert.equal(document.querySelector('.nd-vibe-badge').disabled, false);
 });
+
+// Credential boundary: editing an endpoint is not permission to send its key to NovelAI.
+test('account balance only queries after an explicit refresh of a saved official connection', async t => {
+    await bootPage();
+    const calls = [];
+    let reply = { trainingStepsLeft: { fixedTrainingStepsLeft: 420, purchasedTrainingSteps: 0 } };
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        calls.push({ url, authorization: options.headers.Authorization, redirect: options.redirect });
+        return new Response(JSON.stringify(reply));
+    });
+    const loadConnection = (apiBaseUrl, apiKey) => window.dispatchEvent(Object.assign(new window.Event('message'), {
+        origin: window.location.origin, source: window.parent,
+        data: { source: 'LittleWhiteBox-NovelDraw', type: 'INIT_DATA', settings: { apiBaseUrl, apiKey } },
+    }));
+    const address = document.getElementById('nd_api_base_url');
+    const key = document.getElementById('nd_api_key');
+    const refresh = document.getElementById('nd_account_refresh');
+    const edit = (field, value) => {
+        field.value = value;
+        for (const type of ['input', 'change']) field.dispatchEvent(new window.Event(type));
+    };
+
+    loadConnection('https://proxy.example/v1', 'mock-proxy-key');
+    click(document.querySelector('.nav-item[data-view="api"]'));
+    edit(address, '');
+    assert.equal(calls.length, 0, 'clearing an unsaved address never sends the third-party key');
+    click(refresh);
+    assert.equal(calls.length, 0);
+
+    loadConnection('', 'mock-official-key');
+    assert.equal(calls.length, 0, 'loading saved official settings does not query automatically');
+    edit(key, 'mock-unsaved-key');
+    click(refresh);
+    assert.equal(calls.length, 0, 'unsaved credentials cannot be sent even on a refresh event');
+    edit(key, 'mock-official-key');
+    click(refresh);
+    await flush();
+    assert.deepEqual(calls, [{
+        url: 'https://image.novelai.net/user/subscription',
+        authorization: 'Bearer mock-official-key',
+        redirect: 'error',
+    }]);
+    const balance = document.getElementById('nd_account_anlas');
+    assert.equal(balance.textContent, '420');
+    reply = { tier: 3 };
+    click(refresh);
+    await flush();
+    assert.doesNotMatch(balance.textContent, /\d/);
+    reply = { trainingStepsLeft: { fixedTrainingStepsLeft: 0, purchasedTrainingSteps: 0 } };
+    click(refresh);
+    await flush();
+    assert.equal(balance.textContent, '0');
+});

@@ -3,57 +3,88 @@ pre:has(+ .xiaobaix-iframe) {
     display: none;
 }
 
-/* ==================== 循环任务样式 ==================== */
-.task-container {
-    margin-top: 10px;
-    margin-bottom: 10px;
+/* 扩展设置：布局随酒馆面板宽度，颜色随当前主题。 */
+.littlewhitebox { --lwb-line: var(--SmartThemeBorderColor); --lwb-inset: clamp(6px, 3%, 16px); min-width: 0; }
+.littlewhitebox [hidden] { display: none !important; }
+.littlewhitebox :is(button, summary, select, label:has(input[type="checkbox"])) { cursor: pointer; }
+.littlewhitebox button { font: inherit; color: inherit; }
+.littlewhitebox :is(.lwb-link,.lwb-scopes button) { background: transparent; border: 0; }
+.lwb-link, .lwb-check, .lwb-row, .lwb-actions, .lwb-foot, .littlewhitebox-setting-row { display: flex; align-items: center; }
+.littlewhitebox input[role="switch"] {
+    --lwb-switch-thumb: #fff;
+    appearance: none;
+    box-sizing: border-box;
+    width: 36px;
+    height: 20px;
+    padding: 0 1px;
+    border: 1px solid #777;
+    border-radius: 999px;
+    background: #5b5e64 radial-gradient(circle, var(--lwb-switch-thumb) 7.5px, transparent 8px) 0% center / 16px 16px no-repeat;
+    background-origin: content-box;
+    outline: none;
+    box-shadow: none;
+    filter: none;
 }
-
-.task-container:empty::after {
-    content: "No tasks found";
-    font-size: 0.95em;
-    opacity: 0.7;
-    display: block;
-    text-align: center;
+.littlewhitebox input[role="switch"]::before { content: none; }
+.littlewhitebox input[role="switch"]:checked {
+    --lwb-switch-thumb: #17191d;
+    background-color: #fafafa;
+    background-position: 100% center;
 }
-
-.task-item {
-    align-items: center;
-    border: 1px solid var(--SmartThemeBorderColor);
-    border-radius: 10px;
-    padding: 0 5px;
-    margin-top: 1px;
-    margin-bottom: 1px;
+@media (prefers-reduced-motion: no-preference) {
+    .littlewhitebox input[role="switch"] { transition: background-position .15s ease-out; }
 }
-
-.task-item:has(.disable_task:checked) .task_name {
-    text-decoration: line-through;
-    filter: grayscale(0.5);
+@media (forced-colors: active) {
+    .littlewhitebox input[role="switch"] { appearance: auto; }
 }
-
-.task_name {
-    font-weight: normal;
-    color: var(--SmartThemeEmColor);
-    font-size: 0.9em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.drag-handle {
-    cursor: grab;
-    color: var(--SmartThemeQuoteColor);
-    margin-right: 8px;
-    user-select: none;
-}
-
-.drag-handle:active {
-    cursor: grabbing;
-}
-
-.checkbox {
-    align-items: center;
-}
+.littlewhitebox :is(button,summary,select,input):focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.lwb-check { gap: 6px; min-height: 38px; margin: 0; white-space: nowrap; }
+.littlewhitebox input[type="checkbox"] { margin: 0; flex: none; }
+.lwb-end, #xiaobaix_xposition_btn { margin-inline-start: auto; }
+.littlewhitebox .lwb-link, .lwb-foot a { padding: 3px 4px; min-height: 36px; font-size: .88em; text-decoration: none; gap: 5px; white-space: nowrap; }
+.littlewhitebox :is(.lwb-link,.lwb-foot a):hover { text-decoration: underline; }
+.lwb-apps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding: 8px 0 3px; }
+.littlewhitebox .menu_button { width: auto; margin: 0; }
+.lwb-apps .menu_button { min-height: 40px; padding: 3px; white-space: nowrap; }
+.lwb-master-row, .lwb-foot { padding: 2px var(--lwb-inset); }
+.lwb-foot { font-size: .9em; }
+.lwb-group, .lwb-foot { border-top: 1px solid var(--lwb-line); }
+.lwb-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 45px; padding: 5px var(--lwb-inset); font-weight: 600; list-style: none; }
+.lwb-group > summary::-webkit-details-marker { display: none; }
+.lwb-group > summary::after { content: ""; width: .45em; height: .45em; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-right: 3px; opacity: .75; }
+.lwb-group[open] > summary { background: var(--black30a); box-shadow: inset 2px 0 currentColor; }
+.lwb-group[open] > summary::after { transform: rotate(45deg); }
+.lwb-body { padding: 2px var(--lwb-inset) 8px calc(var(--lwb-inset) + 4px); min-width: 0; }
+.lwb-row, .lwb-body .littlewhitebox-setting-row { gap: 7px; min-height: 41px; flex-wrap: nowrap; }
+.lwb-row + .lwb-row, .lwb-body .littlewhitebox-setting-row { border-top: 1px solid color-mix(in srgb, var(--lwb-line) 55%, transparent); }
+.lwb-row.lwb-divider { margin-top: 5px; border-top: 1px solid var(--lwb-line); }
+.lwb-row > label, .lwb-body .littlewhitebox-setting-row label { white-space: nowrap; margin-block: 0; }
+.lwb-row .text_pole { width: auto; min-width: 0; margin: 0; flex: 0 1 auto; min-height: 31px; }
+.lwb-row input[type="number"] { width: 4em; }
+.lwb-row .lwb-end { margin-inline-start: auto; }
+.lwb-row .lwb-link::after { content: "›"; }
+.lwb-body:not(:has(#xiaobaix_template_enabled:checked:enabled)) :is(#open_template_editor,#template_character_status),
+.lwb-body:not(:has(#xiaobaix_ena_planner_enabled:checked:enabled)) #xiaobaix_ena_planner_open_settings { display: none; }
+.lwb-note { margin: 4px 0 8px; font-size: .85em; opacity: .8; overflow-wrap: anywhere; }
+.lwb-foot { justify-content: space-between; }
+.lwb-foot a { display: inline-flex; align-items: center; color: inherit; }
+.lwb-task-work { min-width: 0; margin: 0; padding: 0; border: 0; }
+.lwb-task-work:disabled, .littlewhitebox button:disabled { opacity: .55; }
+.lwb-scopes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 3px; margin: 4px 0 8px; background: var(--black30a); border-radius: 6px; }
+.lwb-scopes button { min-height: 34px; border-radius: 5px; }
+.lwb-scopes button[aria-pressed=true] { background: var(--SmartThemeBlurTintColor); box-shadow: inset 0 0 0 1px var(--lwb-line); font-weight: bold; }
+.lwb-scopes span { opacity: .75; font-size: .85em; }
+.lwb-actions { gap: 6px; flex-wrap: wrap; }
+.lwb-task-work .task-container { margin: 4px 0 10px; }
+.lwb-task-work .task-container:empty::after { content: "暂无任务"; font-size: .9em; opacity: .7; }
+.lwb-task-work .task-item { display: grid; grid-template-columns: auto auto minmax(0,1fr) auto auto; align-items: center; gap: 5px; border-top: 1px solid var(--lwb-line); }
+.lwb-task-work .task_name { overflow-wrap: anywhere; font-size: .9em; }
+.task-item:has(.task-enabled:not(:checked)) .task_name { opacity: .65; text-decoration: line-through; }
+.lwb-task-work .drag-handle { cursor: grab; opacity: .65; }
+.lwb-task-more { display: contents; }
+.lwb-task-more summary { display: flex; align-items: center; min-height: 36px; cursor: pointer; font-size: .88em; }
+.lwb-task-more > .lwb-actions { grid-column: 1 / -1; justify-content: flex-end; padding: 0 2px 5px; }
+.task-item:first-child .move_task_up, .task-item:last-child .move_task_down { display: none; }
 
 .task_editor {
     width: 100%;
@@ -77,41 +108,6 @@ pre:has(+ .xiaobaix-iframe) {
     text-align: left;
 }
 
-input.disable_task {
-    display: none !important;
-}
-
-.task-toggle-off {
-    cursor: pointer;
-    opacity: 0.5;
-    filter: grayscale(0.5);
-    transition: opacity 0.2s ease-in-out;
-}
-
-.task-toggle-off:hover {
-    opacity: 1;
-    filter: none;
-}
-
-.task-toggle-on {
-    cursor: pointer;
-}
-
-.disable_task:checked~.task-toggle-off {
-    display: block;
-}
-
-.disable_task:checked~.task-toggle-on {
-    display: none;
-}
-
-.disable_task:not(:checked)~.task-toggle-off {
-    display: none;
-}
-
-.disable_task:not(:checked)~.task-toggle-on {
-    display: block;
-}
 
 /* ==================== 沉浸式显示模式样式 ==================== */
 body.immersive-mode #chat {

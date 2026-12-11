@@ -9,7 +9,7 @@
 ## 启用功能
 
 1. 打开 **扩展设置 → 小白X**，确认 `启用小白X` 已勾选。
-2. 在 [小白助手的 API 配置](assistant.md#api-配置) 里配好 `主助手 API`；要用副 API，再配好 `分身 API`；要联网，再选好 `联网渠道（全局）` 并填 Key。
+2. 在 [小白助手的 API 配置](assistant.md#api-配置) 里，填写并保存脚本要用的 API 表单；也可以从预设填入。要联网，再选好 `联网渠道（全局）` 并填 Key。
 3. 在脚本里用 `window.xiaobaixAgent`。
 
 ## 查看配置状态
@@ -18,7 +18,8 @@
 const agent = window.xiaobaixAgent;
 const status = await agent.getStatus();
 // { enabled, main: { configured, provider, model },
-//   delegate: { configured, provider, model }, web: { configured, provider } }
+//   delegate: { configured, provider, model }, logistics: { configured, provider, model },
+//   web: { configured, provider } }
 ```
 
 - 只读本地配置，不测试连接，不产生模型请求。
@@ -40,10 +41,10 @@ try {
 
 | 参数 | 说明 |
 | --- | --- |
-| `api` | `'main'` 使用主助手 API；`'delegate'` 使用分身 API（只是换一套配置，不会启动分身助手） |
+| `api` | `'main'` 使用主 API（默认）；`'delegate'` 使用分身 API；`'logistics'` 使用后勤 API。这里仅选择配置。 |
 | `signal` | 取消整个会话 |
 
-- 分身 API 必须单独配好；没配时会报错，不会自动改用主 API。
+- 所选 API 未配置时会直接报错，不会切到其他 API。
 - 建立会话时会记下当时的整套配置。之后改设置只影响新会话，不会在工具循环中途换模型。
 - 会话不保存聊天记录，每次 `chat` 都要传入完整历史。
 - 一个会话同一时间只能有一次请求；多个会话可以并行。
@@ -124,7 +125,7 @@ async function runTask({ api = 'main', systemPrompt, initialMessages, tools,
 
 ## 联网
 
-联网使用 `联网渠道（全局）` 的配置，主、副 API 共用。模型不会自动获得联网工具，给不给、执行哪个，都由你决定。
+三种 API 共用 `联网渠道（全局）` 的配置。模型不会自动获得联网工具，给不给、执行哪个，都由你决定。
 
 ### 在会话里联网
 

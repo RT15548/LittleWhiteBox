@@ -1,4 +1,5 @@
 import { diagnostic } from '../engine/diagnostics.js';
+import { AGENT_API_LABELS, AGENT_API_COPY } from '../../../agent-core/api-roles.js';
 import { UPDATE_BUTTONS } from '../../shared/update-buttons.js';
 import { EXTENSION_COPY } from '../extensions/copy.js';
 import { fieldName } from '../definition/schema-fields.js';
@@ -51,7 +52,7 @@ export const COPY = {
     comparisonSymbols: { eq: '=', ne: '≠', lt: '<', lte: '≤', gt: '>', gte: '≥' },
     sourceGroup: (name: string, count: number) => `${name} · ${count} 项`,
     restoredChanges: '恢复的变化',
-    pluginUpdate: '更新方式', auto: '回复后自动更新', model: '更新模型',
+    pluginUpdate: '更新方式', auto: '回复后自动更新', model: AGENT_API_COPY.execution,
     updateModes: { before: '回复前更新', after: '回复后更新', both: '回复前＋回复后更新' },
     cardUpdateMode: (mode: string) => `这张卡使用${mode}。`,
     beforeAuto: '回复前由卡的规则自动执行。',
@@ -66,7 +67,7 @@ export const COPY = {
     beforeEdited: '这条消息改过了，仍保留原结算。要按新内容计算，请点「重新结算」。',
     messageEdited: '消息已修改', retryCalculation: '重试结算',
     settle: '手动结算', unsettled: '未结算', recompute: '重新结算', skipBefore: '跳过结算',
-    sources: { main: '小白助手 · 主助手 API', delegate: '小白助手 · 分身 API' },
+    sources: AGENT_API_LABELS,
     undoReply: '撤销结算',
     recomputeConfirm: '重新结算将撤销本条及之后的全部变量变化，旧 AI 结算结果不再保留。继续吗？',
     undoConfirm: '将撤销本条及之后的全部变量变化。继续吗？',
@@ -89,7 +90,8 @@ export const COPY = {
     modelErrors: {
         AGENT_PROVIDER_ERROR: '模型服务返回错误，请检查供应商或中转服务。',
         AGENT_NOT_CONFIGURED: '小白助手当前 API 没有选模型，请先在助手设置里选好模型。',
-        AGENT_DELEGATE_NOT_CONFIGURED: '变量更新设为使用分身 API，但分身 API 还没配置。',
+        AGENT_DELEGATE_NOT_CONFIGURED: AGENT_API_COPY.missing('delegate'),
+        AGENT_LOGISTICS_NOT_CONFIGURED: AGENT_API_COPY.missing('logistics'),
         AGENT_DISABLED: '小白X 已关闭，无法更新变量。',
         AGENT_RESPONSE_REFUSED: '模型拒绝了这次更新请求，本次变量没有生效。',
     },

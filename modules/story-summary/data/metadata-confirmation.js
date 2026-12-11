@@ -14,17 +14,34 @@ export class MetadataConfirmationError extends Error {
     }
 }
 
-/** SillyTavern's saveMetadata can swallow a failed save. Read only the captured chat target. */
-export function createMetadataConfirmation(context, headers, fetcher = fetch) {
+export function savedChatReader(context, headers, fetcher = fetch, groupMetadata) {
     const character = context.characters?.[context.characterId];
     const group = context.groupId != null;
     const endpoint = group ? '/api/chats/group/get' : '/api/chats/get';
-    const body = group ? { id: context.chatId } : {
-        ch_name: character?.name, file_name: character?.chat, avatar_url: character?.avatar,
+    const body = group ? { id: context.hostChatId ?? context.chatId } : {
+        ch_name: character?.name, file_name: context.hostChatId ?? character?.chat, avatar_url: character?.avatar,
     };
     if (!context.chatId || (!group && (!body.file_name || !body.avatar_url))) {
         throw new MetadataConfirmationError('metadata_target_unavailable');
     }
+    return async signal => {
+        const response = await fetcher(endpoint, { method: 'POST', headers: headers(), cache: 'no-store', body: JSON.stringify(body), signal });
+        if (!response.ok) throw Object.assign(new Error('metadata_read_http'), { code: 'metadata_read_http', status: response.status });
+        const data = await response.json();
+        // ST 1.14 group files have no header; the group owns the metadata.
+        // An empty array can also mean a missing file and is never evidence.
+        if (group && groupMetadata && Array.isArray(data) && data.length && typeof data[0]?.mes === 'string') {
+            return [{ chat_metadata: groupMetadata }, ...data];
+        }
+        if (!Array.isArray(data) || !data[0]?.chat_metadata || typeof data[0].chat_metadata !== 'object'
+            || Array.isArray(data[0].chat_metadata) || Object.hasOwn(data[0], 'mes')) throw Object.assign(new Error('metadata_read_invalid'), { code: 'metadata_read_invalid' });
+        return data;
+    };
+}
+
+/** SillyTavern's saveMetadata can swallow a failed save. Read only the captured chat target. */
+export function createMetadataConfirmation(context, headers, fetcher = fetch) {
+    const read = savedChatReader(context, headers, fetcher);
     return async function confirm(expected, previous = null, loadedPrevious = null, { timeoutMs = METADATA_CONFIRMATION_TIMEOUT_MS, savePending = () => false, normalize = value => value } = {}) {
         let lastError;
         const readBack = async signal => {
@@ -33,12 +50,8 @@ export function createMetadataConfirmation(context, headers, fetcher = fetch) {
                 throwIfSignalAborted(signal);
                 try {
                     lastError = undefined;
-                    const response = await fetcher(endpoint, { method: 'POST', headers: headers(), cache: 'no-store', body: JSON.stringify(body), signal });
+                    const data = await read(signal);
                     throwIfSignalAborted(signal);
-                    if (!response.ok) throw Object.assign(new Error('metadata_read_http'), { code: 'metadata_read_http', status: response.status });
-                    const data = await response.json();
-                    throwIfSignalAborted(signal);
-                    if (!Array.isArray(data) || !data[0]?.chat_metadata) throw Object.assign(new Error('metadata_read_invalid'), { code: 'metadata_read_invalid' });
                     const extension = data[0].chat_metadata.extensions?.[EXT_ID] || {};
                     const persisted = Object.fromEntries(Object.keys(expected).map(key => [key, extension[key]]));
                     const actual = normalize(persisted);

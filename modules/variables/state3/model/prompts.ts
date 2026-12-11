@@ -1,13 +1,13 @@
-import { getTools } from './tools.js';
+import { getTools, SUBMIT_TOOL } from './tools.js';
 import { buildUpdateView } from './views.js';
 import { buildHandoff } from '../../updater/handoff.js';
 import type { Compiled, Json, JsonObject, UpdateStage } from '../types.js';
 import type { AgentChatInput } from '../../../agent-core/public-api.js';
 import { activeTools, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 
-export function buildUpdateTask(compiled: Compiled, state: Json, context: unknown, stage: UpdateStage = 'after'): AgentChatInput {
+export function buildUpdateTask(compiled: Compiled, state: Json, context: unknown, stage: UpdateStage = 'after', simple?: { example?: JsonObject }): AgentChatInput {
     const custom = activeTools(compiled.bundle, stage);
-    return buildHandoff({
+    const task = buildHandoff({
         systemPrompt: [
             '# Task',
             stage === 'before'
@@ -46,9 +46,11 @@ export function buildUpdateTask(compiled: Compiled, state: Json, context: unknow
             '- reason: for numeric changes and judgement calls, name the event in the passage that supports it. Plain factual updates go without one.',
             '- old: only when the prior value explains the change, as that single value rather than a copied object or array.',
         ].join('\n'),
-        tools: [...getTools(compiled, stage),
+        tools: [...getTools(compiled, stage, Boolean(simple)),
             ...custom.map(([name, entry]) => ({ type: 'function' as const, function: { name, description: entry.description, parameters: entry.parameters as JsonObject } }))],
     });
+    const example = simple?.example;
+    return example ? { ...task, simpleNative: { examples: { [SUBMIT_TOOL]: example } } } : task;
 }
 
 export function beforeProsePrompt(outcome: unknown): string {

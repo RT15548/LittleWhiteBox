@@ -419,11 +419,17 @@ context.saveMetadataDebounced();
 
 `getVoices()` 返回 `{ voices, defaultVoice }`。每个音色有 `id`、`name`、`source`（`free` 试用音色／`auth` 鉴权音色）和 `available`（当前是否可用）。把音色 id 填进 `options.speaker` 即可。
 
+Fish Audio 返回已收藏的音色；`defaultVoice` 为空时使用 Fish 的服务默认音色。Fish 支持 `speaker`（音色 ID）、`model`、`format`（`mp3` 或 `wav`）、`speed`（0.5–2）、`language`、`emotion` 和 `contextTexts`。火山引擎专属字段只适用于豆包。
+
+Gemini 返回已收藏的音色。合成用当前设置的 API 地址，支持 `speaker`（音色 ID，省略时用默认音色）、`model`、`format: 'wav'`（默认）、`speed`（0.5–2，作为演绎要求）、`language`、`emotion` 和 `contextTexts`。
+
 两份示例都用 `URL.createObjectURL(blob)` 生成可供 img／audio 使用的临时地址，在替换结果或离开页面时用 `URL.revokeObjectURL(url)` 释放。离开页面后，晚到的结果不会再显示。不要刚显示就释放，否则图片或音频可能还没加载完。
 
 ### 语音参数
 
-试用音色只支持 `speaker`、`emotion`、`speed`、`signal`、`onProgress`。鉴权音色支持下面全部选项；能不能用某个情绪、语言或格式，还取决于选用的音色和模型。
+试用音色只支持 `speaker`、`emotion`、`speed`、`signal`、`onProgress`。豆包 1.0 / 2.0 支持下表的选项；具体情绪、语种和格式取决于音色和模型。
+
+豆包 3.0 另外支持 `resourceId`（手动选择 3.0 时用 `doubao-seed-tts-3.0`）、`model`、`format`、`sampleRate`、`speechRate`、`contextTexts`、`language` / `explicitLanguage`、`disableMarkdownFilter` 和 `postProcessPitch`。音频格式为 `mp3`、`pcm` 或 `ogg_opus`（固定 48000 Hz）；单次最多 10,000 字符。3.0 的 `contextTexts` 用来描述本次朗读的语气，旧版专属选项会返回 `unsupported_field`。
 
 | options 字段 | 类型与含义 |
 | --- | --- |

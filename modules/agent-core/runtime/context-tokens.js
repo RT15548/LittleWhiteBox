@@ -1,4 +1,6 @@
 import { getHostRequestHeaders } from '../../../shared/host-request-headers.js';
+import { NATIVE_SIMPLE, isToolModeProvider } from '../provider-resolution.js';
+import { projectSimpleNativeTools, simpleNativeReplayCalls } from '../adapters/simple-native-tools.js';
 import {
     getLastUserMessageIndex,
     shouldPreserveHistoricalReasoning,
@@ -41,7 +43,7 @@ function googleReplayForCounting(contents) {
 
 function buildTokenCounterMessages(messages = [], tools = [], providerConfig = {}) {
     const preserveHistoricalReasoning = shouldPreserveHistoricalReasoning(providerConfig, tools);
-    const nativeReplay = ['openai-compatible', 'sillytavern-openai-compatible'].includes(providerConfig.provider)
+    const nativeReplay = isToolModeProvider(providerConfig.provider)
         && !(providerConfig.toolMode === 'tagged-json' && tools.length);
     const lastUserIndex = getLastUserMessageIndex(messages);
     return messages.map((message, index) => {
@@ -70,8 +72,9 @@ function buildTokenCounterMessages(messages = [], tools = [], providerConfig = {
             }).filter(Boolean).join('\n')
             : (message.content || '');
 
-        if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
-            const toolCalls = message.tool_calls.map((toolCall) => JSON.stringify({
+        const replayCalls = (nativeReplay && simpleNativeReplayCalls(payload)) || message.tool_calls;
+        if (message.role === 'assistant' && Array.isArray(replayCalls) && replayCalls.length) {
+            const toolCalls = replayCalls.map((toolCall) => JSON.stringify({
                 id: toolCall.id,
                 name: toolCall.function?.name || '',
                 arguments: toolCall.function?.arguments || '{}',
@@ -105,11 +108,13 @@ export function estimateMessageTokenCosts(messages, tools, providerConfig) {
 }
 
 export function buildTokenCounterPayload(messages = [], tools = [], providerConfig = {}) {
+    const wireTools = isToolModeProvider(providerConfig.provider) && providerConfig.toolMode === NATIVE_SIMPLE
+        ? projectSimpleNativeTools(tools) : tools;
     return [
         ...buildTokenCounterMessages(messages, tools, providerConfig),
         {
             role: 'system',
-            content: tools.length ? `TOOLS\n${JSON.stringify(tools)}` : '',
+            content: wireTools.length ? `TOOLS\n${JSON.stringify(wireTools)}` : '',
         },
     ].filter((message) => message.content || message.reasoning_content);
 }

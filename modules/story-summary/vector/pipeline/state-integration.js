@@ -7,7 +7,7 @@ import { buildRAggregateText } from './state-vector-input.js';
 import { isL0FloorDeferred } from './l0-eligibility.js';
 import { isUserHidden } from '../../data/message-visibility.js';
 import { inputDigest } from '../utils/vector-input-digest.js';
-import { getContext } from '../../../../../../../extensions.js';
+import { getContext } from '../../data/memory-context.js';
 import { xbLog } from '../../../../core/debug-core.js';
 import {
     saveStateVectors,
@@ -41,6 +41,8 @@ import {
     selectMissingStateVectorAtoms,
 } from './state-vector-policy.js';
 
+import { getMemorySourceEnd } from '../../data/memory-source-end.js';
+
 const MODULE_ID = 'state-integration';
 
 // ★ 并发配置
@@ -66,7 +68,7 @@ export function initStateIntegration() {
 
 export async function getAnchorStats() {
     const { chat } = getContext();
-    return summarizeL0Floors(chat, getL0Index().byFloor);
+    return summarizeL0Floors(chat, getL0Index().byFloor, getMemorySourceEnd(chat));
 }
 
 // ============================================================================
@@ -140,10 +142,12 @@ async function incrementalExtractAtomsInner(chatId, chat, onProgress, options, d
         return { built: 0, failed: 0, llmFailed: 0, vectorFailed: 0, cancelled: true, stale: false };
     }
 
+    const endFloor = getMemorySourceEnd(chat);
     const pendingPairs = [];
     const queuedFloors = new Set();
 
     const tryQueueFloor = (i) => {
+        if (i > endFloor) return;
         const msg = chat[i];
         if (!msg || msg.is_user || isUserHidden(msg) || queuedFloors.has(i) || isL0FloorDeferred(chat, i)) return;
 
@@ -370,7 +374,9 @@ async function collectL0VectorBuildState(chatId, options = {}) {
         };
     }
 
-    const missingAtoms = selectMissingStateVectorAtoms(atoms, stateVectors, fingerprint);
+    const endFloor = getMemorySourceEnd(getContext().chat);
+    const held = new Set(meta?.legacyHeld?.states);
+    const missingAtoms = selectMissingStateVectorAtoms(atoms.filter(atom => atom.floor <= endFloor && !held.has(atom.atomId)), stateVectors, fingerprint);
     return {
         success: true,
         missing: missingAtoms.length,

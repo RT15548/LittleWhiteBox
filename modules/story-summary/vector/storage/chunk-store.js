@@ -15,6 +15,8 @@ import {
     clearRecallRuntime,
 } from '../runtime/runtime.js';
 import { assertFiniteVector } from './vector-validation.js';
+import { chunkIdFloor } from '../utils/chunk-id.js';
+export { makeChunkId } from '../utils/chunk-id.js';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 工具函数
@@ -26,10 +28,6 @@ export function float32ToBuffer(arr) {
 
 export function bufferToFloat32(buffer) {
     return new Float32Array(buffer);
-}
-
-export function makeChunkId(floor, chunkIdx) {
-    return `c-${floor}-${chunkIdx}`;
 }
 
 export function hashText(text) {
@@ -45,7 +43,12 @@ export function hashText(text) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function getMeta(chatId) {
-    return await metaTable.get(chatId) || {
+    const meta = await metaTable.get(chatId);
+    if (meta?.legacyHeld) {
+        const held = meta.legacyHeld;
+        return { ...meta, legacyHeld: Object.fromEntries(['chunks', 'states', 'events'].map(kind => [kind, held[kind].map(row => row.id)])) };
+    }
+    return meta || {
         chatId,
         fingerprint: null,
         lastChunkFloor: -1,
@@ -104,11 +107,41 @@ export async function getAllChunks(chatId) {
     return await chunksTable.where('chatId').equals(chatId).toArray();
 }
 
+// Once per open chat, identify unpaired keys without loading existing paid
+// vectors or saved prose. A wholly absent floor is checked against live text.
+export async function getChunkGapFloors(chatId, end) {
+    const [materials, vectors] = await db.transaction('r', chunksTable, chunkVectorsTable, () =>
+        Promise.all([chunksTable, chunkVectorsTable].map(table => table.where('chatId').equals(chatId).primaryKeys())));
+    const remaining = new Set(materials.map(key => key[1])), present = new Set(), gaps = new Set();
+    for (const [, id] of vectors) {
+        const floor = chunkIdFloor(id);
+        present.add(floor);
+        if (!remaining.delete(id)) gaps.add(floor);
+    }
+    for (const id of remaining) gaps.add(chunkIdFloor(id));
+    for (let floor = 0; floor <= end; floor++) if (!present.has(floor)) gaps.add(floor);
+    return gaps;
+}
+
+export function chunkVectorFloorRange(chatId, floors) {
+    return chunkVectorsTable.where('[chatId+chunkId]').inAnyRange(Array.from(floors, floor => {
+        const prefix = 'c-' + floor + '-';
+        return [[chatId, prefix], [chatId, prefix + '\uffff']];
+    }));
+}
+
 export async function hasStoredChunksAfterFloor(chatId, floor, chatLength) {
     if (floor + 1 >= chatLength) return false;
-    return await chunksTable.where('[chatId+floor]')
+    if ((await chunksTable.where('[chatId+floor]')
         .between([chatId, floor + 1], [chatId, chatLength], true, false)
-        .count() > 0;
+        .limit(1).primaryKeys()).length) return true;
+    // The material can be missing while its paid vector survives. Consult
+    // keys only, never load the embedding payload to decide whether to build.
+    for (let start = floor + 1; start < chatLength; start += 128) {
+        const floors = Array.from({ length: Math.min(128, chatLength - start) }, (_, i) => start + i);
+        if ((await chunkVectorFloorRange(chatId, floors).limit(1).primaryKeys()).length) return true;
+    }
+    return false;
 }
 
 export async function getChunksByFloors(chatId, floors) {
@@ -237,9 +270,10 @@ export async function saveIncrementalChunks(chatId, chunks, items, fingerprint, 
     applyRecallRuntimeMutationBestEffort(chatId, { type: 'meta', meta: updates });
 }
 
-export async function getChunkVectorDescriptors(chatId) {
+export async function getChunkVectorDescriptors(chatId, floors) {
     const descriptors = [];
-    await chunkVectorsTable.where('chatId').equals(chatId).each(record => {
+    const rows = floors ? chunkVectorFloorRange(chatId, floors) : chunkVectorsTable.where('chatId').equals(chatId);
+    await rows.each(record => {
         let valid = false;
         try {
             assertFiniteVector(bufferToFloat32(record.vector), 'stored chunk vector', record.dims);

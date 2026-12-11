@@ -30,8 +30,8 @@ const claudeCases = [
     ...[0, 0.9, 0.9499, 1.01].map(topP => ({ model: 'claude-opus-4-6', mode: 'on', topP, fields: {} })),
     { model: 'claude-opus-4-6', mode: 'on', topP: 0.95, fields: { top_p: 0.95 } },
     { model: 'claude-sonnet-4-6', mode: 'on', topP: 1, fields: { top_p: 1 } },
-    ...['off', 'inherit'].map(mode => ({ model: 'claude-opus-4-6', mode, topP: 0.9, fields: { top_p: 0.9, top_k: 40 } })),
-    { model: 'claude-3-5-sonnet-20241022', mode: 'inherit', topP: 0.9, fields: { top_p: 0.9, top_k: 40 } },
+    ...['off', 'inherit'].map(mode => ({ model: 'claude-opus-4-6', mode, topP: 0.9, sendsTemperature: true, fields: { top_p: 0.9, top_k: 40 } })),
+    { model: 'claude-3-5-sonnet-20241022', mode: 'inherit', topP: 0.9, sendsTemperature: true, fields: { top_p: 0.9, top_k: 40 } },
     ...['on', 'off', 'inherit'].map(mode => ({ model: 'claude-opus-4-7', mode, topP: 1, fields: {} })),
     // Documented fixed-sampling models, including default-thinking requests.
     ...['claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5',
@@ -50,7 +50,7 @@ const claudeCases = [
 for (const provider of ['anthropic', 'sillytavern-claude']) {
     test(`${provider} applies model/thinking sampling restrictions without changing presets`, async t => {
         t.mock.method(console, 'info', () => {});
-        for (const { model, mode, topP, fields } of claudeCases) await t.test(`${model}/${mode}/${topP}`, async () => {
+        for (const { model, mode, topP, sendsTemperature, fields } of claudeCases) await t.test(`${model}/${mode}/${topP}`, async () => {
             let body;
             const config = { provider, model, baseUrl: 'https://fixture.invalid', apiKey: 'offline-fixture',
                 sampling: { topP: { enabled: true, value: topP }, topK: { enabled: true, value: 40 } } };
@@ -69,7 +69,7 @@ for (const provider of ['anthropic', 'sillytavern-claude']) {
                 return Response.json(response);
             } });
             await adapter.chat({ messages, reasoning: { mode }, maxTokens: 1024, temperature: 0.2 });
-            assert.equal(body.temperature, undefined);
+            assert.equal(body.temperature, provider === 'anthropic' && sendsTemperature ? 0.2 : undefined);
             assert.equal(body.top_p, fields.top_p);
             assert.equal(body.top_k, fields.top_k);
             if (provider === 'anthropic' && mode === 'on') assert.equal(body.thinking.type, 'adaptive');
@@ -104,8 +104,9 @@ test('disabled values survive normalization and all routes omit them', () => {
 test('main, delegate and presets persist independent sampling', () => {
     const configs = value => ({ sampling: { topP: { enabled: true, value } } });
     const raw = { currentPresetName: 'Main',
-        delegateConfig: { provider: 'openai-compatible', ...configs(0.61) },
-        presets: { Main: { provider: 'openai-compatible', ...configs(0.83) }, A: { provider: 'openai-compatible', ...configs(0.42) } },
+        delegatePresetName: 'Delegate',
+        presets: { Main: { provider: 'openai-compatible', ...configs(0.83) }, A: { provider: 'openai-compatible', ...configs(0.42) },
+            Delegate: { provider: 'openai-compatible', ...configs(0.61) } },
     };
     const config = normalizeAgentConfig(JSON.parse(JSON.stringify(raw)));
     assert.equal(resolveActiveProviderConfig(config).sampling.topP.value, 0.83);

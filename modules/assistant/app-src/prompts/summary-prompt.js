@@ -5,6 +5,8 @@ export const SUMMARY_SYSTEM_PROMPT = [
     '',
     "Maintain the assistant's conversation memory for its next work step.",
     'The supplied source contains the existing summary and archived conversation records.',
+    'After compaction, your summary replaces the archived messages. The next assistant cannot reread their original text.',
+    "Keep enough detail for the next assistant to continue the user's task accurately without having to guess what happened in those messages.",
 ].join('\n');
 
 export const SUMMARY_REQUIREMENTS = [

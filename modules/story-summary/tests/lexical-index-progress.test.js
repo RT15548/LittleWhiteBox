@@ -11,6 +11,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const host = globalThis.__lexicalProgressTest = {};
 const shims = {
     'extensions.js': 'export const getContext=()=>globalThis.__lexicalProgressTest.context;',
+    'memory-context.js': 'export const getContext=()=>globalThis.__lexicalProgressTest.context;',
     'store.js': 'export const getPublishedSummaryStore=()=>{const h=globalThis.__lexicalProgressTest; h.summaryReads++; return h.store;};',
     'chunk-store.js': 'export const getAllChunks=chatId=>{const h=globalThis.__lexicalProgressTest; h.chunkReads++; return h.readChunks(chatId);};',
     'state-store.js': 'export const getPublishedStateAtoms=()=>{const h=globalThis.__lexicalProgressTest; h.stateReads++; return [];};',

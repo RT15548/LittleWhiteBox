@@ -16,6 +16,7 @@ import { withDrawActionFeedback } from './draw-action-feedback.js';
 import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 import { drawMessageViewport } from './draw-message-viewport.js';
 import { PROVIDERS as NATURAL_IMAGE_PROVIDERS } from '../providers/multimodal/settings-model.js';
+import { EASTER_EGG_TASK_KIND } from './scene-plan-contract.js';
 
 const naturalRedrawGuidance = (provider, record) => Object.hasOwn(NATURAL_IMAGE_PROVIDERS, provider)
     ? { negativePrompt: record?.negativePrompt || '' } : {};
@@ -243,7 +244,10 @@ async function redraw(provider, container) {
         const tags = record?.tags ?? container.dataset.tags;
         if (!tags?.trim()) throw new Error(DRAW_SLOT_COPY.emptyTags);
         return await generatePreparedChatImages(provider, { ctx, message, messageId, sourceText, swipeIndex,
-            tasks: [{ scene: tags, title: record?.title ?? container.dataset.title ?? '', characterPrompts: record?.characterPrompts ?? [],
+            tasks: [{ scene: tags, title: record?.title ?? container.dataset.title ?? '',
+                // 重绘要保留彩蛋身份，否则 Q 版注入与负向剔除都会失效
+                kind: record?.easterEgg === true ? EASTER_EGG_TASK_KIND : undefined,
+                characterPrompts: record?.characterPrompts ?? [],
                 orientation: record?.orientation ?? null,
                 // 供应商侧成功后回写画面记忆（上镜锚点）需要规划时的原始角色快照
                 chars: Array.isArray(record?.continuityChars) ? record.continuityChars : [],

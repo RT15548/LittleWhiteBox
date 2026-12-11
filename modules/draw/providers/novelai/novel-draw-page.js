@@ -142,6 +142,7 @@ let state = {
     cacheStats: { count: 0, sizeMB: '0' },
     imageTitleMode: 'none',
     saveAsJpeg: false,
+    saveAsJpegMetadata: false,
     autoSaveImages: false,
     saveImagesByFolder: false,
     selectedParamsPresetId: null,
@@ -154,6 +155,10 @@ let state = {
     autoLearnGroupId: '',
     danbooruLocalDB: false,
     autoGenerateImages: true,
+    // 彩蛋图：在正文张数之外额外规划一张轻松向的赠图（不计入正文张数）
+    easterEggEnabled: false,
+    // 彩蛋图专用画师串预设 id；空 = 跟随正文当前预设
+    easterEggParamsPresetId: null,
     showFloorButton: true,
     showFloatingButton: false,
     promptPresets: [],
@@ -301,6 +306,134 @@ function switchView(viewId) {
     if (viewId === 'prompts') {
         requestPromptChainPreview();
         postToParent({ type: 'GET_LAST_LLM_REQUEST' });
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 官方 API 账户余额
+// ═══════════════════════════════════════════════════════════════════════════
+
+const NAI_ACCOUNT_ENDPOINT = 'https://image.novelai.net/user/subscription';
+const NAI_OFFICIAL_ORIGINS = new Set([new URL(NAI_ACCOUNT_ENDPOINT).origin, 'https://api.novelai.net']);
+const NAI_TIER_NAMES = { 0: 'Paper', 1: 'Tablet', 2: 'Scroll', 3: 'Opus' };
+let accountInfoController = null;
+
+function isOfficialApiEndpoint(baseUrl) {
+    if (!baseUrl) return true;
+    try {
+        const url = new URL(baseUrl);
+        return NAI_OFFICIAL_ORIGINS.has(url.origin) && !url.username && !url.password;
+    } catch {
+        return false;
+    }
+}
+
+function getAccountLookupKey(saved) {
+    if (!apiSettingsReady || apiSavePending || !isOfficialApiEndpoint(saved.apiBaseUrl)) return '';
+    if ($('nd_api_base_url').value.trim() !== saved.apiBaseUrl || $('nd_api_key').value.trim() !== saved.apiKey) return '';
+    return saved.apiKey;
+}
+
+function clearAccountInfo() {
+    $('nd_account_anlas').textContent = '—';
+    $('nd_account_usage').textContent = '—';
+    $('nd_account_usage').classList.remove('nd-account-warn');
+    for (const id of ['nd_account_anlas_sub', 'nd_account_usage_sub', 'nd_account_meta']) setAccountHint($(id), '');
+}
+
+function syncAccountInfo() {
+    accountInfoController?.abort();
+    accountInfoController = null;
+    clearAccountInfo();
+    const saved = getEffectiveApiConfig();
+    const official = apiSettingsReady && isOfficialApiEndpoint(saved.apiBaseUrl);
+    $('nd_account_bar').classList.toggle('hidden', !official);
+    const ready = Boolean(getAccountLookupKey(saved));
+    $('nd_account_refresh').disabled = !ready;
+    setAccountHint($('nd_account_status'), official && !ready ? '保存 NovelAI 连接后可刷新余额' : '');
+}
+
+function setAccountHint(el, text, kind = '') {
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'nd-account-sub' + (kind ? ` nd-account-${kind}` : '');
+}
+
+function renderAccountInfo(data) {
+    const { fixedTrainingStepsLeft: fixed, purchasedTrainingSteps: purchased } = data.trainingStepsLeft ?? {};
+    const anlasEl = $('nd_account_anlas');
+    const parts = [['固定', fixed], ['购买', purchased]].filter(([, amount]) => Number.isFinite(amount) && amount >= 0);
+    const format = amount => amount.toLocaleString('zh-CN');
+    anlasEl.textContent = parts.length === 2 ? format(fixed + purchased) : '—';
+    setAccountHint($('nd_account_anlas_sub'), parts.length
+        ? parts.map(([label, amount]) => `${label} ${format(amount)}`).join(' · ')
+        : '接口未返回余额');
+
+    const usage = data?.usage;
+    const usageEl = $('nd_account_usage');
+    const usageSub = $('nd_account_usage_sub');
+    if (usage && Number.isFinite(Number(usage.percent))) {
+        if (usageEl) {
+            usageEl.textContent = `${Math.max(0, Number(usage.percent))}%`;
+            usageEl.classList.toggle('nd-account-warn', usage.isNegative === true);
+        }
+        if (usage.isNegative) {
+            setAccountHint(usageSub, '免费额度已用尽，V5 将按 Anlas 计费', 'warn');
+        } else if (Number(usage.purchasedPercent) > 0) {
+            setAccountHint(usageSub, `含加购额度 ${Number(usage.purchasedPercent)}%`);
+        } else {
+            setAccountHint(usageSub, 'Opus 免费生成额度');
+        }
+    } else {
+        if (usageEl) {
+            usageEl.textContent = '—';
+            usageEl.classList.remove('nd-account-warn');
+        }
+        setAccountHint(usageSub, '接口未返回 V5 额度');
+    }
+
+    const tier = Number(data?.tier);
+    const expiresAt = Number(data?.expiresAt) * 1000;
+    const meta = [];
+    if (Number.isFinite(tier) && tier >= 0) meta.push(NAI_TIER_NAMES[tier] || `Tier ${tier}`);
+    if (data?.active === false) meta.push('已过期');
+    else if (Number.isFinite(expiresAt) && expiresAt > 0) meta.push(`有效至 ${new Date(expiresAt).toLocaleDateString('zh-CN')}`);
+    setAccountHint($('nd_account_meta'), meta.join(' · '));
+}
+
+async function refreshAccountInfo() {
+    const key = getAccountLookupKey(getEffectiveApiConfig());
+    if (!key || accountInfoController) return;
+    const controller = new AbortController();
+    accountInfoController = controller;
+    $('nd_account_refresh').disabled = true;
+    clearAccountInfo();
+    setAccountHint($('nd_account_status'), '读取中...');
+    try {
+        const res = await fetch(NAI_ACCOUNT_ENDPOINT, {
+            headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+            cache: 'no-store',
+            credentials: 'omit',
+            redirect: 'error',
+            signal: controller.signal,
+        });
+        if (accountInfoController !== controller) return;
+        if (!res.ok) {
+            setAccountHint($('nd_account_status'), `读取失败（HTTP ${res.status}）`, 'error');
+            return;
+        }
+        const data = await res.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid_subscription_response');
+        if (accountInfoController !== controller) return;
+        renderAccountInfo(data);
+        setAccountHint($('nd_account_status'), '');
+    } catch {
+        if (accountInfoController === controller) setAccountHint($('nd_account_status'), '读取失败，请重试', 'error');
+    } finally {
+        if (accountInfoController === controller) {
+            accountInfoController = null;
+            $('nd_account_refresh').disabled = false;
+        }
     }
 }
 
@@ -3219,6 +3352,7 @@ function openGalleryModalFromCache(charName, slotId) {
 let galleryModalOpener = null;
 function closeGalleryModal() {
     galleryPrompt.close();
+    resetCopyPlaceholderLabel();
     $('nd_gallery_modal').classList.remove('visible');
     galleryModalOpener?.focus?.({ preventScroll: true });
     galleryModalOpener = null;
@@ -3317,6 +3451,9 @@ function renderModalContent() {
     if (!images.length) return;
     const current = images[currentIndex];
     galleryPrompt.selected(current.imgId);
+    // 换图 / 换图组后占位符变了：把“已复制”的反馈收回去，也不让旧提示留在按钮上。
+    resetCopyPlaceholderLabel();
+    $('nd_modal_copy_placeholder').hidden = !modalData.slotId;
     // 同一张图（例如保存后 savedUrl 变了）不重设 src，避免大图重新加载闪一下。
     const imgEl = $('nd_modal_img');
     const imgKey = String(current.imgId ?? '');
@@ -3351,6 +3488,71 @@ function renderModalContent() {
     const when = new Date(current.timestamp);
     $('nd_modal_date').textContent = when.toLocaleString();
     if (Number.isFinite(when.getTime())) $('nd_modal_date').dateTime = when.toISOString();
+}
+
+// ── 复制占位符 ────────────────────────────────────────────────────────────
+// 占位符就是聊天记录里那串 [image:slot-…]。复制走以后可以粘到自己想放这张图的位置，
+// 也让“这张图对应哪个槽位”不用再去楼层里翻。
+
+const COPY_PLACEHOLDER_COPY = Object.freeze({
+    idle: '复制占位符',
+    copied: '已复制',
+    failed: '复制失败，请从楼层里抄写',
+});
+
+let copyPlaceholderResetTimer = 0;
+
+function setCopyPlaceholderLabel(text) {
+    const label = $('nd_modal_copy_placeholder_label');
+    if (label) label.textContent = text;
+}
+
+function resetCopyPlaceholderLabel() {
+    clearTimeout(copyPlaceholderResetTimer);
+    copyPlaceholderResetTimer = 0;
+    setCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.idle);
+}
+
+function flashCopyPlaceholderLabel(text) {
+    resetCopyPlaceholderLabel();
+    setCopyPlaceholderLabel(text);
+    copyPlaceholderResetTimer = setTimeout(resetCopyPlaceholderLabel, 1600);
+}
+
+async function writeClipboardText(text) {
+    let clipboardError;
+    if (navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return;
+        } catch (error) {
+            clipboardError = error;
+        }
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0;';
+    document.body.appendChild(area);
+    try {
+        area.select();
+        if (!document.execCommand?.('copy')) {
+            throw new Error('clipboard_unavailable', { cause: clipboardError });
+        }
+    } finally {
+        area.remove();
+    }
+}
+
+function copyCurrentPlaceholder() {
+    const text = modalData.slotId ? `[image:${modalData.slotId}]` : '';
+    if (!text) return;
+    writeClipboardText(text)
+        .then(() => flashCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.copied))
+        .catch(error => {
+            console.warn({ source: import.meta.url, operation: 'copyGalleryPlaceholder' }, error);
+            flashCopyPlaceholderLabel(COPY_PLACEHOLDER_COPY.failed);
+        });
 }
 
 // 删除一张图后的本地处理：移除对应的图组 / 版本，并让随后到的 CACHE_DATA（张数少一）不被当成“数据变了”而整体重载。
@@ -3644,6 +3846,7 @@ function requestApiSave(type, payload, applyForm) {
             apiPresetBar.setStatus('pending', API_PRESET_COPY.awaitingReceipt);
         }, API_SAVE_SLOW_MS);
         apiSavePending = { requestId, resolve, timer, applyForm };
+        syncAccountInfo();
         postToParent({ type, ...payload, requestId });
     });
 }
@@ -3668,12 +3871,19 @@ function handleApiSaveStatus(data) {
     Object.assign(state, normalizeNovelApiConfig(data.config));
     const ok = data.state === 'success';
     if (ok && pending.applyForm) fillApiConfigForm(data.config);
+    syncAccountInfo();
     if (data.target === 'api') updateStatus($('nd_api_status'), data.state, data.text);
     pending.resolve(ok);
 }
 let PO = null; // preset-order.js（预设排序的纯函数），与角色库模块一同动态引入
 let presetListKit = null; // preset-list-kit.js 建出的接线（预设列表视图 + 排序 / 菜单 / 键盘移动 / 边缘滚动），参数 / 提示词 / API 配置预设共用，与角色库模块一同动态引入
 let PLE = null; // prompt-layout-editor.js（请求结构编辑器，另外转出布局契约的纯函数），与角色库模块一同动态引入
+
+// 「转成 JPEG 时保留生成元数据」只在压缩开关打开时出现：不压缩时 PNG 原图自带元数据。
+function syncJpegMetadataRow() {
+    const row = $('nd_save_as_jpeg_metadata_row');
+    if (row) row.style.display = $('nd_save_as_jpeg')?.checked === true ? '' : 'none';
+}
 
 function applyStateToUI() {
     console.log('[ND-UI] applyStateToUI: autoLearn=%s, advMode=%s, presets=%d',
@@ -3685,12 +3895,15 @@ function applyStateToUI() {
         $('nd_show_floating').checked = state.showFloatingButton === true;
 
         if (!apiSavePending) fillApiConfigForm(state);
+        syncAccountInfo();
         renderApiPresetBar();
         $('nd_cache_days').value = state.cacheDays >= 1 ? state.cacheDays : DEFAULTS.cacheDays;
         $('nd_cache_count').textContent = state.cacheStats?.count || 0;
         $('nd_cache_size').textContent = (state.cacheStats?.sizeMB || 0) + ' MB';
         const titleModeSel = $('nd_image_title_mode');
         $('nd_save_as_jpeg').checked = state.saveAsJpeg === true;
+        $('nd_save_as_jpeg_metadata').checked = state.saveAsJpegMetadata === true;
+        syncJpegMetadataRow();
         $('nd_auto_save_images').checked = state.autoSaveImages === true;
         $('nd_save_by_folder').checked = state.saveImagesByFolder === true;
         if (titleModeSel) titleModeSel.value = ['none', 'overlay', 'collapse'].includes(state.imageTitleMode)
@@ -3720,6 +3933,18 @@ function applyStateToUI() {
         $('nd_continuity_enabled').checked = state.continuityEnabled !== false;
         continuityMemoryPanel?.setScanLimits({ maxFloors: state.continuityMaxFloors, maxEntries: state.continuityMaxEntries });
         $('nd_auto_generate_images').checked = state.autoGenerateImages !== false;
+        if ($('nd_easter_egg')) $('nd_easter_egg').checked = state.easterEggEnabled === true;
+        if ($('nd_easter_egg_preset')) {
+            const select = $('nd_easter_egg_preset');
+            const presets = [{ id: '', name: '跟随正文当前预设' }, ...(state.paramsPresets || [])];
+            select.replaceChildren(...presets.map(preset => {
+                const option = document.createElement('option');
+                option.value = preset.id;
+                option.textContent = preset.name || preset.id;
+                return option;
+            }));
+            select.value = state.easterEggParamsPresetId || '';
+        }
         renderFilterRules(state.messageFilterRules);
     } catch (e) {
         console.error('[ND-UI] applyStateToUI 部分失败:', e);
@@ -5361,6 +5586,19 @@ window.addEventListener('message', event => {
             continuityMemoryPanel?.render(data);
             break;
 
+        case 'STATE_PATCH':
+            if (data.patch?.easterEggEnabled != null) {
+                state.easterEggEnabled = data.patch.easterEggEnabled === true;
+                $('nd_easter_egg').checked = state.easterEggEnabled;
+                $('nd_easter_egg').disabled = false;
+            }
+            if (data.patch?.easterEggParamsPresetId !== undefined) {
+                state.easterEggParamsPresetId = data.patch.easterEggParamsPresetId || null;
+                $('nd_easter_egg_preset').value = state.easterEggParamsPresetId || '';
+                $('nd_easter_egg_preset').disabled = false;
+            }
+            break;
+
         case 'GROUP_PRESET_CONTEXT':
             // 聊天切换后宿主推来的轻量更新：只刷新“当前聊天”相关的数据，不动其它状态。
             if (Array.isArray(data.activeAvatars)) state.activeAvatars = data.activeAvatars;
@@ -5490,6 +5728,14 @@ window.addEventListener('message', event => {
                 state.saveAsJpeg = data.saveAsJpeg === true;
                 $('nd_save_as_jpeg').checked = state.saveAsJpeg;
                 $('nd_save_as_jpeg').disabled = false;
+                syncJpegMetadataRow();
+                galleryFeedback.show(data.state, data.text);
+                break;
+            }
+            if (data.target === 'jpeg-metadata') {
+                state.saveAsJpegMetadata = data.saveAsJpegMetadata === true;
+                $('nd_save_as_jpeg_metadata').checked = state.saveAsJpegMetadata;
+                $('nd_save_as_jpeg_metadata').disabled = false;
                 galleryFeedback.show(data.state, data.text);
                 break;
             }
@@ -5702,6 +5948,12 @@ function initializePage() {
         $('nd_api_base_url').value = '';
         submitApiConfig();
     });
+
+    $('nd_api_base_url').addEventListener('input', syncAccountInfo);
+    $('nd_api_key').addEventListener('input', syncAccountInfo);
+    $('nd_account_refresh').addEventListener('click', observeAsyncCallback(refreshAccountInfo, {
+        source: import.meta.url, operation: 'refreshAccountInfo',
+    }));
 
     $('nd_send_mode_group').querySelectorAll('.nd-mode-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -5998,10 +6250,29 @@ function initializePage() {
         postToParent({ type: 'SAVE_IMAGE_TITLE_MODE', imageTitleMode: mode });
     });
 
+    // 彩蛋图开关：切换即保存
+    $('nd_easter_egg')?.addEventListener('change', () => {
+        const enabled = $('nd_easter_egg').checked;
+        $('nd_easter_egg').disabled = true;
+        postToParent({ type: 'SAVE_EASTER_EGG', easterEggEnabled: enabled });
+    });
+
+    // 彩蛋画师串预设：切换即保存
+    $('nd_easter_egg_preset')?.addEventListener('change', () => {
+        const id = $('nd_easter_egg_preset').value || '';
+        $('nd_easter_egg_preset').disabled = true;
+        postToParent({ type: 'SAVE_EASTER_EGG_PRESET', easterEggParamsPresetId: id || null });
+    });
+
     // JPEG applies to new images only; wait for the host receipt before re-enabling the control.
     $('nd_save_as_jpeg')?.addEventListener('change', () => {
         $('nd_save_as_jpeg').disabled = true;
+        syncJpegMetadataRow();
         postToParent({ type: 'SAVE_JPEG', saveAsJpeg: $('nd_save_as_jpeg').checked });
+    });
+    $('nd_save_as_jpeg_metadata')?.addEventListener('change', () => {
+        $('nd_save_as_jpeg_metadata').disabled = true;
+        postToParent({ type: 'SAVE_JPEG_METADATA', saveAsJpegMetadata: $('nd_save_as_jpeg_metadata').checked });
     });
 
     // 自动保存 / 按日期保存：两个开关一起提交，等宿主回执后再恢复控件；打开文件夹由宿主执行。
@@ -6097,6 +6368,7 @@ function initializePage() {
     $('nd_modal_next').addEventListener('click', () => stepGallerySlot(1));
 
     $('nd_modal_prompt').addEventListener('click', openPromptModal);
+    $('nd_modal_copy_placeholder').addEventListener('click', copyCurrentPlaceholder);
 
     document.addEventListener('keydown', e => {
         if (!$('nd_gallery_modal').classList.contains('visible')) return;

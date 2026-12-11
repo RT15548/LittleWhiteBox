@@ -6,7 +6,7 @@ import { createEmbeddingAttempts } from './embedding-attempts.js';
 // Responses stay in memory until their storage commit is confirmed. The live
 // instance also records opaque tab-lifetime attempt markers so reload cannot
 // turn a lost response into permission to purchase that input automatically.
-export function createEmbeddingReceipts({ embed, attempts = null }) {
+export function createEmbeddingReceipts({ embed, attempts = null, loadFormerOwners }) {
     const chats = new Map();
     const serviceFor = vectorConfig => {
         const api = vectorConfig?.embeddingApi || {};
@@ -59,6 +59,10 @@ export function createEmbeddingReceipts({ embed, attempts = null }) {
             let rollbackReservation;
             const request = Promise.resolve().then(async () => {
                 throwIfSignalAborted(signal);
+                if (attempts?.needsFormerOwners(chatId)) {
+                    attempts.setFormerOwners(chatId, await loadFormerOwners(chatId));
+                    throwIfSignalAborted(signal);
+                }
                 rollbackReservation = attempts?.reserve(chatId, service, missing, { retryFailed });
                 throwIfSignalAborted(signal);
                 dispatched = true;
@@ -144,8 +148,21 @@ export function createEmbeddingReceipts({ embed, attempts = null }) {
             || attempts?.hasChat(chatId) || false;
     }
 
-    return { embedForStorage, readStoredEmbeddingFailure, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings, hasStoredEmbeddings };
+    function renameStoredEmbeddings(from, to, formerOwners) {
+        if (from === to) return;
+        attempts?.rename(from, to, formerOwners);
+        const previous = chats.get(from);
+        if (previous) { chats.set(to, previous); chats.delete(from); }
+    }
+    const hasOriginalEmbeddingReceipts = id => attempts?.hasOriginalV1(id) || false;
+    return { embedForStorage, readStoredEmbeddingFailure, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings, hasStoredEmbeddings, hasOriginalEmbeddingReceipts, renameStoredEmbeddings };
 }
 
-const receipts = createEmbeddingReceipts({ embed: requestEmbeddings, attempts: createEmbeddingAttempts() });
-export const { embedForStorage, readStoredEmbeddingFailure, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings, hasStoredEmbeddings } = receipts;
+const receipts = createEmbeddingReceipts({ embed: requestEmbeddings, attempts: createEmbeddingAttempts(),
+    loadFormerOwners: async id => {
+        const { metaTable } = await import('../../data/db.js');
+        const owners = (await metaTable.get(id))?.legacyReceiptOwners;
+        if (!owners?.length) throw new Error('Missing owner for an unresolved embedding receipt');
+        return owners;
+    } });
+export const { embedForStorage, readStoredEmbeddingFailure, acknowledgeStoredEmbeddings, retryStoredEmbeddings, forgetStoredEmbeddings, hasStoredEmbeddings, hasOriginalEmbeddingReceipts, renameStoredEmbeddings } = receipts;

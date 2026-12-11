@@ -6,6 +6,7 @@ import { buildAgentSettingsPanelMarkup } from '../ui/settings-markup.js';
 import { installSelectValue } from './helpers/select-value.js';
 import { reactive } from 'vue';
 import { normalizeAgentConfig } from '../config.js';
+import { mergeSharedAgentSettings } from '../settings-repository.js';
 import { createAgentSettingsPanel } from '../ui/settings-panel.js';
 import { createPresetListKit } from '../../draw/shared/preset-list-kit.js';
 
@@ -24,7 +25,7 @@ function fixture(t, saveRename, layout = 'list', wrapState = value => value) {
     const storage = new Map();
     window.localStorage = { getItem: key => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)) };
     const state = wrapState({ config: normalizeAgentConfig({
-        currentPresetName: 'A', delegatePresetName: 'A',
+        currentPresetName: 'A', delegatePresetName: 'B', logisticsPresetName: 'A',
         webProvider: 'tavily',
         presets: { A: {}, B: {} },
     }) });
@@ -36,7 +37,7 @@ function fixture(t, saveRename, layout = 'list', wrapState = value => value) {
         render: () => panel.syncConfigToForm(document.body),
         saveConfig(request) {
             requests.push(request);
-            saves.push(structuredClone(request.payload));
+            saves.push(structuredClone(request.config));
             return saves.length === 1 ? saveRename() : { ok: true };
         },
     });
@@ -95,6 +96,9 @@ for (const layout of ['list', 'select']) {
         for (const ok of [true, false]) {
             test(`${layout}: ${operation} ${ok ? 'success' : 'failure'} waits for matching host receipt`, async t => {
                 const h = fixture(t, () => undefined, layout);
+                if (operation === 'delete') {
+                    h.state.config.logisticsPresetName = '';
+                }
                 h.edit('draft-before-save');
                 h[operation]();
                 assert.deepEqual(Object.keys(h.state.config.presets), ['A', 'B']);
@@ -109,20 +113,21 @@ for (const layout of ['list', 'select']) {
                 if (!ok) {
                     assert.deepEqual(Object.keys(persisted.presets), ['A', 'B']);
                     assert.equal(persisted.currentPresetName, 'A');
-                    assert.equal(persisted.presets.A.model, 'draft-during-save');
+                    assert.equal(persisted.mainConfig.model, 'draft-during-save');
                 } else if (operation === 'rename') {
                     assert.deepEqual(Object.keys(persisted.presets), ['Renamed', 'B']);
-                    assert.equal(persisted.delegatePresetName, 'Renamed');
-                    assert.equal(persisted.presets.Renamed.model, 'draft-during-save');
+                    assert.equal(persisted.delegatePresetName, 'B');
+                    assert.equal(persisted.logisticsPresetName, 'Renamed');
+                    assert.equal(persisted.mainConfig.model, 'draft-during-save');
                 } else if (operation === 'delete') {
                     assert.deepEqual(Object.keys(persisted.presets), ['B']);
-                    assert.equal(persisted.currentPresetName, 'B');
+                    assert.equal(persisted.currentPresetName, '');
                     assert.equal(persisted.delegatePresetName, 'B');
                 } else {
                     assert.deepEqual(Object.keys(persisted.presets), ['A', 'Renamed', 'B']);
                     assert.equal(persisted.currentPresetName, 'Renamed');
                     assert.equal(h.saves[0].presets.Renamed.model, 'draft-before-save');
-                    assert.equal(persisted.presets.Renamed.model, 'draft-during-save');
+                    assert.equal(persisted.mainConfig.model, 'draft-during-save');
                 }
             });
         }
@@ -161,11 +166,11 @@ for (const [failure, saveRename] of [
         await nextTurn();
         assert.equal(h.name(), 'A');
         assert.equal(h.state.configDraft.currentPresetName, 'A');
-        assert.equal(h.state.configDraft.delegatePresetName, 'A');
+        assert.equal(h.state.configDraft.delegatePresetName, 'B');
         h.save();
         assert.deepEqual(Object.keys(h.saves[1].presets), ['A', 'B']);
         assert.equal(h.saves[1].currentPresetName, 'A');
-        assert.equal(h.saves[1].presets.A.model, 'unsaved-model');
+        assert.equal(h.saves[1].mainConfig.model, 'unsaved-model');
     });
 }
 
@@ -178,10 +183,10 @@ test('rename failure preserves edits made while persistence was pending', async 
     await nextTurn();
     assert.equal(h.name(), 'A');
     assert.equal(h.state.configDraft.currentPresetName, 'A');
-    assert.equal(h.state.configDraft.delegatePresetName, 'A');
+    assert.equal(h.state.configDraft.delegatePresetName, 'B');
     h.save();
     assert.deepEqual(Object.keys(h.saves[1].presets), ['A', 'B']);
-    assert.equal(h.saves[1].presets.A.model, 'edited-during-save');
+    assert.equal(h.saves[1].mainConfig.model, 'edited-during-save');
 });
 
 test('successful rename keeps the new name on the next save', async t => {
@@ -204,13 +209,51 @@ const pressOnHandle = (h, name, key) => {
     return event;
 };
 
+// Lost presets / credentials: an editor that opened first may rename A, but it
+// must keep newer contents, unrelated names, bindings and global keys.
+test('rename applies to the latest library and the next save keeps the remote edits', t => {
+    const h = fixture(t, () => undefined, 'select');
+    const original = h.panel.getSavedConfig();
+    const latest = mergeSharedAgentSettings(original, { presets: {
+        ...original.presets, A: { ...original.presets.A, model: 'remote-A' }, C: { model: 'remote-C' },
+    }, exaApiKey: 'remote-key', delegatePresetName: 'C' });
+    h.rename();
+    const persisted = mergeSharedAgentSettings(latest, h.requests[0].payload);
+    assert.deepEqual(Object.keys(persisted.presets), ['Renamed', 'B', 'C']);
+    assert.equal(persisted.presets.Renamed.model, 'remote-A');
+    assert.equal(persisted.delegatePresetName, 'C');
+    assert.equal(persisted.logisticsPresetName, 'Renamed');
+    assert.equal(persisted.exaApiKey, 'remote-key');
+    h.panel.completePresetSave(h.requests[0].requestId, { ok: true, config: persisted });
+    assert.equal(h.document.querySelector('#xb-assistant-model').value, original.mainConfig.model);
+    h.edit('local-model'); h.save();
+    const next = mergeSharedAgentSettings(persisted, h.requests[1].payload);
+    assert.equal(next.mainConfig.model, 'local-model');
+    assert.equal(next.presets.Renamed.model, 'remote-A');
+    assert.equal(next.presets.C.model, 'remote-C');
+    assert.equal(next.delegatePresetName, 'C');
+});
+
+// Lost bindings: a preset that another page has since assigned to logistics
+// cannot be deleted by a page that still shows it as unused.
+test('deleting a template keeps the newer saved logistics form', t => {
+    const h = fixture(t, () => undefined, 'select');
+    h.state.config.logisticsPresetName = '';
+    h.delete();
+    const latest = mergeSharedAgentSettings(h.panel.getSavedConfig(), { logisticsPresetName: 'A' });
+    const removed = mergeSharedAgentSettings(latest, h.requests[0].payload);
+    assert.deepEqual(removed.logisticsConfig, latest.logisticsConfig);
+    assert.equal(removed.logisticsPresetName, '');
+    assert.ok(!Object.hasOwn(removed.presets, 'A'));
+});
+
 test('list: rows follow the config order with the current preset marked; picking a row switches the preset', async t => {
     const h = fixture(t, () => ({ ok: true }));
     assert.deepEqual(rowNames(h.document), ['A', 'B']);
     assert.equal(h.document.querySelector('.preset-row.selected').dataset.presetId, 'A');
     h.document.querySelector('.preset-row[data-preset-id="B"]').dispatchEvent(new h.window.Event('click', { bubbles: true }));
     assert.equal(h.document.querySelector('.preset-row.selected').dataset.presetId, 'B');
-    assert.equal(h.state.config.currentPresetName, 'B');
+    assert.equal(h.state.configDraft.currentPresetName, 'B');
     assert.equal(h.saves.length, 0); // 点选只切换表单，不落盘
 });
 

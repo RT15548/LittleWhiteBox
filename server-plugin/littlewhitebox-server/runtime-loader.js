@@ -78,7 +78,7 @@ function createRuntimeLoader({ publicKey = releasePublicKey,
             if (!artifactRoot.startsWith(directory + path.sep)) throw failure('runtime_extension_invalid', 'Runtime directory escapes its extension');
             return artifactRoot;
         }
-        throw failure('runtime_not_installed', 'Drawing runtime is not installed with the extension');
+        throw failure('runtime_not_installed', 'Server runtime is not installed with the extension');
     }
 
     async function load(req, { extensionId = 'LittleWhiteBox', runtimeId } = {}) {
@@ -99,13 +99,13 @@ function createRuntimeLoader({ publicKey = releasePublicKey,
             }
             const signed = Buffer.from(JSON.stringify({ abi: descriptor.abi, runtimeId: descriptor.runtimeId }));
             if (!verify(null, signed, publicKey, Buffer.from(descriptor.signature || '', 'base64'))) {
-                throw failure('runtime_signature_invalid', 'Drawing runtime signature is invalid');
+                throw failure('runtime_signature_invalid', 'Server runtime signature is invalid');
             }
             const filename = await realpath(path.join(directory, `runtime-${descriptor.runtimeId}.cjs`));
             if (!filename.startsWith(directory + path.sep)) throw failure('runtime_extension_invalid', 'Runtime file escapes its extension');
             const bytes = await readBounded(filename, MAX_RUNTIME_BYTES);
             if (bytes.length > MAX_RUNTIME_BYTES || createHash('sha256').update(bytes).digest('hex') !== descriptor.runtimeId) {
-                throw failure('runtime_integrity_invalid', 'Drawing runtime is incomplete or modified');
+                throw failure('runtime_integrity_invalid', 'Server runtime is incomplete or modified');
             }
             let record = records.get(descriptor.runtimeId);
             if (!record) {

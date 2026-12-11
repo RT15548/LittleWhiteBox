@@ -17,9 +17,10 @@ const bundle = await build({
     plugins: [{ name: 'memory-owner-host', setup(builder) {
         const shims = {
             'extensions.js': 'export const getContext=()=>globalThis.__commitHost.context;',
+            'memory-context.js': 'export const getContext=()=>globalThis.__commitHost.context;',
             'script.js': 'export let chat_metadata=globalThis.__commitHost.metadata;export const getRequestHeaders=()=>({});export function reload(){chat_metadata=globalThis.__commitHost.metadata;}',
         };
-        builder.onResolve({ filter: /(?:^|\/)\w+\.js$/ }, ({ path }) => {
+        builder.onResolve({ filter: /(?:^|\/)[\w-]+\.js$/ }, ({ path }) => {
             const name = path.split('/').at(-1);
             return Object.hasOwn(shims, name) ? { path: name, namespace: 'host' } : null;
         });

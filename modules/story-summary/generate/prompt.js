@@ -5,7 +5,7 @@
 // 本模块只构建注入文本，不写入 extension_prompts。
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { getContext } from "../../../../../../extensions.js";
+import { getContext } from '../data/memory-context.js';
 import { xbLog } from "../../../core/debug-core.js";
 import { getPublishedSummaryStore as getSummaryStore, getFacts } from "../data/store.js";
 import { isRelationFact } from "../data/fact-predicates.js";
@@ -30,6 +30,7 @@ import { buildTemporalEventPackingOrder } from "./temporal-event-packing.js";
 import { packEventEvidence } from "./event-evidence-packing.js";
 import { tryConsumeWholeItem } from './token-budget.js';
 import { getHiddenThrough } from '../hide-state.js';
+import { captureDreamAdmission } from '../dream/admission.js';
 
 // Metrics
 import { detectIssues, finalizeMetricsTiming } from "../vector/retrieval/metrics.js";
@@ -432,9 +433,8 @@ function groupL0ByFloor(l0List) {
  * @param {number} recentEnd
  * @returns {object[]}
  */
-function getRecentWindowL0Atoms(recentStart, recentEnd) {
+function getRecentWindowL0Atoms(recentStart, recentEnd, atoms = getStateAtoms() || []) {
     if (!Number.isFinite(recentStart) || !Number.isFinite(recentEnd) || recentEnd < recentStart) return [];
-    const atoms = getStateAtoms() || [];
     const out = [];
     for (const atom of atoms) {
         const floor = atom?.floor;
@@ -784,7 +784,7 @@ function buildNonVectorPrompt(store) {
     const sections = [];
 
     // [Constraints] L3 Facts (structured: people/world)
-    const allFacts = getFacts().filter(f => !f.retracted);
+    const allFacts = getFacts(store);
     const nonVectorPeopleDict = buildConstraintPeopleDict(
         { events: data.events || [] },
         []
@@ -834,12 +834,12 @@ function buildNonVectorPrompt(store) {
  * 构建非向量模式注入文本（公开接口）
  * @returns {string} 注入文本
  */
-export function buildNonVectorPromptText() {
+export function buildNonVectorPromptText(sourceStore) {
     if (!getSettings().storySummary?.enabled) {
         return "";
     }
 
-    const store = getSummaryStore();
+    const store = sourceStore ?? getSummaryStore();
     if (!store?.json) {
         return "";
     }
@@ -1036,7 +1036,7 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
 
     const T_Constraint_Start = performance.now();
 
-    const allFacts = getFacts();
+    const allFacts = getFacts(store);
     const knownCharacters = getKnownCharacters(store);
     const filteredConstraints = filterConstraintsByRelevance(
         allFacts,
@@ -1449,7 +1449,7 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
     const recentEnd = hiddenThrough;
 
     if (recentEnd >= recentStart) {
-        const recentAllL0 = getRecentWindowL0Atoms(recentStart, recentEnd);
+        const recentAllL0 = getRecentWindowL0Atoms(recentStart, recentEnd, options.sourceRead?.atoms);
         const recentL0 = recentAllL0
             .filter(l0 => !usedEvidenceIds.has(l0EvidenceId(l0)))
             .filter(l0 => l0.floor >= recentStart && l0.floor <= recentEnd);
@@ -1586,10 +1586,21 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
 
     }
 
+    let dreamAdmission;
+    if (options.captureDreamSources) {
+        try {
+            dreamAdmission = captureDreamAdmission(
+                [...selectedDirect, ...selectedRelated], scatteredGroups, causalEvidence.byEvent, eventIndex,
+            );
+        } catch (error) {
+            xbLog.warn(MODULE_ID, '记忆梦境来源清单生成失败', error);
+        }
+    }
     return {
         promptText,
         injectionStats,
         metrics,
+        ...(dreamAdmission ? { dreamAdmission } : {}),
         ...(evidenceTrace ? { evidenceTrace: evidenceTrace.value } : {}),
     };
     } finally {
@@ -1611,7 +1622,7 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
     }
 }
 
-export async function buildVectorPromptForReplay(store, recallResult, focusCharacters, meta, metrics) {
+export async function buildVectorPromptForReplay(store, recallResult, focusCharacters, meta, metrics, options = {}) {
     return await buildVectorPrompt(
         store,
         recallResult,
@@ -1619,7 +1630,7 @@ export async function buildVectorPromptForReplay(store, recallResult, focusChara
         focusCharacters,
         meta,
         metrics,
-        { captureEvidenceTrace: true },
+        { ...options, captureEvidenceTrace: true },
     );
 }
 
@@ -1636,14 +1647,15 @@ export async function buildVectorPromptForReplay(store, recallResult, focusChara
  */
 export async function buildVectorPromptText(excludeLastAi = false, options = {}) {
     const { signal = null, diagnostics = createRecallDiagnostics(getContext()?.chatId),
-        stageObserver = null, captureEvidenceTrace = false, withQueryEmbedding } = options;
+        stageObserver = null, captureEvidenceTrace = false, captureDreamSources = false, withQueryEmbedding, sourceRead } = options;
     let recallResult = null;
     let meta = null;
     let assembly = null;
-    const finish = (text, reason = '', notice = null) => {
+    const finish = (text, reason = '', notice = null, dreamAdmission = null) => {
         diagnostics.reason = reason || diagnostics.reason;
         diagnostics.finishedAt ??= performance.now();
         return { text, notice, diagnostics,
+            ...(captureDreamSources ? { dreamAdmission } : {}),
             ...(captureEvidenceTrace ? { observation: { recallResult, meta, assembly } } : {}) };
     };
 
@@ -1651,13 +1663,13 @@ export async function buildVectorPromptText(excludeLastAi = false, options = {})
         return finish('', '剧情总结未启用');
     }
 
-    const store = getSummaryStore();
+    const store = sourceRead?.store || getSummaryStore();
 
-    if (!store?.json) {
+    if (!store?.json && !sourceRead?.atoms.length) {
         return finish('', '没有已保存的总结');
     }
 
-    const allEvents = store.json.events || [];
+    const allEvents = store.json?.events || [];
 
     const vectorCfg = getVectorConfig();
     if (!vectorCfg?.enabled) {
@@ -1676,6 +1688,7 @@ export async function buildVectorPromptText(excludeLastAi = false, options = {})
                 diagnostics,
                 stageObserver,
                 withQueryEmbedding,
+                sourceRead,
             });
 
             recallResult = {
@@ -1722,7 +1735,8 @@ export async function buildVectorPromptText(excludeLastAi = false, options = {})
                 };
             }
             // 向量存在但本次未命中 → 静默跳过，不打扰用户
-            return finish('', diagnostics.reason || notice?.message || '检索完成，没有命中候选', notice);
+            return finish('', diagnostics.reason || notice?.message || '检索完成，没有命中候选', notice,
+                notice ? null : { events: [], excerpts: [] });
         }
 
         diagnostics.stage = 'prompt-assembly';
@@ -1733,7 +1747,7 @@ export async function buildVectorPromptText(excludeLastAi = false, options = {})
             recallResult?.focusCharacters || [],
             meta,
             recallResult?.metrics || null,
-            { captureEvidenceTrace },
+            { captureEvidenceTrace, captureDreamSources, sourceRead },
         );
         if (signal?.aborted) {
             return finish('', '召回已取消');
@@ -1745,7 +1759,8 @@ export async function buildVectorPromptText(excludeLastAi = false, options = {})
         if (cfg.trigger?.wrapperTail) finalText = finalText + "\n" + cfg.trigger.wrapperTail;
 
         diagnostics.stage = 'prompt-ready';
-        return finish(finalText, finalText.trim() ? '' : '已有候选，但没有内容进入最终装配', notice);
+        return finish(finalText, finalText.trim() ? '' : '已有候选，但没有内容进入最终装配', notice,
+            assembly.dreamAdmission ?? null);
     } finally {
         if (recallResult?.directEvidenceContext) {
             await releaseDirectEvidenceContext(recallResult.directEvidenceContext, recallResult.metrics);

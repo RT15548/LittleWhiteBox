@@ -1,4 +1,4 @@
-import { getContext } from '../../../../../../../../extensions.js';
+import { getContext } from '../../../data/memory-context.js';
 import { chat_metadata } from '../../../../../../../../../script.js';
 import { EXT_ID } from '../../../../../core/constants.js';
 import { getTextFilterRules } from '../../../data/config.js';
@@ -12,6 +12,8 @@ import { buildCacheSourceManifest, inspectCacheSourceCoverage, vectorSourceRecor
 import { summarizeL0Floors } from '../../pipeline/l0-floor-status.js';
 import { getVectorWriteState, captureMaintenanceSnapshot, isMaintenanceSnapshotCurrent } from '../../runtime/maintenance-coordinator.js';
 import { xbLog } from '../../../../../core/debug-core.js';
+
+import { getMemorySourceEnd } from '../../../data/memory-source-end.js';
 
 function readSources(includeVisibility) {
     const memory = chat_metadata.extensions?.[EXT_ID];
@@ -39,10 +41,12 @@ function captureOperation(options, includeVisibility = false) {
         if (JSON.stringify(readSources(includeVisibility)) !== stamp) throw packageError('source_changed');
     };
     assertCurrent();
+    const endFloor = getMemorySourceEnd(snapshot.chat);
     return {
         chatId, snapshot, assertCurrent,
         totalFloors: snapshot.chat.length,
-        l0: summarizeL0Floors(snapshot.chat, chat_metadata.extensions?.[EXT_ID]?.l0Index?.byFloor),
+        endFloor,
+        l0: summarizeL0Floors(snapshot.chat, chat_metadata.extensions?.[EXT_ID]?.l0Index?.byFloor, endFloor),
     };
 }
 
@@ -160,7 +164,7 @@ export async function restoreVectorPackage(bytes, onProgress, options = {}) {
     const operation = captureOperation(options);
     onProgress?.(PACKAGE_PROGRESS.validate);
     const data = decodePackage(bytes);
-    if (data.chatId !== operation.chatId) throw packageError('source_mismatch', { kind: 'chat' });
+    if (data.chatId !== operation.chatId && data.chatId !== getContext().hostChatId) throw packageError('source_mismatch', { kind: 'chat' });
     if (!data.chunks.length && !data.states.length && !data.events.length) {
         throw packageError(data.warningCodes.length ? 'legacy_unverifiable' : 'empty_cache');
     }

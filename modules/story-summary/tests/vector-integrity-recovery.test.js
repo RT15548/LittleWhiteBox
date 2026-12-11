@@ -91,6 +91,7 @@ function recoveryFixture({ missingL0 = 1, obsoleteL0 = 0, missingL1 = 0, missing
         getL0VectorBuildStatus: () => read('state', () => ({ success: true, missing: state.missingL0,
             missingFloors: state.missingL0 ? 1 : 0, obsoleteCount: state.obsoleteL0 })),
         collectMissingEventVectorPairs: () => read('events', () => Array.from({ length: state.missingL2 }, (_, index) => ({ id: `event-${index}` }))),
+        noteChunkInspection() {},
         checkVectorCacheConsistency: async options => {
             state.scans++;
             assert.equal(options.isCurrent(), true);

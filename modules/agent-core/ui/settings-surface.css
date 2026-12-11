@@ -18,6 +18,40 @@
     display: none;
 }
 
+.xb-agent-settings-surface .xb-assistant-config-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.xb-agent-settings-surface .xb-assistant-config-tab {
+    flex: 1 0 auto;
+    min-height: 36px;
+    padding: 5px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.xb-agent-settings-surface .xb-assistant-config-tab[aria-selected="true"] {
+    border-color: var(--border);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-weight: 650;
+}
+
+.xb-agent-settings-surface .xb-assistant-config-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
 .xb-agent-settings-surface .xb-assistant-web-settings {
     display: grid;
     grid-column: 1 / -1;
@@ -329,3 +363,13 @@
 }
 
 
+.xb-assistant-config .xb-agent-execution {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: end;
+    gap: .35rem .6rem;
+    margin-block-end: .7rem;
+}
+.xb-assistant-config .xb-agent-execution-choice { display: grid; gap: .25rem; min-width: 0; }
+.xb-assistant-config .xb-agent-execution-choice select { width: 100%; }
+.xb-assistant-config [data-agent-execution-model] { grid-column: 1 / -1; overflow-wrap: anywhere; }

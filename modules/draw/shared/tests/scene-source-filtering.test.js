@@ -1,6 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSceneSource } from '../scene-source.js';
+import { createSceneSource, hashSceneSource } from '../scene-source.js';
+import { locateSelectionInSource } from '../selection-locate.js';
+import { insertScenePlacementsPreservingSlots } from '../scene-placement.js';
+
+function insertAtSelection(original, selectionText, marker, filterRules) {
+    const { cleanSource, insertOffset } = locateSelectionInSource(original, { selectionText }, filterRules);
+    return insertScenePlacementsPreservingSlots(original, [{
+        placement: { mode: 'source', offset: insertOffset, sourceHash: hashSceneSource(cleanSource), sourceLength: cleanSource.length },
+        content: marker,
+    }], { block: true });
+}
+
+test('a selected paragraph inserts into the raw floor after hidden reasoning and Markdown emphasis', () => {
+    const hidden = '<think>这里有一段足以超过选段长度的思考，模型写了很多。</think>';
+    const original = `${hidden}\n天亮了。\n她慢慢推开那扇**木门**。\n屋里很暗。`;
+    const placed = insertAtSelection(original, '她慢慢推开那扇木门。', '[image:selected-slot]', [{ start: '<think>', end: '</think>' }]);
+    assert.equal(placed, original.replace('。\n屋里', '。\n[image:selected-slot]\n屋里'));
+    assert.equal(locateSelectionInSource(original, { selectionText: '不存在的选段' }), null);
+});
+
+test('selection spanning narration and nested quotes inserts after the visible selection and preserves literal greater-than', () => {
+    const source = '黑发女孩抬起头。\n> 她**轻声**说。\n> > 雨停了。\n他看了看窗外。';
+    assert.equal(insertAtSelection(source, '黑发女孩抬起头。\n她轻声说。\n雨停了。', '[image:q]'),
+        source.replace('雨停了。\n', '雨停了。\n[image:q]\n'));
+    assert.equal(locateSelectionInSource('数值 A > B 才成立。', { selectionText: '数值 A B 才成立。' }), null);
+});
 
 // Filtering regression: a tag mentioned inside a hidden block was paired with a
 // later closing tag, removing the intervening story from planning.

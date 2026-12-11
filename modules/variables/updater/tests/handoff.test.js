@@ -35,9 +35,9 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
         const config = { provider, model: 'offline-model', apiKey: 'offline-fixture',
             baseUrl: 'https://offline.invalid', toolMode, maxTokens: 256 };
         const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: config },
-            delegateConfigured: true, delegateConfig: config });
+            delegatePresetName: 'offline', logisticsPresetName: 'offline' });
         const { api } = createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: () => agentCore });
-        for (const source of ['main', 'delegate']) {
+        for (const source of ['main', 'delegate', 'logistics']) {
             const session = await api.openSession({ api: source });
             try {
                 const task = buildUpdateTask(material, getStateInputSchema());
@@ -88,6 +88,6 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
                 }
             } finally { session.dispose(); }
         }
-        assert.equal(requests.length, 2);
+        assert.equal(requests.length, 3);
     });
 }

@@ -589,6 +589,7 @@ export async function callDrawScenePlannerAgentRuntime(options = {}) {
     const abortScope = createAbortScope(options.timeout, options.signal);
     const baseAgentTask = {
         ...task,
+        simpleNative: { emptyTools: [...handoffNames] },
         toolChoice: SCENE_PLANNER_TOOL_CHOICE,
         temperature: providerConfig.temperature,
         maxTokens: providerConfig.maxTokens,

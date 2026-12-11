@@ -2,6 +2,7 @@ import { removeWebSettings } from '../../agent-core/web/settings.js';
 import { SERVER_PLUGIN_BASE } from '../../../shared/server-plugin/identity.js';
 import { createConfirmableChatTarget } from './confirmable-chat-save.js';
 import { createDrawRunId, deriveDrawRunChildJobId } from './draw-run-identifiers.js';
+import { DRAW_RUN_SUBMISSION_COPY } from './draw-capsule-copy.js';
 import { PAGE_FAREWELL_PREPARING_GRACE_MS, trackPageDrawRun, untrackPageDrawRun } from './page-farewell.js';
 import { hashSceneSource, normalizeMessageSceneSourceText } from './scene-source.js';
 import { createAdoptingPendingImageJob, forgetPendingImageJob, releasePendingImageJobLease } from './pending-image-jobs.js';
@@ -25,9 +26,7 @@ export class DrawRunSubmissionError extends Error {
 
 function emit(onStateChange, phase, detail = {}) {
     try {
-        onStateChange?.(phase, { label: phase === 'submitting' ? '提交后台'
-            : phase === 'accepted' ? '提交后台完成，可关闭页面'
-                : phase === 'uncertain' ? '正在确认后台任务' : '提交失败', ...detail });
+        onStateChange?.(phase, { label: DRAW_RUN_SUBMISSION_COPY[phase], ...detail });
     } catch (error) { console.warn('[Draw Run] 状态提示失败:', error); }
 }
 
@@ -39,6 +38,7 @@ export function createScenePlannerEnvelope({ runId, imageProvider, prepared, gen
     const agent = structuredClone(prepared.agent);
     removeWebSettings(agent.providerConfig);
     delete agent.providerConfig.modelListAuth;
+    delete agent.providerConfig.imageInput;
     return JSON.parse(JSON.stringify({ version: 1, runId, sourceHash, imageProvider: String(imageProvider || ''),
         planner: prepared.planner, agent, generationRecipe }));
 }

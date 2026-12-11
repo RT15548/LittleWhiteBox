@@ -1,5 +1,4 @@
-import { normalizeAgentSettings } from '../../../agent-core/config.js';
-import { resolveActiveProviderConfig } from '../../../agent-core/provider-resolution.js';
+import { resolveOsAgentProvider } from './execution.js';
 import {
     loadSharedAgentSettings,
     saveSharedAgentSettings,
@@ -48,8 +47,7 @@ export function createXiaobaiOsAgentGateway(): XiaobaiOsAgentGateway {
             silent: false,
         }) as UnknownRecord,
         async openSession(configValue) {
-            const config = normalizeAgentSettings(configValue || {});
-            const providerConfig = resolveActiveProviderConfig(config);
+            const providerConfig = resolveOsAgentProvider(configValue);
             const session = (await loadXiaobaiOsAgentBridge()).openXiaobaiOsAgentSession(providerConfig);
             return Object.freeze({
                 providerConfig: providerConfig as UnknownRecord,

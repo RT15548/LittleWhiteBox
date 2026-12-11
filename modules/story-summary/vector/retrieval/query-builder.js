@@ -16,7 +16,7 @@
 // 不负责：向量化、检索、rerank
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { getContext } from '../../../../../../../extensions.js';
+import { getContext } from '../../data/memory-context.js';
 import {
     getEntityVocabulary,
     normalizeEntityTerm,

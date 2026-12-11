@@ -1,3 +1,4 @@
+import { getTtsProvider } from '../../modules/tts/providers/registry.js';
 import { TAURITAVERN_ERROR_CODES, TAURITAVERN_MESSAGES } from './diagnostics.js';
 
 // For the host targeted in README.md, supported governs startup admission; mutable governs settings
@@ -54,8 +55,8 @@ const MANAGED_FEATURES = [
     {
         id: 'tts', supported: true, mutable: true,
         label: 'TTS floor tools',
-        controls: ['xiaobaix_tts_enabled', 'xiaobaix_tts_open_settings'],
-        isActive: ({ settings }) => settings.tts?.enabled,
+        controls: ['xiaobaix_tts_provider', 'xiaobaix_tts_open_settings'],
+        isActive: ({ settings }) => Boolean(getTtsProvider(settings.ttsProvider)),
     },
     {
         id: 'xiaobaiOs', supported: true, mutable: true,

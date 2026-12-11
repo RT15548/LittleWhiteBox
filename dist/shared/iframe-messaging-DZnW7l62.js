@@ -1,0 +1,1 @@
+function e(){return window.location.origin}function a(){return e()}function f(n,t,r,i=null){if(!n?.contentWindow)return!1;const s=r?{source:r,...t}:t,o=i||e();return n.contentWindow.postMessage(s,o),!0}function u(n,t){return!!t&&n.origin===e()&&n.source===t.contentWindow}function g(n,t,r){return!(!u(n,t)||r&&n?.data?.source!==r)}export{f as a,g as i,e as n,u as r,a as t};

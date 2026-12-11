@@ -1,4 +1,5 @@
 import { DEFAULT_REQUIREMENTS, supportsResponseDelivery } from './protocol.js';
+import { DELIVERY_COPY } from './copy.js';
 import { SETTINGS_COPY as S } from '../../app-src/ui/settings-menu.js';
 
 const COPY = {
@@ -13,10 +14,10 @@ export function deliveryPanelMarkup() {
     return `<div class="xb-assistant-delivery-entry">
         <button id="xb-assistant-delivery-summary" class="xb-assistant-api-summary" type="button" aria-haspopup="dialog" aria-controls="xb-assistant-delivery-popover" aria-expanded="false">
             <span class="xb-assistant-api-summary-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4z"/><path d="m8 11 3 3 5-6"/></svg></span>
-            <span class="xb-assistant-api-summary-text"><strong>答复交付</strong><small data-delivery-status></small></span>
+            <span class="xb-assistant-api-summary-text"><strong>${DELIVERY_COPY.title}</strong><small data-delivery-status></small></span>
         </button>
         <section id="xb-assistant-delivery-popover" class="xb-assistant-settings-page" aria-labelledby="xb-assistant-delivery-title" hidden>
-            <header class="xb-assistant-api-popover-header"><strong id="xb-assistant-delivery-title">答复交付</strong><button data-delivery-close class="xb-assistant-text-button" type="button">${S.back}</button></header>
+            <header class="xb-assistant-api-popover-header"><strong id="xb-assistant-delivery-title">${DELIVERY_COPY.title}</strong><button data-delivery-close class="xb-assistant-text-button" type="button">${S.back}</button></header>
             <div class="xb-assistant-api-popover-body xb-assistant-delivery-form">
                 <label><input type="checkbox" data-delivery-enabled> 启用答复交付</label>
                 <p>实验性功能。你可以在这里为小白助手添加额外的工作要求，调整它最终给出的答复。</p>

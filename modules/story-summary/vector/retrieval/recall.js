@@ -23,7 +23,7 @@ import { getEngineFingerprint, embed } from '../utils/embedder.js';
 import { xbLog } from '../../../../core/debug-core.js';
 import { throwIfSignalAborted } from '../../../../shared/common/abort-utils.js';
 import { embedRecallQuery } from './query-embedding.js';
-import { getContext } from '../../../../../../../extensions.js';
+import { getContext } from '../../data/memory-context.js';
 import {
     buildQueryBundle,
     describeQueryFocusOwnership,
@@ -239,7 +239,7 @@ function computeR2Weights(segments, hintsSegment) {
 // [Anchors] L0 StateAtoms 检索
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function recallAnchors(queryVector, vectorConfig, metrics, snapshot = null, signal = null) {
+async function recallAnchors(queryVector, vectorConfig, metrics, snapshot = null, signal = null, atomsList = getStateAtoms()) {
     const { chatId } = getContext();
     if (!chatId || !queryVector?.length) {
         return { hits: [], floors: new Set() };
@@ -255,7 +255,6 @@ async function recallAnchors(queryVector, vectorConfig, metrics, snapshot = null
         return { hits: [], floors: new Set() };
     }
 
-    const atomsList = getStateAtoms();
     const atomMap = new Map(atomsList.map(a => [a.atomId, a]));
 
     const runtimeScores = await scoreRecallRuntimeAnchors(chatId, queryVector, { signal });
@@ -565,7 +564,8 @@ function buildMustKeepFloors(lexicalResult, lexicalTerms, atomFloorSet, chat) {
 // [Stage 6] Floor 融合 + Rerank
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexicalResult, lexicalTerms, metrics, stageObserver, signal = null) {
+async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexicalResult, lexicalTerms, metrics, stageObserver, signal = null,
+    allAtoms = getStateAtoms(), allowsChunk) {
     const { chatId, chat, name1, name2 } = getContext();
     if (!chatId) return { l0Selected: [], l1ScoredByFloor: new Map(), mustKeepFloors: [], sourceTurns: [] };
     const captureStages = typeof stageObserver === 'function';
@@ -595,7 +595,7 @@ async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexic
     // 6b. Lexical floor rank（密度加成 + Dense 门槛过滤）
     // ─────────────────────────────────────────────────────────────────
 
-    const atomFloorSet = new Set(getStateAtoms().map(a => a.floor));
+    const atomFloorSet = new Set(allAtoms.map(a => a.floor));
 
     const lexFloorAgg = new Map();
     // Replay-only observer data: preserves the pre-gate lexical floor set without affecting recall.
@@ -737,7 +737,7 @@ async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexic
         metrics.evidence.l1PrefetchWithContextFloors = floorsToFetch.size;
     }
 
-    const l1ScoredByFloor = await pullAndScoreL1(chatId, [...floorsToFetch], queryVector, signal);
+    const l1ScoredByFloor = await pullAndScoreL1(chatId, [...floorsToFetch], queryVector, signal, allowsChunk);
 
     // ─────────────────────────────────────────────────────────────────
     // 6e. 构建一份 U/A rerank document：完整 USER + AI 前三锚点及邻块
@@ -828,7 +828,6 @@ async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexic
     // Floor-based L0 collection:
     // once a floor is selected by fusion/rerank, L0 atoms come from that floor.
     // Dense anchor hits are used as similarity signals (ranking), not hard admission.
-    const allAtoms = getStateAtoms();
     const atomById = new Map(allAtoms.map(a => [a.atomId, a]));
     const anchorSimilarityByAtomId = new Map((anchorHits || []).map(h => [h.atomId, h.similarity || 0]));
     const matchedAtomsByFloor = new Map();
@@ -936,7 +935,7 @@ async function locateAndPullEvidence(anchorHits, queryVector, rerankQuery, lexic
 // [L1] 拉取 + Cosine 打分
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function pullAndScoreL1(chatId, floors, queryVector, signal = null) {
+async function pullAndScoreL1(chatId, floors, queryVector, signal = null, allowsChunk) {
     const T0 = performance.now();
     if (!chatId || !floors?.length || !queryVector?.length) {
         const result = new Map();
@@ -954,6 +953,9 @@ async function pullAndScoreL1(chatId, floors, queryVector, signal = null) {
     }
 
     const result = await scoreRecallRuntimeL1(chatId, floors, queryVector, { signal });
+    if (allowsChunk) for (const [floor, chunks] of result) {
+        result.set(floor, chunks.filter(chunk => allowsChunk(chunk.chunkId, chunk.text)));
+    }
     result._cosineTime = Math.round(performance.now() - T0);
     result._stats ||= {};
     result._stats.totalTime = result._cosineTime;
@@ -970,7 +972,7 @@ async function pullAndScoreL1(chatId, floors, queryVector, signal = null) {
     return result;
 }
 
-async function buildL1PairsForSelectedFloors(l0Selected, queryVector, prefetchedL1ByFloor, metrics, signal = null) {
+async function buildL1PairsForSelectedFloors(l0Selected, queryVector, prefetchedL1ByFloor, metrics, signal = null, allowsChunk) {
     const T0 = performance.now();
     const { chatId, chat } = getContext();
 
@@ -1024,7 +1026,7 @@ async function buildL1PairsForSelectedFloors(l0Selected, queryVector, prefetched
 
     const missingFloors = [...requiredFloors].filter(f => !merged.has(f));
     if (missingFloors.length > 0) {
-        const extra = await pullAndScoreL1(chatId, missingFloors, queryVector, signal);
+        const extra = await pullAndScoreL1(chatId, missingFloors, queryVector, signal, allowsChunk);
         totalCosineTime += Number(extra._cosineTime || 0);
         aggregateStats.chunkFetchTime += Number(extra._stats?.chunkFetchTime || 0);
         aggregateStats.vectorFetchTime += Number(extra._stats?.vectorFetchTime || 0);
@@ -1176,9 +1178,12 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
         signal = null,
         diagnostics = null,
         withQueryEmbedding,
+        sourceRead,
     } = options;
     const captureStages = typeof stageObserver === 'function';
     const events = Array.isArray(allEvents) ? allEvents : [];
+    const allAtoms = sourceRead?.atoms || getStateAtoms();
+    const allowsChunk = sourceRead?.allowsChunk;
 
     const metrics = createMetrics();
     if (diagnostics) {
@@ -1321,7 +1326,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
 
     const T_R1_Anchor_Start = performance.now();
     if (diagnostics) diagnostics.stage = 'round1-retrieval';
-    const { hits: anchorHits_v0 } = await recallAnchors(queryVector_v0, vectorConfig, null, snapshot, signal);
+    const { hits: anchorHits_v0 } = await recallAnchors(queryVector_v0, vectorConfig, null, snapshot, signal, allAtoms);
     const r1AnchorTime = Math.round(performance.now() - T_R1_Anchor_Start);
     metrics.timing.round1AnchorSearch = r1AnchorTime;
 
@@ -1436,6 +1441,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
         metrics,
         snapshot,
         signal,
+        allAtoms,
     );
     metrics.timing.anchorSearch = Math.round(performance.now() - T_R2_Anchor_Start);
 
@@ -1497,6 +1503,10 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
         if (diagnostics) diagnostics.stage = 'lexical-search';
         if (index) {
             lexicalResult = await searchLexicalIndex(index, bundle.lexicalTerms);
+            if (allowsChunk) {
+                lexicalResult.chunkScores = lexicalResult.chunkScores.filter(row => allowsChunk(row.chunkId));
+                lexicalResult.chunkIds = lexicalResult.chunkIds.filter(id => allowsChunk(id));
+            }
             for (const failure of lexicalResult.failures) {
                 recordRecallFallback(diagnostics, 'lexical-search', new Error(
                     `Lexical term search failed: ${failure.term}`, { cause: failure.error },
@@ -1607,7 +1617,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
         lexicalResult.queryTerms,
         metrics,
         stageObserver,
-        signal
+        signal, allAtoms, allowsChunk,
     );
     if (metrics.evidence.rerankFailed) recordRecallFallback(diagnostics, 'floor-rerank', '重排失败，使用融合顺序');
 
@@ -1623,7 +1633,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
     const diffusionResult = await diffuseRecallRuntimeL0(
         chatId,
         l0Selected,          // seeds (rerank-verified)
-        getStateAtoms(),     // all L0 atoms; vectors stay in runtime
+        allAtoms,           // source-matched L0 atoms; vectors stay in runtime
         queryVector_v1,      // R2 query vector (for cosine gate)
         { name1, signal },
     );
@@ -1713,6 +1723,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
         l1ScoredByFloor,
         metrics,
         signal,
+        allowsChunk,
     );
 
     // Candidate packing always consumes relevance order. Normalize the base
@@ -1769,6 +1780,7 @@ export async function recallMemory(allEvents, vectorConfig, options = {}) {
             sourceTurns,
             sourceEvents: eventHits.filter(item => item?._evidenceEligible === true),
             lexicalScores: lexicalResult.chunkScores,
+            blockedFromFloor: sourceRead?.blockedFromFloor, blockedFloors: sourceRead?.blockedFloors,
             temporalCarrier,
             signal,
         };

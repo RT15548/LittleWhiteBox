@@ -1,5 +1,4 @@
-import { normalizeAgentSettings } from '../../../agent-core/config.js';
-import { resolveActiveProviderConfig } from '../../../agent-core/provider-resolution.js';
+import { resolveOsAgentProvider } from '../agent/execution.js';
 import { classifyProviderFailure } from '../agent/provider-failure.js';
 import type { AcceptedTurnSource } from './accepted-turn-source.js';
 import {
@@ -24,7 +23,6 @@ import type { MaintenanceDataMessage, MaintenanceParticipant, MaintenanceRegistr
 import { waitForMaintenanceWriteReady, type MaintenanceRootWriteGate } from './root-write-gate.js';
 import { escapePromptData } from './prompt-safety.js';
 
-type UnknownRecord = Record<string, unknown>;
 
 export interface MaintenanceGateway {
     loadConfig: () => unknown | Promise<unknown>;
@@ -336,8 +334,6 @@ export function createMaintenanceJobExecutor(
         }
 
         let loaded: unknown;
-        let config: ReturnType<typeof normalizeAgentSettings>;
-        let providerConfig: ReturnType<typeof resolveActiveProviderConfig>;
         try {
             const load = await startWhenReady(job, gateway.loadConfig);
             if (!load.started) { return cancelledJobOutcome(job, 'source-invalidated'); }
@@ -345,13 +341,13 @@ export function createMaintenanceJobExecutor(
             if (!await readySessions(job)) {return guardJob(job)
                 ? failedJobOutcome(job, active.map(run => run.participant.id), 'storage-unavailable')
                 : cancelledJobOutcome(job, job.cancelledReason || 'source-invalidated');}
-            config = normalizeAgentSettings((loaded || {}) as UnknownRecord);
-            providerConfig = resolveActiveProviderConfig(config);
         } catch (error) {
             report(error);
             return failedJobOutcome(job, active.map(run => run.participant.id), 'config-load-failed');
         }
-        if (!String(providerConfig.model || '').trim()) {
+        try { resolveOsAgentProvider(loaded); }
+        catch (error) {
+            report(error);
             return failedJobOutcome(job, active.map(run => run.participant.id), 'agent-not-configured');
         }
 

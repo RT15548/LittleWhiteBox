@@ -69,6 +69,7 @@ import {
     preloadPreviewDisplayUrl,
     warmSlotPreviewNeighbors,
     getThumbnailCandidates,
+    getRecentEasterEggTitles,
 } from "../../shared/gallery-cache.js";
 import { getContinuityImageRecords } from '../../shared/draw-common.js';
 import { ScenePlannerError, generateAndParseScenePlan, prepareScenePlannerInput } from "../../shared/scene-planner.js";
@@ -155,7 +156,7 @@ import {
     NOVEL_PROMPT_GUIDES,
 } from "./novel-model-capabilities.js";
 import { NovelV5RequestError, V5_QUALITY_IDS, V5_UC_IDS } from "./novel-v5-request.js";
-import { compile as compileNovelScenePlan, compileNovelImageRequest, getNovelVibeNames, getPotentialNovelReferenceFiles, getSelectedNovelReferenceFiles } from "./compiler.js";
+import { compileNovelImageRequest, getNovelVibeNames, getPotentialNovelReferenceFiles, getSelectedNovelReferenceFiles, resolveNovelTaskRecipe } from "./compiler.js";
 import { readNovelV5ErrorText, readNovelV5FinalImage, NovelV5StreamError } from "./novel-v5-stream.js";
 import { isNovelFixedDrawSize } from '../../shared/draw-size.js';
 import { validateDrawInput } from '../../shared/public-api.js';
@@ -227,11 +228,13 @@ import { IMAGE_SAVE_COPY, setAutoSaveImages } from '../../shared/image-save-core
 import { autoSaveDeliveredImage, imageFilePrefix } from '../../shared/image-autosave.js';
 import { replaceSceneSlotElements } from "../../shared/scene-slot-dom.js";
 import { createSceneSource, normalizeMessageSceneSourceText } from "../../shared/scene-source.js";
+import { planChatSceneSelection, prepareChatSceneSelection } from "../../shared/scene-selection.js";
 import { createDrawImageSlotRegex, stripDrawImageSlots } from "../../shared/image-marker-syntax.js";
 import { ScenePlacementError, bindScenePlanSource } from "../../shared/scene-placement.js";
 import { retryScenePlanning } from "../../shared/planner-retry.js";
 import { pickNeighborAfterRemoval, reorderPresetsByIds } from "../../shared/preset-order.js";
 import { submitPreparedChatImages, registerPreparedImageProvider } from "../../shared/prepared-chat-images.js";
+import { EASTER_EGG_TASK_KIND } from "../../shared/scene-plan-contract.js";
 import { prepareImageInput } from '../../shared/prepared-image-input.js';
 import { acquireFloorImageJob, getFloorImageJob, getFloorImageJobs, getFloorImagePhase, getFloorImageState, releaseFloorImageJob, observeFloorImageJob, failFloorImageJob, clearFloorImageJobs, resolveFloorImageJobTarget, rebaseFloorImageJobsAfterSwipeDeletion } from '../../shared/floor-image-job.js';
 import { createImageRequestAttempt, imageHttpFailure, withImageRequestOutcome, ImageRequestOutcome } from '../../shared/image-request-outcome.js';
@@ -351,11 +354,14 @@ async function checkBackendPluginStatus({ signal } = {}) {
 
 function holdNovelPlanningReferences(settings, preset, cast) {
     const knownCharacters = selectEnabledCharacters(characterLibraryFromSettings(settings));
-    return holdNovelReferenceFiles(getCurrentUserHandle(), getPotentialNovelReferenceFiles(cast, {
-        knownCharacters, params: preset?.params,
-        vibeReferences: resolvePresetVibes(preset, settings.vibeLibrary).references,
-        preferCharacterReference: preset?.vibe?.preferCharacterReference,
+    const eggPreset = settings.easterEggEnabled ? resolveEasterEggPreset(settings) : null;
+    const presets = eggPreset && eggPreset.id !== preset?.id ? [preset, eggPreset] : [preset];
+    const files = presets.flatMap(item => getPotentialNovelReferenceFiles(cast, {
+        knownCharacters, params: item?.params,
+        vibeReferences: resolvePresetVibes(item, settings.vibeLibrary).references,
+        preferCharacterReference: item?.vibe?.preferCharacterReference,
     }));
+    return holdNovelReferenceFiles(getCurrentUserHandle(), [...new Set(files)]);
 }
 
 async function assertDrawingRuntimeHost(signal) {
@@ -750,7 +756,7 @@ function describeApiError(status, text, fallbackType) {
         case 500: return new NovelDrawError('图片请求失败（HTTP 500）：服务器处理请求时发生内部错误。', ErrorType.UNKNOWN);
         case 502: return new NovelDrawError('图片请求失败（HTTP 502）：负责转发请求的网关或代理，从上游服务器收到无效响应。', ErrorType.UNKNOWN);
         case 503: return new NovelDrawError('图片请求失败（HTTP 503）：服务器暂时无法处理请求，可能正在维护或负载过高。', ErrorType.UNKNOWN);
-        default: return new NovelDrawError(`失败: ${text || status}`, fallbackType);
+        default: return new NovelDrawError(`图片请求失败（HTTP ${status}）${text ? `：${text}` : ''}`, fallbackType);
     }
 }
 
@@ -1208,6 +1214,10 @@ function getRuntimeSettings() {
         worldbooks: sharedSettings.worldbooks,
         danbooruLocalDB: sharedSettings.danbooruLocalDB,
         messageFilterRules: sharedSettings.messageFilterRules,
+        imageTitleMode: sharedSettings.imageTitleMode,
+        maxImages: sharedSettings.maxImages,
+        easterEggEnabled: sharedSettings.easterEggEnabled,
+        easterEggParamsPresetId: sharedSettings.easterEggParamsPresetId,
     };
 }
 
@@ -1644,12 +1654,13 @@ function countFields(char) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 // 后端发送：前端负责解析完整端点，ST server plugin 只代发并返回 base64。
-async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payload, signal, timeout, attempt }) {
+async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payload, signal, timeout, attempt, retryDelayMs }) {
     let res;
     try {
         const request = endpoint => {
-            const body = JSON.stringify({ url: endpoint === NAI_BACKEND_GENERATE ? legacyBaseUrl : url,
-                key: apiKey, insecure: !!insecure, payload, timeout });
+            const legacy = endpoint === NAI_BACKEND_GENERATE;
+            const body = JSON.stringify({ url: legacy ? legacyBaseUrl : url,
+                key: apiKey, insecure: !!insecure, payload, timeout, retryDelayMs: legacy ? undefined : retryDelayMs });
             attempt.submit(signal);
             return fetch(endpoint, {
                 method: 'POST',
@@ -1679,11 +1690,7 @@ async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payloa
     if (!data || typeof data !== 'object' || data.ok !== true) {
         const status = data?.status;
         const msg = data?.error || '后端生图失败';
-        if (data?.ok === false && Number.isInteger(status)) {
-            const error = parseApiError(status, msg);
-            error.upstreamResponse = true;
-            throw error;
-        }
+        if (data?.ok === false && Number.isInteger(status)) throw parseApiError(status, msg);
         if (data?.code === 'timeout') throw new NovelDrawError('请求超时', ErrorType.TIMEOUT);
         throw new NovelDrawError(msg, ErrorType.UNKNOWN);
     }
@@ -1696,10 +1703,10 @@ async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payloa
     return formatImageBase64(data.base64, data.mime);
 }
 
-async function generateV5ViaBackend({ url, apiKey, insecure, payload, signal, timeout, attempt }) {
+async function generateV5ViaBackend({ url, apiKey, insecure, payload, signal, timeout, attempt, retryDelayMs }) {
     let response;
     try {
-        const body = JSON.stringify({ url, key: apiKey, insecure: !!insecure, payload, timeout });
+        const body = JSON.stringify({ url, key: apiKey, insecure: !!insecure, payload, timeout, retryDelayMs });
         attempt.submit(signal);
         response = await fetch(NAI_BACKEND_GENERATE_STREAM, {
             method: 'POST',
@@ -1829,17 +1836,51 @@ function createNovelRequestSeed(params = {}) {
     return Math.floor(Math.random() * (MAX_SEED + 1));
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 彩蛋专用画师串预设：彩蛋任务（kind = easter_egg）改用该预设的画师串/参数/Vibe
+// ═══════════════════════════════════════════════════════════════════════════
+
+function resolveEasterEggPreset(settings) {
+    const id = String(settings.easterEggParamsPresetId || '').trim();
+    if (!id) return null;
+    return (settings.paramsPresets || []).find(p => p.id === id) || null;
+}
+
+async function buildEasterEggOverride({ settings, tasks, preset, signal, skipVibes = false }) {
+    if (!(tasks ? tasks.some(task => task.kind === EASTER_EGG_TASK_KIND) : settings.easterEggEnabled)) return null;
+    const eggPreset = resolveEasterEggPreset(settings);
+    if (!eggPreset || eggPreset.id === preset?.id) return null;
+    return {
+        ...snapshotNovelRecipePreset(eggPreset, settings),
+        seed: createNovelRequestSeed(eggPreset.params),
+        vibeReferences: skipVibes ? [] : await ensurePresetVibeReady(settings, eggPreset, { signal }),
+    };
+}
+
+function snapshotNovelRecipePreset(preset, settings) {
+    const size = String(settings.overrideSize || 'default');
+    return {
+        overrideSize: size !== 'default' ? size : (preset?.overrideSize === 'auto' ? 'auto' : 'default'),
+        params: cloneSettingsObject({ ...DEFAULT_PARAMS_PRESET.params, ...(preset?.params || {}) }),
+        presetId: String(preset?.id || ''),
+        positivePrefix: preset?.positivePrefix || '',
+        negativePrefix: preset?.negativePrefix || '',
+        preferCharacterReference: preset?.vibe?.preferCharacterReference === true,
+    };
+}
+
 export function createNovelGenerationRecipe({
     settings = getRuntimeSettings(),
     preset = getActiveParamsPreset(),
     itemCount = 0,
     vibeReferences = [],
     resolveForBackend,
+    easterEggOverride = null,
 } = {}) {
     if (typeof resolveForBackend !== 'boolean') {
         throw new TypeError('NovelAI generationRecipe 必须明确指定请求由浏览器还是后端发送');
     }
-    const params = { ...DEFAULT_PARAMS_PRESET.params, ...(preset?.params || {}) };
+    const { preferCharacterReference, ...presetSnapshot } = snapshotNovelRecipePreset(preset, settings);
     return {
         apiBaseUrl: String(settings.apiBaseUrl || '').trim(),
         apiKey: String(settings.apiKey || '').trim(),
@@ -1849,20 +1890,12 @@ export function createNovelGenerationRecipe({
             min: Number(settings.requestDelay?.min) || DEFAULT_SETTINGS.requestDelay.min,
             max: Number(settings.requestDelay?.max) || DEFAULT_SETTINGS.requestDelay.max,
         },
-        overrideSize: (() => {
-            // 悬浮囊显式选择（含显式 AI 自动）优先；选「跟随预设」时回落预设自身的尺寸模式。
-            const globalOverride = String(settings.overrideSize || 'default');
-            if (globalOverride !== 'default') return globalOverride;
-            return preset?.overrideSize === 'auto' ? 'auto' : 'default';
-        })(),
+        ...presetSnapshot,
+        ...(preferCharacterReference ? { preferCharacterReference } : {}),
+        ...(easterEggOverride ? { easterEggOverride } : {}),
         baseHref: globalThis.location?.href,
         resolveForBackend: resolveForBackend === true,
-        params: cloneSettingsObject(params),
-        presetId: String(preset?.id || ''),
-        positivePrefix: preset?.positivePrefix || '',
-        negativePrefix: preset?.negativePrefix || '',
         vibeReferences: Array.isArray(vibeReferences) ? cloneSettingsObject(vibeReferences) : [],
-        ...(preset?.vibe?.preferCharacterReference === true ? { preferCharacterReference: true } : {}),
         // 只携带有效启用的角色（分组开着且角色自己开着），后台 500 条上限也按这个数计。
         knownCharacters: cloneSettingsObject(selectEnabledCharacters(characterLibraryFromSettings(settings))),
         autoLearnEnabled: settings.autoLearnCharacters === true,
@@ -1871,7 +1904,7 @@ export function createNovelGenerationRecipe({
             : 'new_only',
         seeds: Array.from(
             { length: Math.max(0, Math.floor(Number(itemCount) || 0)) },
-            () => createNovelRequestSeed(params),
+            () => createNovelRequestSeed(presetSnapshot.params),
         ),
     };
 }
@@ -1895,7 +1928,7 @@ function prepareNovelImageRequest(
     }
 }
 
-async function executePreparedNovelRequest(prepared, requestConfig, signal) {
+async function executePreparedNovelRequest(prepared, requestConfig, signal, retryDelayMs) {
     const attempt = createImageRequestAttempt();
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
@@ -1921,6 +1954,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
                     payload,
                     signal: controller.signal,
                     timeout: requestConfig.timeout,
+                    retryDelayMs,
                 });
                 const decodeMessagePack = await loadMessagePackDecoderForResponse(response, controller);
                 const image = await readNovelV5FinalImage(response, {
@@ -1939,6 +1973,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal) {
                 payload,
                 signal: controller.signal,
                 timeout: requestConfig.timeout,
+                retryDelayMs,
             });
             console.log(`[NovelDraw] 完成(后端) ${Date.now() - startedAt}ms`);
             return base64;
@@ -2077,6 +2112,7 @@ async function runNovelImageBatch({
                     ErrorType.NETWORK,
                 );
             }
+            const minDelay = Number(settings.requestDelay?.min) || DEFAULT_SETTINGS.requestDelay.min;
             const backendRequest = compiledBatch
                 ? {
                     provider: compiledBatch.provider,
@@ -2089,9 +2125,10 @@ async function runNovelImageBatch({
                     context: {
                         key: requestConfig.apiKey,
                         insecure: requestConfig.insecureTLS,
+                        retryDelayMs: minDelay,
                     },
                     delay: {
-                        min: Number(settings.requestDelay?.min) || DEFAULT_SETTINGS.requestDelay.min,
+                        min: minDelay,
                         max: Number(settings.requestDelay?.max) || DEFAULT_SETTINGS.requestDelay.max,
                     },
                     items: prepared.map(item => ({
@@ -2170,14 +2207,16 @@ async function runNovelImageBatch({
         count: requests.length, signal, onItemReady, onItemSettled,
         outcomes, normalizeError: handleFetchError,
         request: index => enqueueImageRequest(
-            () => requestNovelImageWithRetry({
-                request: () => executePreparedNovelRequest(prepared[index], requestConfig, signal),
-                sendMode: requestConfig.sendMode,
-                signal,
-                // 429 是限速：等一个请求间隔再试，别把队列抖动直接报成失败。
-                retryDelayMs: randomDelay(settings.requestDelay?.min, settings.requestDelay?.max),
-                beforeRequest: () => onItemStarting?.({ index }),
-            }),
+            () => {
+                const retryDelayMs = randomDelay(settings.requestDelay?.min, settings.requestDelay?.max);
+                return requestNovelImageWithRetry({
+                    request: () => executePreparedNovelRequest(prepared[index], requestConfig, signal, retryDelayMs),
+                    sendMode: requestConfig.sendMode,
+                    signal,
+                    retryDelayMs,
+                    beforeRequest: () => onItemStarting?.({ index }),
+                });
+            },
             {
                 signal,
                 batchKey: queueBatch,
@@ -2840,7 +2879,7 @@ async function maybeAutoLearnFromTasks(tasks = [], settings = {}) {
     try {
         const tagsCopy = JSON.parse(JSON.stringify(settings.characterTags || []));
         const settingsCopy = { ...settings, characterTags: tagsCopy };
-        const learnResult = autoLearnFromTasks(tasks, settingsCopy);
+        const learnResult = autoLearnFromTasks(tasks.filter(task => task.kind !== EASTER_EGG_TASK_KIND), settingsCopy);
         if (!learnResult.ops.length) return;
         // 学习用的是任务开始时的快照；写回时把操作列表合并到保存时最新的角色库，
         // 任务期间用户的整理（分组、移动、复制、删除、导入、启停）原样保留。
@@ -2900,6 +2939,17 @@ export async function applyNovelDrawRunAutoLearn(record = {}) {
 }
 
 
+// 彩蛋防撞车：读取本聊天最近的彩蛋标题喂给规划器（未开彩蛋或读取失败都返回空数组，不挡主流程）。
+async function collectEasterEggHistory({ chatId, beforeMessageId = null } = {}) {
+    if (!chatId || getSharedDrawSettings()?.easterEggEnabled !== true) return [];
+    try {
+        return await getRecentEasterEggTitles({ chatId, beforeMessageId, limit: 10 });
+    } catch (e) {
+        console.warn('[NovelDraw] 读取彩蛋历史失败:', e);
+        return [];
+    }
+}
+
 async function buildNovelScenePlannerOptions({
     sceneSource,
     presentCharacters,
@@ -2910,6 +2960,7 @@ async function buildNovelScenePlannerOptions({
     onStateChange,
     continuityText = '',
     continuityRecords = null,
+    easterEggHistory = null,
 }) {
     let worldbookEntries = null;
     const customPrompts = getActivePromptPreset(settings) || DEFAULT_PROMPT_CONFIG;
@@ -2946,6 +2997,8 @@ async function buildNovelScenePlannerOptions({
         worldbookEntries,
         // 悬浮菜单“数目”覆盖优先于参数预设；覆盖为空时沿用预设（0 = 不指定）。
         maxImages: resolveEffectiveMaxImages(settings, preset),
+        easterEgg: settings.easterEggEnabled === true,
+        easterEggHistory: Array.isArray(easterEggHistory) ? easterEggHistory : [],
         maxCharactersPerImage: preset.maxCharactersPerImage || 0,
         absoluteMaxCharactersPerImage: capability.maxCharactersPerImage,
         modelGuide: getEffectiveNovelModelGuide(model, customPrompts),
@@ -2960,8 +3013,9 @@ async function buildNovelScenePlannerOptions({
     };
 }
 
-async function buildTextSourceTasks(options) {
-    return generateAndParseScenePlan(await buildNovelScenePlannerOptions(options));
+async function buildTextSourceTasks(options, galleryMeta) {
+    const easterEggHistory = await collectEasterEggHistory({ chatId: galleryMeta.chatId });
+    return generateAndParseScenePlan(await buildNovelScenePlannerOptions({ ...options, easterEggHistory }));
 }
 
 function detectNovelPresentCharacters(text, settings) {
@@ -3020,7 +3074,7 @@ async function generateImagesFromText(options = {}) {
                 useWorldbook: !!options.useWorldbook,
                 onStateChange: options.onStateChange,
                 continuityText,
-            });
+            }, galleryMeta);
         } catch (e) {
             console.error('[NovelDraw] 文本配图场景分析失败:', e);
             if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
@@ -3036,98 +3090,69 @@ async function generateImagesFromText(options = {}) {
         options.onStateChange?.('gen', { current: 0, total: tasks.length });
 
         const vibeReferences = await ensurePresetVibeReady(settings, preset, { signal });
-        const compiledBatch = compileNovelScenePlan(
-            tasks,
-            createNovelGenerationRecipe({
-                settings,
-                preset,
-                itemCount: tasks.length,
-                resolveForBackend: settings.sendMode === 'backend',
-                vibeReferences,
-            }),
-        );
-        const batchItems = compiledBatch.artifacts.map(({ task, promptData, vibeNames }) => {
-            const { scene, characterPrompts, negativePrompt } = promptData;
-            return {
-                task,
-                slotId: generateSlotId(),
-                scene,
-                characterPrompts,
-                tagsForStore: task.scene || '',
-                vibeNames,
-                negativePrompt,
-                request: {
-                    scene,
-                    characterPrompts,
-                    negativePrompt,
-                    params: preset.params || {},
-                },
-            };
-        });
+        const easterEggOverride = await buildEasterEggOverride({ settings, tasks, preset, signal });
+        const { requests, compiledBatch, metadata } = prepareImageInput('novelai', tasks, createNovelGenerationRecipe({
+            settings,
+            preset,
+            itemCount: tasks.length,
+            resolveForBackend: settings.sendMode === 'backend',
+            vibeReferences,
+            easterEggOverride,
+        }));
+        const slotIds = tasks.map(() => generateSlotId());
         const batchResult = await runNovelImageBatch({
-            requests: batchItems.map(item => item.request),
+            requests,
             compiledBatch,
             signal,
             monitorGeneration,
             queueBatch: job,
             onStateChange: options.onStateChange,
             onItemReady: async ({ index, base64 }) => {
-                const item = batchItems[index];
+                const slotId = slotIds[index];
+                const preview = metadata[index];
                 const imgId = generateImgId();
                 await storePreview({
                     ...galleryMeta,
-                    presetId: preset.id,
+                    ...preview,
                     imgId,
-                    slotId: item.slotId,
+                    slotId,
                     messageId,
                     base64,
-                    tags: item.tagsForStore,
-                    positive: item.scene,
-                    orientation: item.task.orientation ?? null,
-                    title: item.task.title,
-                    characterPrompts: item.characterPrompts,
-                    negativePrompt: item.negativePrompt,
-                    vibeNames: item.vibeNames,
                 });
-                await setSlotSelection(item.slotId, imgId);
-                observeBackgroundTask(autoSaveDeliveredImage({ imgId, slotId: item.slotId, filePrefix: imageFilePrefix("novelai") }), { source: import.meta.url, operation: "autoSaveDeliveredImage" });
+                await setSlotSelection(slotId, imgId);
+                observeBackgroundTask(autoSaveDeliveredImage({ imgId, slotId, filePrefix: imageFilePrefix("novelai") }), { source: import.meta.url, operation: "autoSaveDeliveredImage" });
                 successCount++;
                 images[index] = {
-                    slotId: item.slotId,
+                    slotId,
                     imgId,
-                    placement: item.task.placement,
-                    tags: item.tagsForStore,
-                    positive: item.scene,
-                    negativePrompt: item.negativePrompt,
+                    placement: tasks[index].placement,
+                    tags: preview.tags,
+                    positive: preview.positive,
+                    negativePrompt: preview.negativePrompt,
                     displayUrl: getPreviewDisplayUrl({ imgId, base64 }),
                     success: true,
                 };
             },
             onItemSettled: async ({ index, state, error }) => {
                 if (state === 'cancelled') return;
-                const item = batchItems[index];
+                const slotId = slotIds[index];
+                const preview = metadata[index];
                 console.error(`[NovelDraw] 文本配图 ${index + 1} 失败:`, error);
                 const errorType = classifyError(error);
                 await storeFailedPlaceholder({
                     ...galleryMeta,
-                    slotId: item.slotId,
+                    ...preview,
+                    slotId,
                     messageId,
-                    tags: item.tagsForStore,
-                    positive: item.scene,
                     errorType: errorType.code,
                     errorMessage: errorType.desc,
-                    vibeNames: item.vibeNames,
-                    characterPrompts: item.characterPrompts,
-                    orientation: item.task.orientation ?? null,
-                    title: item.task.title,
-                    negativePrompt: item.negativePrompt,
                 });
                 images[index] = {
-                    slotId: item.slotId,
-                    placement: item.task.placement,
-                    tags: item.tagsForStore,
-                    positive: item.scene,
-                    negativePrompt: item.negativePrompt,
+                    slotId,
+                    placement: tasks[index].placement,
+                    tags: preview.tags,
+                    positive: preview.positive,
+                    negativePrompt: preview.negativePrompt,
                     success: false,
                     error: errorType,
                 };
@@ -3164,22 +3189,24 @@ async function runPreparedNovelSlots(input) {
         const vibeReferences = await ensurePresetVibeReady(settings, preset, {
             signal: job.controller.signal,
         });
+        // 彩蛋预设只按任务 kind 匹配，不需要先拿朝向，直接用 input.tasks 判定。
+        const easterEggOverride = await buildEasterEggOverride({
+            settings, tasks: input.tasks, preset, skipVibes: input.manual === true,
+            signal: job.controller.signal,
+        });
         const recipe = createNovelGenerationRecipe({
             settings,
             preset,
             itemCount: input.tasks.length,
             vibeReferences,
             resolveForBackend: resolveNovelImageTransport(settings) !== 'frontend',
+            easterEggOverride,
         });
         if (!input.manual) releaseReferences = holdNovelReferenceFiles(getCurrentUserHandle(),
             getSelectedNovelReferenceFiles(input.tasks, recipe));
-        const tasks = await resolveImageTaskOrientations(input.tasks, recipe.overrideSize, job.controller.signal);
-        const prepared = prepareImageInput('novelai', tasks, recipe);
-        const compiledBatch = prepared.compiledBatch;
-        const requests = prepared.requests;
-        // 原始角色快照随每张图入库：锚点只在图片实际生成成功后生效（含手动槽位逐张生成），
-        // 失败/被丢弃的计划不进锚点
-        const metadata = prepared.metadata;
+        const tasks = await resolveImageTaskOrientations(input.tasks,
+            task => resolveNovelTaskRecipe(task, recipe).overrideSize, job.controller.signal);
+        const { metadata, requests, compiledBatch } = prepareImageInput('novelai', tasks, recipe);
         job.phase = 'gen';
         const monitorGeneration = backendJobMonitors.captureGeneration();
         return await submitPreparedChatImages({
@@ -3252,6 +3279,8 @@ async function generateAndInsertImages({
                 bodyText: sceneSource.content,
                 maxEntries: settings.continuityMaxEntries,
             });
+        // 彩蛋防撞车：本楼层之前的彩蛋标题，规划时要求避开重复题材。
+        const easterEggHistory = await collectEasterEggHistory({ chatId: getContext().chatId, beforeMessageId: messageId });
 
         if (!manualSlots && isNovelImageBackendJobEnabled(settings)) {
             job.phase = 'submitting';
@@ -3263,6 +3292,12 @@ async function generateAndInsertImages({
                 vibeReferences,
                 preferCharacterReference: preset?.vibe?.preferCharacterReference,
             });
+            // 彩蛋专用预设的 Vibe 同样在提交前备好；覆盖块随 recipe 提交，后端编译层按 kind 命中
+            const easterEggOverride = await buildEasterEggOverride({ settings, preset, signal });
+            const eggReferences = easterEggOverride ? getPotentialNovelReferenceFiles(presentCharacters, {
+                ...easterEggOverride,
+                knownCharacters: selectEnabledCharacters(characterLibraryFromSettings(settings)),
+            }) : [];
             return await submitProviderDrawRun({
                 ctx,
                 message,
@@ -3270,7 +3305,7 @@ async function generateAndInsertImages({
                 provider: DRAW_RUN_PROVIDER,
                 signal,
                 preparePlanner: async ({ maxPlanImages }) => {
-                    if (possibleReferences.length) await prepareNovelReferenceBackend(getRequestHeaders, signal);
+                    if (possibleReferences.length || eggReferences.length) await prepareNovelReferenceBackend(getRequestHeaders, signal);
                     job.phase = 'llm';
                     return prepareScenePlannerInput({
                         executionTarget: 'server',
@@ -3283,6 +3318,7 @@ async function generateAndInsertImages({
                             onStateChange,
                             continuityText,
                             continuityRecords,
+                            easterEggHistory,
                         }),
                         maxPlanImages,
                     });
@@ -3293,6 +3329,7 @@ async function generateAndInsertImages({
                     itemCount: prepared.planner.validationContext.maxPlanImages,
                     vibeReferences,
                     resolveForBackend: true,
+                    easterEggOverride,
                 }),
                 automatic,
                 getCurrentContext: getContext,
@@ -3332,6 +3369,7 @@ async function generateAndInsertImages({
                     onStateChange,
                     continuityText,
                     continuityRecords,
+                    easterEggHistory,
                 }));
                 if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
                 await maybeAutoLearnFromTasks(planned, settings);
@@ -3358,6 +3396,88 @@ async function generateAndInsertImages({
         throw error;
     } finally {
         releaseReferences?.();
+        releaseGenerationJob(job);
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 选段生图：选中一段文字 → 场景规划器扩写成单张 → 定点插入该段之后
+// ═══════════════════════════════════════════════════════════════════════════
+
+async function generateSelectionImages({
+    messageId,
+    onStateChange,
+    ...selection
+}) {
+    const job = createGenerationJob(messageId);
+    onStateChange = observeFloorImageJob(job, { getCurrentContext: getContext, onStateChange, classifyError });
+
+    try {
+        await loadSettings();
+        await loadSharedDrawSettings();
+        const { ctx, message, messageId: liveId } = resolveFloorImageJobTarget(job, getContext());
+        messageId = liveId;
+        if (!message) throw new NovelDrawError('消息不存在', ErrorType.PARSE);
+        if (message.is_user || message.is_system) throw new NovelDrawError('只能为 AI 消息生成选段配图', ErrorType.PARSE);
+
+        const signal = job.controller.signal;
+        const settings = cloneSettingsObject(getRuntimeSettings());
+        const preset = cloneSettingsObject(getActiveParamsPreset());
+        if (!preset) throw new NovelDrawError('无可用的 NovelAI 参数预设', ErrorType.PARSE);
+
+        const filterRules = settings.messageFilterRules?.length
+            ? settings.messageFilterRules
+            : DEFAULT_MESSAGE_FILTER_RULES;
+        const selected = prepareChatSceneSelection(message.mes, selection, filterRules);
+        const { fullSource, selectionSource } = selected;
+
+        const presentCharacters = detectNovelPresentCharacters(fullSource.content, settings);
+        // 上镜锚点：与正文生成一致，从图片记录重建本聊天、目标楼层之前、当前分支的图。
+        const continuityRecords = settings.continuityEnabled === false
+            ? []
+            : applyContinuityEdits(await getContinuityImageRecords({
+                chat: ctx.chat,
+                beforeMessageId: messageId,
+                maxFloors: settings.continuityMaxFloors,
+            }), readContinuityEdits(ctx), { beforeMessageId: messageId });
+        const continuityText = settings.continuityEnabled === false
+            ? ''
+            : buildContinuityBlockForRequest({
+                records: continuityRecords,
+                presentCharacters,
+                bodyText: fullSource.content,
+                maxEntries: settings.continuityMaxEntries,
+            });
+
+        job.phase = 'llm';
+        onStateChange?.('llm', toScenePlannerProgress());
+        if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+
+        let planned;
+        try {
+            const plannerOptions = await buildNovelScenePlannerOptions({
+                sceneSource: selectionSource,
+                presentCharacters,
+                settings,
+                preset,
+                signal,
+                onStateChange,
+                continuityText,
+                continuityRecords,
+            });
+            planned = await planChatSceneSelection(selected, plannerOptions, job, getContext);
+        } catch (e) {
+            console.error('[NovelDraw] 选段配图场景分析失败:', e);
+            if (signal.aborted) throw new NovelDrawError('已取消', ErrorType.ABORTED);
+            throw e;
+        }
+
+        await maybeAutoLearnFromTasks(planned.tasks, settings);
+        return await runPreparedNovelSlots({ ...planned, settings, preset, job, onStateChange });
+    } catch (error) {
+        failFloorImageJob(job, error);
+        throw error;
+    } finally {
         releaseGenerationJob(job);
     }
 }
@@ -3551,7 +3671,11 @@ async function sendInitData() {
             cacheDays: getSharedDrawSettings().cacheDays,
             imageTitleMode: getSharedDrawSettings().imageTitleMode,
             autoGenerateImages: getSharedDrawSettings().autoGenerateImages !== false,
+            maxImages: getSharedDrawSettings().maxImages,
+            easterEggEnabled: getSharedDrawSettings().easterEggEnabled === true,
+            easterEggParamsPresetId: getSharedDrawSettings().easterEggParamsPresetId || null,
             saveAsJpeg: getSharedDrawSettings().saveAsJpeg === true,
+            saveAsJpegMetadata: getSharedDrawSettings().saveAsJpegMetadata === true,
             autoSaveImages: getSharedDrawSettings().autoSaveImages === true,
             saveImagesByFolder: getSharedDrawSettings().saveImagesByFolder === true,
             selectedParamsPresetId: settings.selectedParamsPresetId,
@@ -3958,6 +4082,19 @@ async function handleFrameMessage(event) {
             break;
         }
 
+        case 'SAVE_JPEG_METADATA': {
+            const nextKeepMetadata = data.saveAsJpegMetadata === true;
+            const ok = await updateSharedDrawSettingsPersistent((settings) => {
+                settings.saveAsJpegMetadata = nextKeepMetadata;
+            }, '已保存', { notify: false, silent: false });
+            if (iframe.isConnected) postToIframe(iframe, {
+                type: 'STATUS', state: ok ? 'success' : 'error', target: 'jpeg-metadata',
+                text: ok ? GALLERY_JPEG_COPY.saved : GALLERY_JPEG_COPY.saveFailed,
+                saveAsJpegMetadata: getSharedDrawSettings().saveAsJpegMetadata === true,
+            }, 'LittleWhiteBox-NovelDraw');
+            break;
+        }
+
         // 自动保存与按日期保存两个开关一起提交，宿主回执后页面才恢复控件。
         case 'SAVE_IMAGE_SAVE_OPTIONS': {
             const autoSaveImages = data.autoSaveImages === true;
@@ -4013,6 +4150,31 @@ async function handleFrameMessage(event) {
         case 'BATCH_CANCEL_EXPORT':
             galleryExportAbort?.abort();
             break;
+
+        case 'SAVE_EASTER_EGG': {
+            const nextEnabled = data.easterEggEnabled === true;
+            const ok = await updateSharedDrawSettingsPersistent((settings) => {
+                settings.easterEggEnabled = nextEnabled;
+            }, '已保存', { notify: false, silent: false });
+            const iframe = document.getElementById('xiaobaix-novel-draw-iframe');
+            if (iframe) postToIframe(iframe, { type: 'STATE_PATCH',
+                patch: { easterEggEnabled: getSharedDrawSettings().easterEggEnabled === true } }, 'LittleWhiteBox-NovelDraw');
+            postStatus(ok ? 'success' : 'error', ok ? (nextEnabled ? '已开启彩蛋图' : '已关闭彩蛋图') : '保存失败', 'api');
+            break;
+        }
+
+        case 'SAVE_EASTER_EGG_PRESET': {
+            const rawId = data.easterEggParamsPresetId;
+            const nextId = rawId == null || String(rawId).trim() === '' ? null : String(rawId);
+            const ok = await updateSharedDrawSettingsPersistent((settings) => {
+                settings.easterEggParamsPresetId = nextId;
+            }, '已保存', { notify: false, silent: false });
+            const iframe = document.getElementById('xiaobaix-novel-draw-iframe');
+            if (iframe) postToIframe(iframe, { type: 'STATE_PATCH',
+                patch: { easterEggParamsPresetId: getSharedDrawSettings().easterEggParamsPresetId } }, 'LittleWhiteBox-NovelDraw');
+            postStatus(ok ? 'success' : 'error', ok ? '已保存彩蛋绘图预设' : '保存失败', 'api');
+            break;
+        }
 
         case 'TEST_API': {
             try {
@@ -5178,6 +5340,7 @@ export async function initNovelDraw() {
         generateNovelImage,
         generateImagesFromText,
         generateAndInsertImages,
+        generateSelectionImages,
         refreshSingleImage,
         saveSingleImage,
         testApiConnection,

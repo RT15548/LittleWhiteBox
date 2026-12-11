@@ -4,6 +4,7 @@ import { buildAgentSettingsPanelMarkup, syncAgentSettingsPanelFeedback } from '.
 import { createIdentifier } from '../../../shared/common/identifier.js';
 import { WORKSPACE_COPY } from '../workspace-copy.js';
 import { createSaveFeedback } from '../../agent-core/ui/save-feedback.js';
+import { SUMMARY_AGENT_SCOPE } from './settings.js';
 
 export function createSummaryAgentSettings(root, send, setHtml) {
     const pending = new Map();
@@ -29,14 +30,14 @@ export function createSummaryAgentSettings(root, send, setHtml) {
     }
     function render() {
         if (!mounted) {
-            setHtml(form, buildAgentSettingsPanelMarkup({ showAssistantPermissions: false, showDelegateSettings: false,
+            setHtml(form, buildAgentSettingsPanelMarkup({ showAssistantPermissions: false, executionScope: SUMMARY_AGENT_SCOPE,
                 showWebSettings: false, showInlineToast: true, configSave: state.configSave }));
             panel.bindSettingsPanelEvents(form);
             mounted = true;
         }
         if (state.configFormSyncPending) { panel.syncConfigToForm(form); state.configFormSyncPending = false; }
         syncAgentSettingsPanelFeedback(form, { configSave: state.configSave, inlineToastText: state.inlineToastText,
-            isBusy: state.configSave.status === 'saving', canDeletePreset: Object.keys(state.config.presets).length > 1 });
+            isBusy: state.configSave.status === 'saving' });
     }
     const panel = createAgentSettingsPanel({ state, render,
         showToast: message => { state.inlineToastText = message; render(); },
@@ -62,10 +63,16 @@ export function createSummaryAgentSettings(root, send, setHtml) {
     form.addEventListener('input', () => saveFeedback.resetSuccess());
     form.addEventListener('change', () => saveFeedback.resetSuccess());
     async function open() {
-        if (mounted || loading) return;
+        if (loading) return;
         loading = true;
-        status.textContent = WORKSPACE_COPY.loading; retry.hidden = true;
-        try { state.config = normalizeAgentConfig(await request('load')); render(); status.textContent = ''; }
+        if (!mounted) status.textContent = WORKSPACE_COPY.loading;
+        retry.hidden = true;
+        try {
+            const config = await request('load');
+            if (mounted) panel.acceptSavedConfig(config);
+            else { state.config = normalizeAgentConfig(config); render(); }
+            status.textContent = '';
+        }
         catch (error) { status.textContent = error.message; retry.hidden = false; }
         finally { loading = false; }
     }

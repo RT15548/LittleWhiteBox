@@ -1,5 +1,3 @@
-import { normalizeEmotion } from './tts-text.js';
-
 let currentAudio = null;
 let currentObjectUrl = null;
 let currentAbort = null;
@@ -45,7 +43,7 @@ export function playTransientVoice(text, emotion, callbacks) {
         if (!currentOwnership.acquire(true)) { releaseTransientVoice(requestId); return; }
 
         const blob = await facade.synthesize(text, {
-            emotion: normalizeEmotion(emotion || ''),
+            emotion,
             signal: abortController.signal,
         });
 

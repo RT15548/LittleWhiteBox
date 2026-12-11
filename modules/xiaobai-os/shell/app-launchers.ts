@@ -2,6 +2,7 @@ import appIds from './app-catalog.json';
 import type { XiaobaiOsAppDescriptor } from '../types.js';
 import { AGENT_API_APP_DESCRIPTOR } from '../apps/agent-api/descriptor.js';
 import { BANK_APP_DESCRIPTOR } from '../apps/bank/descriptor.js';
+import { CRYPTO_APP } from '../apps/crypto-trading/descriptor.js';
 import { FOURTH_WALL_APP_DESCRIPTOR } from '../apps/fourth-wall/descriptor.js';
 import { GAME_APP_DESCRIPTOR } from '../apps/game/descriptor.js';
 import { MAP_APP_DESCRIPTOR } from '../apps/map/descriptor.js';
@@ -29,6 +30,7 @@ const launchers: readonly XiaobaiOsAppLauncher[] = [
     { ...WALLET_APP_DESCRIPTOR, icon: new URL('../apps/wallet/ui/icon.svg', import.meta.url).href },
     { ...SHOP_APP_DESCRIPTOR, icon: new URL('../apps/shop/ui/icon.svg', import.meta.url).href },
     { ...BANK_APP_DESCRIPTOR, icon: new URL('../apps/bank/ui/icon.svg', import.meta.url).href },
+    { ...CRYPTO_APP, icon: new URL('../apps/crypto-trading/ui/icon.svg', import.meta.url).href },
     { ...GAME_APP_DESCRIPTOR, icon: new URL('../apps/game/ui/icon.svg', import.meta.url).href },
     { ...MAP_APP_DESCRIPTOR, icon: new URL('../apps/map/ui/icon.svg', import.meta.url).href },
     { ...WORLD_APP_DESCRIPTOR, icon: new URL('../apps/world/ui/icon.svg', import.meta.url).href },

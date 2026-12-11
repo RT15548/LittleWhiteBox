@@ -1,0 +1,78 @@
+<template id="connection">
+        <h2>连接设置</h2>
+        <form id="connection" class="connection connection-with-address">
+            <div data-api-address></div>
+            <label>请求方式
+                <select id="delivery" disabled></select>
+            </label>
+            <label class="key">API Key
+                <input id="key" type="password" autocomplete="off" spellcheck="false" disabled>
+            </label>
+            <label class="speech-api">朗读接口
+                <select id="speech-api" aria-describedby="speech-api-hint" disabled></select>
+            </label>
+            <p id="speech-api-hint" class="connection-hint"></p>
+            <div class="model-picker">
+                <label for="model">合成模型</label>
+                <input id="model" list="models" required spellcheck="false" autocomplete="off" placeholder="填写模型 ID" disabled>
+                <datalist id="models"></datalist>
+                <button id="pull-models" type="button" disabled>拉取模型</button>
+                <select id="pulled-models" aria-label="选择拉取到的语音模型" hidden></select>
+                <span id="model-status" role="status" hidden></span>
+            </div>
+            <button id="save-connection" type="submit" disabled>保存连接</button>
+        </form>
+</template>
+
+<template id="guide-setup">
+    <h3>第一次使用</h3>
+    <ol>
+        <li>在「连接设置」填 API Key，点「保存连接」。Google 官方的 Key 在 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a> 获取；用第三方中转时，填中转的地址和 Key。</li>
+        <li>在「音色库」试听，把喜欢的音色收藏起来。</li>
+        <li>在「我的音色」设一个默认音色，供未指定音色的段落使用。</li>
+    </ol>
+</template>
+
+<template id="guide-directives">
+    <p>Gemini 会把情绪和语气提示当作朗读要求，可以直接写一句话，例如 <code>emotion=压低声音，带点委屈</code>。</p>
+</template>
+
+<template id="library">
+            <form id="search" class="filters" role="search">
+                <div class="find">
+                    <input id="query" type="search" aria-label="搜索音色" placeholder="音色名或特点，如 柔和" autocomplete="off">
+                    <button type="submit" class="accent">在线搜索</button>
+                </div>
+                <div class="refine">
+                    <select id="language" aria-label="在线音色语言">
+                        <option value="">不限语言</option>
+                        <option value="cmn-CN">普通话</option>
+                        <option value="en-US">美式英语</option>
+                        <option value="en-GB">英式英语</option>
+                        <option value="ja-JP">日语</option>
+                    </select>
+                    <select id="gender" aria-label="音色性别">
+                        <option value="">不限性别</option>
+                    </select>
+                </div>
+            </form>
+            <div class="list-heading">
+                <span id="search-status" role="status"></span>
+                <button type="button" id="featured" class="plain" hidden>回到精选</button>
+            </div>
+            <ul class="voice-list" id="results"></ul>
+            <button type="button" id="more" hidden>加载更多</button>
+</template>
+
+<template id="favorites">
+            <form id="add-voice" class="add-voice">
+                <input id="voice-id" aria-label="音色 ID" placeholder="音色 ID" required spellcheck="false">
+                <input id="voice-name" aria-label="音色名称" placeholder="名称（选填）">
+                <button type="submit">按 ID 收藏</button>
+            </form>
+            <div class="empty" id="no-favorites">
+                <p>还没有收藏的音色</p>
+                <button type="button" id="browse-voices">去选音色</button>
+            </div>
+            <ul class="voice-list" id="saved-voices"></ul>
+</template>
