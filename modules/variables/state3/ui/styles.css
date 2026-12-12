@@ -47,6 +47,11 @@
 .lwb-state3-result-dialog output{padding:0 20px 12px;margin:0;flex:none}
 .lwb-state3-result-dialog output:empty{padding:0}
 .lwb-state3-status{font-weight:600;margin:14px 0}
+.lwb-state3-progress{border-top:1px solid var(--SmartThemeBorderColor);padding:10px 0;margin:12px 0}
+.lwb-state3-progress summary{font-weight:600;padding:4px 0}
+.lwb-state3-progress>div{display:flex;gap:12px;line-height:1.6;margin-top:5px}
+.lwb-state3-progress time{font-variant-numeric:tabular-nums;opacity:.75;flex:none}
+.lwb-state3-progress p{margin:12px 0 0;line-height:1.5}
 .lwb-state3-change{padding:12px 0;border-bottom:1px solid #8883;overflow-wrap:anywhere;line-height:1.6}
 .lwb-state3-change strong{display:block;font-size:.9em;opacity:.85}
 .lwb-state3-change small{display:block;opacity:.8}

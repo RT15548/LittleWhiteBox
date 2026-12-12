@@ -9,6 +9,39 @@ const failed = '{"ok":false,"error":"missing"}';
 const complete = '{"ok":true,"content":"OK"}';
 const result = (id, content) => buildProviderToolResultMessage({ toolCallId: id, content });
 
+// A missing thinking block rejects the whole update; altering a native block breaks replay.
+test('DeepSeek Anthropic supplies intent only for caller-built tool history and preserves signed continuations', () => {
+    const adapter = new AnthropicAdapter({ model: 'relay/deepseek-v4-pro', apiKey: 'fixture' });
+    const native = [{ type: 'thinking', thinking: 'original', signature: 'signed' }, tool('b')];
+    const built = { role: 'assistant', content: 'Read the guide.', tool_calls: [
+        { id: 'a', function: { name: 'Read', arguments: '{}' } },
+    ] };
+    const messages = [built, result('a', complete),
+        { role: 'assistant', providerPayload: { anthropicContent: native, anthropicReplayVersion: 1 } }, result('b', complete)];
+    const original = structuredClone(messages);
+    const tools = [{ function: { name: 'Read', parameters: { type: 'object' } } }];
+    const plain = [{ type: 'text', text: built.content }, tool('a')];
+    for (const mode of ['inherit', 'on', 'off']) {
+        const body = adapter.buildRequestBody({ messages, tools, reasoning: { mode, effort: 'high' } });
+        assert.deepEqual(body.messages[0].content, mode === 'off' ? plain : [
+            { type: 'thinking', thinking: built.content }, ...plain,
+        ]);
+        assert.deepEqual(body.messages[2].content, native);
+        for (const [choice, forced] of [['required', { type: 'any' }], ['Read', { type: 'tool', name: 'Read' }]]) {
+            const request = adapter.buildRequestBody({ messages, tools, reasoning: { mode, effort: 'high' }, toolChoice: choice });
+            assert.deepEqual(request.tool_choice, mode === 'off' ? forced : { type: 'auto' });
+            assert.deepEqual(request.tools, body.tools);
+        }
+        assert.deepEqual(adapter.buildRequestBody({ messages, tools, reasoning: { mode }, toolChoice: 'none' }).tool_choice, { type: 'none' });
+    }
+    assert.deepEqual(adapter.buildRequestBody({ messages }).messages[0].content, plain);
+    const claude = new AnthropicAdapter({ model: 'claude-sonnet-4-6', apiKey: 'fixture' });
+    assert.deepEqual(claude.buildRequestBody({ messages, tools }).messages[0].content, plain);
+    assert.deepEqual(messages, original);
+    assert.throws(() => adapter.buildRequestBody({ messages: [{ ...built, content: '' }], tools }),
+        { code: 'AGENT_TOOL_HISTORY_REASONING_MISSING' });
+});
+
 // A reordered signed block or a mismatched result can make the next request fail.
 test('Claude replays the saved native turn in wire order and marks only failed tool results', async t => {
     t.mock.method(console, 'info', () => {});

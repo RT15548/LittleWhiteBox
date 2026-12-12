@@ -1,10 +1,11 @@
 import type { Result, Definition, Diagnostic, Source, Change, UpdateStage } from '../types.js';
 import type { ErrorObject } from 'ajv';
 import { COPY, errorText, playerErrorText, parameterIssueText, restorationLabel, restorationText } from './copy.js';
-import { overlaps } from '../engine/data.js';
+import { getAt, overlaps } from '../engine/data.js';
 import { parameterIssues, fieldName } from '../definition/schema-fields.js';
 import { changeTree, type ChangeTree } from './change-tree.js';
 import { isOpeningReceipt } from '../runtime/history.js';
+import type { Timeline } from '../runtime/reply-tasks.js';
 
 export const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] => {
     const node = document.createElement(tag);
@@ -16,12 +17,16 @@ export const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: st
 export function resultStage(result?: Result, stage?: UpdateStage): 'opening' | UpdateStage | undefined {
     return result?.ok && result.receipt && isOpeningReceipt(result.receipt) ? 'opening' : stage;
 }
-export function resultLabel(result: Result): string {
-    if (!result.ok) {return COPY.failed;}
+export function resultLabel(result?: Result, task?: Timeline): string {
+    const kind = task?.unchanged?.kind;
+    const unchanged = kind && kind !== 'empty' ? COPY.unchanged[kind] : kind ? COPY.noActions : undefined;
+    if (!result) {return unchanged ?? (task?.steps.at(-1)?.phase === 'success' ? COPY.phases.success : COPY.unsettled);}
+    if (!result.ok) {return task ? COPY.steps.failed : COPY.failed;}
     if (!result.committed) {return COPY.previewLabel;}
     if (result.saved === false) {return COPY.phases.unsaved;}
     const applied = resultStage(result) === 'opening' ? COPY.openingInitialized
-        : result.actions.length ? COPY.actionsApplied(result.actions.length) : result.changes.length ? COPY.valuesOnly : COPY.noActions;
+        : unchanged && kind !== 'empty' ? unchanged
+            : result.actions.length ? COPY.actionsApplied(result.actions.length) : result.changes.length ? COPY.phases.success : COPY.noActions;
     const outcome = result.receipt?.beforeUpdate?.outcome;
     const label = outcome && outcome !== 'applied' ? COPY.beforeOutcomes[outcome] : applied;
     if (outcome === 'failed' || result.diagnostics.some(issue => issue.code === 'extension-after-failed') || result.saved === undefined) {return label;}
@@ -48,10 +53,16 @@ export function showCheck(root: HTMLElement, result: Result) {
     if (!result.ok) { root.append(element('p', COPY.checkFailed, 'lwb-state3-status')); showDiagnostics(root, result.diagnostics, undefined, true); return; }
     root.append(element('p', COPY.checkPassed, 'lwb-state3-status'), element('pre', JSON.stringify(result.state, null, 2)));
 }
-export function showResult(root: HTMLElement, result: Result, definition?: Definition, author = false) {
+export function showResult(root: HTMLElement, result: Result, definition?: Definition, author = false, task?: Timeline) {
     root.replaceChildren();
+    const summary = () => {
+        if (!task?.steps.length) {return;}
+        const duration = (task.steps.at(-1)!.at - task.steps[0].at) / 1000;
+        root.append(element('p', COPY.summary(task.requests ?? 0, task.corrections ?? 0, Math.round(duration * 10) / 10, task.local)));
+    };
     if (!result.ok) {
-        root.append(element('p', COPY.failed));
+        root.append(element('p', resultLabel(result, task)));
+        summary();
         showDiagnostics(root, result.diagnostics || [], definition, author);
         return;
     }
@@ -59,9 +70,10 @@ export function showResult(root: HTMLElement, result: Result, definition?: Defin
     if (!result.committed) {
         if (result.changes.length) {root.append(element('p', COPY.previewed, 'lwb-state3-status'));}
     } else if (!restorationWarning || result.saved === false) {
-        const status = element('p', result.saved === false ? COPY.unconfirmed : resultLabel(result), 'lwb-state3-status');
+        const status = element('p', result.saved === false ? COPY.unconfirmed : resultLabel(result, task), 'lwb-state3-status');
         status.setAttribute('role', 'status'); root.append(status);
     }
+    summary();
     if (result.restoration?.length) {
         const warning = element('div'); warning.setAttribute('role', 'alert');
         for (const issue of result.restoration) {
@@ -73,6 +85,30 @@ export function showResult(root: HTMLElement, result: Result, definition?: Defin
     showDiagnostics(root, result.diagnostics, definition, author);
     if (result.receipt?.beforeUpdate?.diagnostics.length) {showDiagnostics(root, result.receipt.beforeUpdate.diagnostics, definition, author);}
     const shown = result.changes;
+    if (task?.noChangeReason && task.unchanged) {
+        root.append(element('p', COPY.aiJudgment(task.noChangeReason), 'lwb-state3-reason'));
+    }
+    if (task?.unchanged && task.unchanged.kind !== 'empty') {
+        if (result.actions.length) {root.append(element('p', COPY.actionsApplied(result.actions.length)));}
+        for (const path of task.unchanged.same) {
+            const line = element('div', undefined, 'lwb-state3-change');
+            const value = getAt(result.state, path);
+            line.append(element('strong', fieldName(definition?.schema ?? {}, path)),
+                element('div', value === undefined ? COPY.missingValue : value !== null && typeof value === 'object' ? COPY.unchanged.same
+                    : `${JSON.stringify(value)} → ${JSON.stringify(value)}`));
+            root.append(line);
+        }
+        for (const path of task.unchanged.paths) {
+            const line = element('div', undefined, 'lwb-state3-change');
+            const values = [path[0].before, ...path.map(change => change.after)];
+            line.append(element('strong', fieldName(definition?.schema ?? {}, path[0].path)),
+                element('div', values.map(value => value === undefined ? COPY.missingValue : JSON.stringify(value)).join(' → ')));
+            for (const { source } of path) {
+                if (source.kind === 'correct') {line.append(element('small', source.description || COPY.reasons.correct));}
+            }
+            root.append(line);
+        }
+    }
     const shownReasons = new Set<number>();
     const sourceInfo = (source?: Source) => {
         const rule = source?.kind === 'action' ? definition?.actions.find(item => item.id === source.id)

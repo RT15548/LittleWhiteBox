@@ -16,8 +16,8 @@ const units = value => parseUnits(String(value));
 const u = value => units(value).toString();
 const spec = { tick: u('0.01'), minPrice: u('0.01'), maxPrice: u(10000000), step: u('0.00001'), marketStep: u('0.00001'), minQty: u('0.00001'), maxQty: u(1000), marketMinQty: u('0.00001'), marketMaxQty: u(1000), minNotional: u(5) };
 const book = (market = 'spot', price = '50000', quantity = '2') => ({ symbol: 'BTCUSDT', market, at: 1000, sequence: '1', bids: [[u(price), u(quantity)]], asks: [[u(price), u(quantity)]] });
-const order = (id, changes = {}) => ({ id, symbol: 'BTCUSDT', at: 1000, market: 'spot', side: 'buy', intent: 'open', type: 'market', price: u(50000), quantity: u('0.001'), leverage: 5, ...changes });
-function funded(coins = 10000) { return { version: 3, events: [{ kind: 'exchange', id: 'fund', at: 1, coins }] }; }
+const order = (id, changes = {}) => ({ id, mode: 'isolated', symbol: 'BTCUSDT', at: 1000, market: 'spot', side: 'buy', intent: 'open', type: 'market', price: u(50000), quantity: u('0.001'), leverage: 5, ...changes });
+function funded(coins = 10000) { return { version: 4, events: [{ kind: 'exchange', id: 'fund', at: 1, coins }] }; }
 function run(data, o, b = book(o.market), rule = spec) { validateOrder(data, o, rule, b, 1000); data.events.push(...executeOrder(data, o, b, rule)); validateTrading(data); }
 
 test('spot round trip charges received assets and leaves an exact redeemable balance', () => {

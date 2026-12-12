@@ -26,8 +26,8 @@ const info = { symbols: SYMBOLS.map(symbol => ({ symbol, filters: [
 ] })) };
 const prices = { BTCUSDT: 50000, ETHUSDT: 2000, SOLUSDT: 100, LTCUSDT: 50 };
 const book = (symbol, market, at = 1000) => ({ symbol, market, at, sequence: '1', bids: [[u(prices[symbol]), u(100)]], asks: [[u(prices[symbol]), u(100)]] });
-const order = (symbol, market, id, extra = {}) => ({ symbol, market, id, at: 1000, side: 'buy', intent: 'open', type: 'market', price: u(prices[symbol]), quantity: u(100 / prices[symbol]), leverage: 5, ...extra });
-function funded() { return { version: 3, events: [{ kind: 'exchange', id: 'fund', at: 1, coins: 10000 }, { kind: 'transfer', id: 'transfer', at: 2, quantity: u(4000) }] }; }
+const order = (symbol, market, id, extra = {}) => ({ symbol, market, mode: 'isolated', id, at: 1000, side: 'buy', intent: 'open', type: 'market', price: u(prices[symbol]), quantity: u(100 / prices[symbol]), leverage: 5, ...extra });
+function funded() { return { version: 4, events: [{ kind: 'exchange', id: 'fund', at: 1, coins: 10000 }, { kind: 'transfer', id: 'transfer', at: 2, quantity: u(4000) }] }; }
 function run(data, o) {
     const b = book(o.symbol, o.market), spec = decodeSpecification(info, o.symbol);
     validateOrder(data, o, spec, b, 1000); data.events.push(...executeOrder(data, o, b, spec)); validateTrading(data);
@@ -43,6 +43,16 @@ function transport(t) {
     return sockets;
 }
 function feed(socket, symbol, channel, data) { socket.onmessage({ data: JSON.stringify({ stream: symbol.toLowerCase() + '@' + channel, data }) }); }
+
+test('v3 migrates funded contracts as isolated without charging again', async () => {
+    const raw = JSON.parse(await readFile(new URL('./fixtures/crypto-v3.json', import.meta.url), 'utf8'));
+    const result = CRYPTO_PARTITION.parse(raw);
+    assert.equal(result.ok, true);
+    const state = project(result.value);
+    assert.equal(state.positions.BTCUSDT.mode, 'isolated');
+    assert.deepEqual([state.positions.BTCUSDT.margin, state.futuresUsdt, state.fees], [units('9.975'), 0n, units('0.025')]);
+    assert.deepEqual(CRYPTO_PARTITION.parse(result.value).value, result.value);
+});
 
 test('the saved BTC-only partition upgrades once without changing funds or received coins', async () => {
     const raw = JSON.parse(await readFile(new URL('./fixtures/crypto-v1.json', import.meta.url), 'utf8'));
@@ -168,6 +178,33 @@ test('futures snapshots show the right contract without creating execution evide
     assert.equal(market.quotes.futures.LTCUSDT.price, u(123));
     assert.equal(market.quotes.futures.BTCUSDT.markAt, 0);
     assert.deepEqual(market.books.futures, {}); assert.deepEqual(callbacks, ['mark']);
+});
+
+test('a quiet mark stream refreshes from a timed Gate mark, not the last trade or a disconnected socket', async t => {
+    let now = 1800000000000;
+    t.mock.method(Date, 'now', () => now);
+    const sockets = transport(t), marks = [];
+    let watchdog;
+    t.mock.method(globalThis, 'setInterval', fn => { watchdog = fn; return 1; });
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const market = createMarket({ book() {}, trade() {}, mark(symbol, price) { marks.push([symbol, price]); },
+        changed() {}, disconnected() {}, error(error) { throw error; } });
+    t.after(() => market.stop()); market.start();
+    await setImmediate();
+    const socket = sockets.find(s => s.url.includes('fx-ws.'));
+    pushGate(socket, 'tickers', [gateTickerRow('BTCUSDT', '51000', now)]);
+    now += 3100;
+    gateBook(socket, 'BTCUSDT', 1, 49999, 50000, now);
+    t.mock.method(globalThis, 'fetch', async url => {
+        const rows = gateMetadata(url, prices, now);
+        if (Array.isArray(rows)) { rows[0].mark_price = '50001'; }
+        return Response.json(rows);
+    });
+    watchdog(); await setImmediate();
+    assert.deepEqual(marks, [['BTCUSDT', u(51000)], ['BTCUSDT', u(50001)]]);
+    assert.equal(market.quotes.futures.BTCUSDT.price, u(50000));
+    now += 3100; watchdog(); socket.onclose(); await setImmediate();
+    assert.equal(market.quotes.futures.BTCUSDT.markAt, 0);
 });
 
 test('each chart interval consumes its live stream; abandoned symbol ticks cannot replace it', async t => {

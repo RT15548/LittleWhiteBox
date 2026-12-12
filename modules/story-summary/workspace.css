@@ -79,6 +79,74 @@ body:has(.summary-workspace.active) { overflow: hidden; }
 .summary-workspace :focus-visible { outline: 2px solid var(--archive-accent); outline-offset: 3px; }
 .summary-workspace .tab-pane.active { animation: none; }
 #summary-io-status, #confirm-message { overflow-wrap: anywhere; }
+.confirm-modal-box:has(.confirm-action-list:not(.hidden)) {
+    max-width: min(440px, calc(100% - 28px));
+    height: auto;
+    max-height: calc(100% - 28px);
+    border-radius: 12px;
+}
+.confirm-action-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 12px;
+}
+
+.confirm-action-item {
+    width: 100%;
+    text-align: left;
+    padding: 12px 14px;
+    background: var(--bg2);
+    border: 1px solid var(--bdr);
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all .2s;
+}
+
+.confirm-action-item:hover:not(:disabled) {
+    border-color: var(--acc);
+    background: var(--bg3);
+}
+
+.confirm-action-item.danger {
+    border-color: rgba(216, 122, 122, .5);
+}
+
+.confirm-action-item.danger:hover:not(:disabled) {
+    border-color: var(--hl);
+    background: var(--hl-soft);
+}
+
+.confirm-action-item:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+}
+
+.confirm-action-title {
+    display: block;
+    font-size: .9375rem;
+    font-weight: 600;
+    color: var(--txt);
+}
+
+.confirm-action-desc {
+    display: block;
+    margin-top: 4px;
+    font-size: .75rem;
+    line-height: 1.55;
+    color: var(--txt3);
+    white-space: normal;
+    word-break: break-word;
+}
+@media (max-width: 768px) {
+    .confirm-action-item {
+        padding: 12px;
+    }
+
+    .confirm-action-title {
+        font-size: .875rem;
+    }
+}
 .memory-chat-dialog { left: 0; top: var(--memory-chat-view-top); transform: none; width: 100%; height: var(--memory-chat-view-height); border: 0; border-radius: 0; box-shadow: none; }
 .memory-chat-layout { max-width: 1184px; margin: auto; }
 .memory-chat-transcript:has(.memory-chat-empty:not([hidden])) { display: grid; align-items: center; }

@@ -1589,9 +1589,7 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
     let dreamAdmission;
     if (options.captureDreamSources) {
         try {
-            dreamAdmission = captureDreamAdmission(
-                [...selectedDirect, ...selectedRelated], scatteredGroups, causalEvidence.byEvent, eventIndex,
-            );
+            dreamAdmission = captureDreamAdmission([...selectedDirect, ...selectedRelated], scatteredGroups);
         } catch (error) {
             xbLog.warn(MODULE_ID, '记忆梦境来源清单生成失败', error);
         }

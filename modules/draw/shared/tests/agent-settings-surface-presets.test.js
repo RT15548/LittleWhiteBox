@@ -77,10 +77,13 @@ for (const [operation, editing] of [
         assert.equal(root.querySelector('#xb-assistant-preset-select').tagName, 'SELECT');
         assert.deepEqual(Array.from(root.querySelectorAll('#xb-assistant-preset-select option')).map(option => option.value).filter(Boolean), ['A', 'B']);
         assert.equal(root.querySelector('#xb-assistant-preset-list'), null);
-        click({
+        if (operation === 'delete') {
+            const remove = root.querySelector('#xb-assistant-delete-preset');
+            remove.value = 'B';
+            remove.dispatchEvent(new window.Event('change'));
+        } else click({
             rename: '#xb-assistant-rename-preset',
             create: '#xb-assistant-new-preset',
-            delete: '#xb-assistant-delete-preset',
         }[operation]);
         if (editing === 'during' || editing === 'reverted') edit('unsaved');
         if (editing === 'reverted') edit('saved');
@@ -98,17 +101,15 @@ for (const [operation, editing] of [
         }
         finishSave();
         await nextTurn();
-        const dirty = operation === 'create' || editing !== 'none' && editing !== 'reverted';
+        if (operation === 'create') assert.equal(stored.currentPresetName, 'C');
+        const dirty = editing !== 'none' && editing !== 'reverted';
         assert.equal(surface.getState().configDirty, dirty);
         assert.deepEqual(stored, submitted);
         stored = { ...stored, presets: { ...stored.presets, D: {} } };
         await surface.refresh({ background: true });
         assert.equal(loads, dirty ? 1 : 2);
         if (dirty) {
-            if (operation === 'create' && editing === 'none') {
-                assert.equal(surface.getState().configDraft.currentPresetName, 'C');
-                assert.equal(stored.currentPresetName, 'A');
-            } else if (editing.startsWith('sampling')) {
+            if (editing.startsWith('sampling')) {
                 assert.deepEqual(surface.getState().configDraft.sampling.topP, { enabled: editing === 'sampling', value: 0.7 });
             } else {
                 assert.equal(surface.getState().configDraft.model, 'unsaved');

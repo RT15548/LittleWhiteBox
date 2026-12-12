@@ -1,0 +1,31 @@
+.ct-futures-head { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:20px; padding:0 18px 14px; align-items:center; }
+.ct-futures-head>div:last-child { text-align:right; color:var(--ct-muted); font-size:11px; }
+.ct-quote-wait button { color:var(--ct-accent); min-height:36px; }
+.ct-futures-head b { display:block; color:var(--ct-ink); font-variant-numeric:tabular-nums; }
+.ct-intent { display:flex; background:var(--ct-field); padding:3px; border-radius:20px; }
+.ct-intent button { flex:1; min-height:32px; border-radius:18px; color:var(--ct-muted); font-weight:600; }
+.ct-intent button[aria-pressed=true] { background:var(--ct-green); color:white; }
+.ct-futures .ct-order-form { gap:9px; }
+.ct-app .ct-contract-controls button { flex:1; background:var(--ct-field); min-height:34px; border-radius:5px; font-weight:600; }
+.ct-futures .ct-input button { flex:none; font-size:12px; }
+.ct-check { display:flex; align-items:center; gap:6px; min-height:32px; font-size:12px; }
+.ct-check input { width:15px; height:15px; margin:0; accent-color:var(--ct-green); }
+.ct-app .ct-range::-webkit-slider-runnable-track { background:var(--ct-line); height:4px; border-radius:3px; }
+.ct-app .ct-range::-webkit-slider-thumb { appearance:none; border-radius:50%; width:16px; height:16px; background:var(--ct-green); margin-top:-6px; }
+.ct-app .ct-range::-moz-range-track { background:var(--ct-line); height:4px; }
+.ct-app .ct-range::-moz-range-thumb { background:var(--ct-green); border:0; }
+.ct-app .ct-range { appearance:none; background:transparent; display:block; margin:0; width:100%; height:26px; accent-color:var(--ct-green); cursor:pointer; }
+.ct-fractions button[aria-pressed=true] { color:var(--ct-ink); font-weight:600; }
+.ct-futures .ct-estimate dd button { min-height:24px; color:var(--ct-green); }
+.ct-futures .ct-estimate>div { align-items:center; }
+.ct-futures .ct-side { margin-top:auto; gap:6px; }
+.ct-app .ct-mode { display:block; width:100%; padding:14px 16px; text-align:left; border-radius:12px; border:1px solid var(--ct-line); margin-bottom:12px; }
+.ct-mode strong { display:block; font-size:16px; margin-bottom:6px; }
+.ct-mode span { color:var(--ct-muted); line-height:1.6; font-size:13px; }
+.ct-mode[aria-pressed=true] { border-color:var(--ct-ink); box-shadow:inset 0 0 0 1px var(--ct-ink); }
+.ct-manage { display:flex; flex-wrap:wrap; gap:6px; margin-top:16px; }
+.ct-app .ct-manage button { background:var(--ct-field); border-radius:5px; flex:auto; min-height:36px; padding:0 6px; font-size:12px; font-weight:600; }
+.ct-position dd { overflow-wrap:anywhere; }
+.ct-sheet-body>.ct-input + .ct-input { margin-top:12px; }
+.ct-app .ct-toast { pointer-events:none; inset:52px 12px auto; text-align:center; }
+@media(max-width:350px) { .ct-futures-head { padding-inline:12px; gap:12px; } .ct-futures .ct-fractions button { font-size:10px; } }

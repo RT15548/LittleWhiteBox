@@ -33,6 +33,7 @@ export function createAgentApiController(
     handleMessage: NonNullable<XiaobaiOsAppRuntime['handleMessage']>;
 } {
     let activation: AgentApiActivation | null = null;
+    let unsubscribeConfig: (() => void) | undefined;
     let activationGeneration = 0;
     const networkOperations = new Set<AbortController>();
 
@@ -58,10 +59,16 @@ export function createAgentApiController(
     }
 
     function scheduleInitialLoad(current: AgentApiActivation): void {
-        const load = async () => {
+        let receivedSave = false;
+        unsubscribeConfig = gateway.subscribeConfig(config => {
             if (!isCurrent(current)) {return;}
+            receivedSave = true;
+            current.post('agent-api/state', { state: { status: 'ready', config, message: '' } });
+        });
+        const load = async () => {
+            if (!isCurrent(current) || receivedSave) {return;}
             const state = await readState();
-            if (isCurrent(current)) {current.post('agent-api/state', { state });}
+            if (isCurrent(current) && !receivedSave) {current.post('agent-api/state', { state });}
         };
         if (execution) { execution.setTimeout(load, 0); }
         else { globalThis.setTimeout(() => { observeBackgroundTask(load(), { source: import.meta.url, operation: "callback" }); }, 0); }
@@ -78,6 +85,8 @@ export function createAgentApiController(
     }
 
     function cancelForeground(reason = 'cancelled'): void {
+        unsubscribeConfig?.();
+        unsubscribeConfig = undefined;
         activationGeneration += 1;
         activation = null;
         for (const controller of networkOperations) {

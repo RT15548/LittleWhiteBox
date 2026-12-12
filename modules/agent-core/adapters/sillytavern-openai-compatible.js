@@ -261,7 +261,7 @@ export class SillyTavernOpenAICompatibleAdapter {
         };
     }
 
-    async chat(task) {
+    async chat(task, transport) {
         const effectiveReasoning = resolveTaskReasoning(
             'sillytavern-openai-compatible',
             this.config,
@@ -275,6 +275,7 @@ export class SillyTavernOpenAICompatibleAdapter {
             const { taggedMode } = options;
             let requestInspection = null;
             const onRequest = (request) => {
+                task.onModelDispatch?.();
                 requestInspection = this.buildRequestInspection(request, task, effectiveReasoning);
             };
             try {
@@ -305,7 +306,8 @@ export class SillyTavernOpenAICompatibleAdapter {
             if (simpleNative || task.allowToolProtocolFallback === false
                 || isTaggedMode
                 || !hasTools
-                || !isMalformedNativeToolHostError(error)) {
+                || !isMalformedNativeToolHostError(error)
+                || (transport && !transport.claimFallback())) {
                 throw error;
             }
         }

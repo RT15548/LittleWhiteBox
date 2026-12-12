@@ -49,7 +49,7 @@ Responsibilities:
 - `assistant-overlay.html` 保持极薄，只通过构建清单加载 `apps/assistant` 入口
 - `main.js` 负责装配 state、session store、runtime、workspace、settings 和 render 调度
 - `app-shell.js` 负责根级 markup
-- 输入框快捷菜单和主助手请求读取已保存的主 API 表单。选模型或协议只提交该字段，在最新主表单上保存；成功后生效，失败保留原值。候选模型只在设置页拉取、编辑和保存。快捷选择不改预设库、分身或后勤。
+- 输入框快捷菜单和主助手请求读取主 API 选中的共享预设。快捷切换只在这份预设上更新模型或协议，成功后所有引用该预设的角色共同生效。
 - `app-chrome.js` 负责 toolbar、文件侧栏、compose 区、workspace chrome 等壳层 UI；`settings-menu.js` 独立管理设置入口和各页可见性，不重建表单。
 - `styles.js` 负责 iframe 全局样式
 

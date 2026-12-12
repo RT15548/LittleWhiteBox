@@ -20,6 +20,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     label(next, C.next);
     dialog.setAttribute('aria-label', C.name);
     floorInput.setAttribute('aria-label', C.floorLabel);
+    floorInput.placeholder = C.floorLabel;
     close.textContent = C.close;
     back.textContent = C.back;
     retry.textContent = C.retry;
@@ -45,6 +46,10 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         retry.onclick = action ?? null;
     }
     function setReading(reading) {
+        if (!reading) {
+            recap.onclick = null;
+            list.removeAttribute('aria-busy');
+        }
         reader.hidden = !reading;
         close.hidden = !reading;
         hits.inert = reading;
@@ -56,6 +61,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         active = null;
         for (const fn of state.pending.values()) fn(null);
         state.pending.clear();
+        state.read?.proseResize?.disconnect();
         state.space?.dispose();
         state.canvas?.remove();
         if (notify) send(DREAM_FRAME.close, { session: state.session });
@@ -84,23 +90,31 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             send(DREAM_FRAME.request, { action, session: state.session, identity: state.identity, requestId, ...values });
         });
     }
-    const same = (state, frame) => active === state && state.identity === identity() && (frame == null || state.frame === frame);
+    const same = (state, frame) => active === state && !state.lost && state.identity === identity() && (frame == null || state.frame === frame);
     function error(state, cause, again) {
         report(cause);
         if (same(state)) notice(C.failed, again);
     }
-    async function pages(state, frame, nextOffset) {
-        while (same(state, frame) && nextOffset !== null) {
-            const page = await request(state, 'view', { floor: state.floor, offset: nextOffset });
-            if (!same(state, frame) || !page) return;
-            state.space.add(page.rows, false);
-            nextOffset = page.next;
+    // Stream the first visit. For subsequent views, keep the old floor intact until the replacement is complete.
+    async function pages(state, frame, first, floor, stream = false) {
+        let offset = first.next;
+        while (same(state, frame) && offset != null) {
+            const page = await request(state, 'view', { floor, offset });
+            if (!same(state, frame)) {
+                if (stream && same(state)) state.dirty = true;
+                return;
+            }
+            if (!page) throw new Error('Dream floor is no longer available');
+            if (stream) state.space.add(page.rows, false);
+            else first.rows.push(...page.rows);
+            offset = page.next;
         }
     }
     async function open() {
         teardown({ focus: false });
         const state = { session: ++serial, identity: identity(), pending: new Map(), frame: 0, floor: null, last: -1, transition: true };
         active = state;
+        stage.inert = false;
         dialog.showModal();
         exit.focus({ preventScroll: true });
         notice(C.loading);
@@ -112,7 +126,8 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             const [data, { createDreamSpace }] = await Promise.all([request(state, 'open'), import('./space.js')]);
             if (!same(state) || !data) return;
             state.makeSpace = createDreamSpace;
-            await applyPage(state, data, state.frame);
+            applyPage(state, data);
+            if (state.space) await pages(state, state.frame, data, null, true);
         } catch (cause) {
             if (same(state)) error(state, cause, open);
         } finally {
@@ -120,7 +135,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             await refresh(state);
         }
     }
-    async function applyPage(state, data, frame) {
+    function applyPage(state, data) {
         state.last = data.last;
         if (state.floor == null && !data.rows.length && data.next == null) {
             state.space?.add([], true);
@@ -130,12 +145,19 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         state.space ??= state.makeSpace({
             stage, canvas: state.canvas, hits, label: C.unlabelled,
             onRead: id => read(state, id), onNearby: ids => captions(state, ids),
-            onLoss: () => { if (same(state)) notice(C.loss, open); },
+            onLoss: () => {
+                if (!same(state)) return;
+                closeRead(state, false);
+                history.hidden = true;
+                stage.inert = true;
+                state.lost = true;
+                notice(C.loss, open);
+                retry.focus({ preventScroll: true });
+            },
         });
         if (!state.space) { notice(C.unavailable); return; }
         notice('');
         state.space.add(data.rows, true);
-        await pages(state, frame, data.next);
     }
     async function refresh(state) {
         if (!same(state) || !state.dirty || state.refreshing || state.transition || state.read?.loading || !state.makeSpace) return;
@@ -145,10 +167,11 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         try {
             const page = await request(state, 'refresh', { floor, id: selection?.id });
             if (!same(state, frame) || !page) return;
+            await pages(state, frame, page, page.floor);
+            if (!same(state, frame)) return;
             state.floor = page.floor;
             history.hidden = page.floor == null;
-            await applyPage(state, page, frame);
-            if (!same(state, frame)) return;
+            applyPage(state, page);
             if (page.history) renderHistory(state, page.history);
             if (selection && selection === state.read) {
                 if (page.detail) await selection.update?.(page.detail);
@@ -163,12 +186,12 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         }
     }
     async function captions(state, ids) {
-        if (!same(state) || state.captionJob) return;
+        if (!same(state) || state.captionJob?.frame === state.frame) return;
         const frame = state.frame;
-        const job = request(state, 'captions', { ids, floor: state.floor });
+        const job = { frame };
         state.captionJob = job;
         try {
-            const values = await job;
+            const values = await request(state, 'captions', { ids, floor: state.floor });
             if (same(state, frame) && values) state.space.captions(values);
         } catch (cause) {
             if (same(state, frame)) {
@@ -179,30 +202,85 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             if (state.captionJob === job) state.captionJob = null;
         }
     }
-    function addPart(section, part, heading) {
-        if (!part) return;
-        if (part.title) section.append(text('h2', part.title));
-        if (heading) section.append(text('small', heading, 'dream-source'));
-        if (part.text) section.append(text('p', part.text));
-        if (part.status) section.append(text('p', C[part.status], 'dream-source'));
-    }
-    function renderReadText(data) {
-        body.replaceChildren();
-        addPart(body, data.event, C.event);
-        for (const part of data.parts) {
-            const label = part.relation ? C.related : part.anchor ? C.anchor
-                : [C.excerpt, part.author, Number.isInteger(part.floor) ? C.floor(part.floor + 1) : ''].filter(Boolean).join(' · ');
-            addPart(body, part, label);
+    function createReadingBody(state) {
+        let main, sources, current, event, expanded = false;
+        const selection = state.read;
+        function showPart(part, focus = false) {
+            if (current !== part) expanded = false;
+            current = part;
+            const index = sources.indexOf(part);
+            selection.proseResize?.disconnect();
+            body.replaceChildren();
+            if (index >= 0) {
+                const pages = text('div', '', 'dream-pages');
+                const backToMain = button(C.returnToMemory, () => showPart(main, true));
+                if (sources.length > 1) {
+                    const prev = button('‹', () => showPart(sources[index - 1], true));
+                    const next = button('›', () => showPart(sources[index + 1], true));
+                    label(prev, C.prevPart);
+                    label(next, C.nextPart);
+                    prev.disabled = index === 0;
+                    next.disabled = index === sources.length - 1;
+                    pages.append(prev, text('span', `${index + 1} / ${sources.length}`), next);
+                }
+                pages.append(backToMain);
+                body.append(pages);
+            }
+            if (part.title) body.append(text('h2', part.title));
+            if (part !== event || !part.title) {
+                const heading = part === event ? C.event : part.anchor ? C.anchor
+                    : [C.excerpt, part.author, Number.isInteger(part.floor) ? C.floor(part.floor + 1) : ''].filter(Boolean).join(' · ');
+                body.append(text('small', heading, 'dream-source'));
+            }
+            if (part.status) body.append(text('p', C[part.status], 'dream-source'));
+            if (part.text) {
+                const prose = text('p', part.text);
+                const more = button('', () => {
+                    expanded = !expanded;
+                    updateLength();
+                    if (!expanded) reader.scrollTop = 0;
+                });
+                function updateLength() {
+                    prose.classList.toggle('dream-short', !expanded);
+                    more.textContent = expanded ? C.collapse : C.expand;
+                    more.setAttribute('aria-expanded', String(expanded));
+                    more.hidden = !expanded && prose.scrollHeight <= prose.clientHeight + 1;
+                }
+                body.append(prose, more);
+                updateLength();
+                selection.proseResize = new ResizeObserver(updateLength);
+                selection.proseResize.observe(prose);
+            }
+            if (index < 0 && sources.length) {
+                body.append(button(event ? C.sources : C.otherExcerpts, () => showPart(sources[0], true)));
+            }
+            if (focus) {
+                reader.scrollTop = 0;
+                body.querySelector('button:not([disabled]):not([hidden])')?.focus({ preventScroll: true });
+            }
         }
-        recap.hidden = data.count === 0;
-        recap.textContent = `${C.recap} · ${C.recurrences(data.count)}`;
+        return function renderReadText(data) {
+            const wasMain = current === main;
+            event = data.event;
+            const line = state.space.captionFor(data.id);
+            const matching = line && data.parts.find(part => !part.anchor && part.text?.includes(line));
+            main = event || matching || data.parts.find(part => part.text) || data.parts[0];
+            sources = data.parts.filter(part => part !== main && part !== matching);
+            if (matching && matching !== main) sources.unshift(matching);
+            current = wasMain ? main : sources.find(part =>
+                part.text === current.text && part.floor === current.floor && part.anchor === current.anchor && part.status === current.status);
+            showPart(current ?? main);
+            recap.hidden = data.count === 0;
+            recap.textContent = `${C.recap} · ${C.recurrences(data.count)}`;
+        };
     }
     function renderRead(state, data) {
-        renderReadText(data);
         list.replaceChildren();
         list.hidden = true;
         recap.setAttribute('aria-expanded', 'false');
         const selection = state.read;
+        const renderReadText = createReadingBody(state);
+        renderReadText(data);
         let pageTicket = 0, pageOffset = 0;
         const seek = document.createElement('form');
         seek.className = 'dream-recall-seek';
@@ -213,6 +291,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         input.max = String((state.floor ?? state.last) + 1);
         input.required = true;
         input.setAttribute('aria-label', C.floorLabel);
+        input.placeholder = C.floorLabel;
         const go = text('button', C.jump);
         go.type = 'submit';
         seek.append(input, go);
@@ -236,7 +315,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
                 list.replaceChildren(seek, ...[newer, ...floors, older].filter(Boolean));
                 if (focus) (floors[0] ?? recap).focus({ preventScroll: true });
                 else if (wasInList) (focused.isConnected ? focused : floors[0] ?? recap).focus({ preventScroll: true });
-                if (!updating) list.scrollIntoView({ block: 'nearest' });
+                if (!updating) list.scrollIntoView({ block: 'start' });
             } catch (cause) {
                 if (!current()) return;
                 report(cause);
@@ -269,6 +348,10 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     }
     async function read(state, id) {
         if (!same(state) || state.read) return;
+        if (typeof state.transition === 'number') {
+            state.frame++;
+            state.transition = null;
+        }
         const selection = { id, camera: state.space.copyCamera(), loading: true };
         state.read = selection;
         body.replaceChildren(text('p', C.loading, 'dream-source'));
@@ -298,17 +381,21 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     function closeRead(state, focus = true) {
         const readState = state.read;
         if (!readState) return;
+        if (focus && readState.jump != null && state.transition === readState.jump) {
+            state.frame++;
+            state.transition = null;
+        }
         state.read = null;
+        readState.proseResize?.disconnect();
         setReading(false);
         body.replaceChildren();
         list.replaceChildren();
-        state.space.restore(readState.camera);
-        if (focus && !state.space.focusTarget(readState.id)) (state.floor != null ? back : exit).focus({ preventScroll: true });
+        if (focus) (state.floor != null ? back : exit).focus({ preventScroll: true });
+        state.space.restore(readState.camera, focus ? readState.id : null);
     }
     function renderHistory(state, data) {
         state.space.captions(data.members.map(({ id, caption }) => [id, caption]));
         historyTitle.textContent = C.floor(data.floor + 1);
-        floorInput.value = data.floor + 1;
         floorInput.max = state.last + 1;
         previous.disabled = data.floor <= 0;
         next.disabled = data.floor >= state.last;
@@ -323,9 +410,12 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         if (!same(state) || !Number.isInteger(floor) || floor < 0 || floor > state.last) return;
         const frame = ++state.frame;
         state.transition = frame;
+        if (state.read) state.read.jump = frame;
         try {
             const [data, page] = await Promise.all([request(state, 'history', { floor }), request(state, 'view', { floor, offset: 0 })]);
             if (!same(state, frame) || !data || !page) return;
+            await pages(state, frame, page, floor);
+            if (!same(state, frame)) return;
             state.last = page.last;
             if (!state.backCamera) state.backCamera = state.read?.camera || state.space.copyCamera();
             closeRead(state, false);
@@ -333,9 +423,10 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             state.space.add(page.rows, true);
             state.space.pulse();
             renderHistory(state, data);
+            floorInput.value = '';
+            history.scrollTop = 0;
             notice('');
             if (!history.contains(document.activeElement)) back.focus({ preventScroll: true });
-            await pages(state, frame, page.next);
         } catch (cause) {
             if (same(state, frame)) error(state, cause, () => lookBack(state, floor));
         } finally {
@@ -349,6 +440,8 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         try {
             const page = await request(state, 'view', { floor: null, offset: 0 });
             if (!same(state, frame) || !page) return;
+            await pages(state, frame, page, null);
+            if (!same(state, frame)) return;
             state.last = page.last;
             history.hidden = true;
             state.floor = null;
@@ -357,7 +450,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             state.backCamera = null;
             notice('');
             exit.focus({ preventScroll: true });
-            await pages(state, frame, page.next);
         } catch (cause) {
             if (same(state, frame)) error(state, cause, () => backToNow(state));
         } finally {
@@ -367,7 +459,8 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     }
     function escape() {
         const state = active;
-        if (state?.read) closeRead(state);
+        if (state?.lost) teardown();
+        else if (state?.read) closeRead(state);
         else if (state?.floor != null) return backToNow(state);
         else teardown();
     }

@@ -1,9 +1,10 @@
 import { amount, max, min, mul, UNIT } from './money.js';
 import { available, openingCost, project, reserve } from './ledger.js';
+import { crossAccount } from './margin.js';
 import { CONTRACTS, contractLimit, RULES } from './rules.js';
-import type { Book, Event, Order, Specification, TradingData, TradingState, Trade, Symbol, Market } from './types.js';
+import type { Book, Event, Marks, Order, Specification, TradingData, TradingState, Trade, Symbol, Market } from './types.js';
 
-export function validateOrder(data: TradingData, order: Order, spec: Specification, book: Book, now: number): void {
+export function validateOrder(data: TradingData, order: Order, spec: Specification, book: Book, now: number, marks: Marks = {}): void {
     const state = project(data), free = available(state), position = state.positions[order.symbol];
     const price = amount(order.price), q = amount(order.quantity);
     const step = amount(order.type === 'market' ? spec.marketStep : spec.step);
@@ -17,18 +18,19 @@ export function validateOrder(data: TradingData, order: Order, spec: Specificati
         if (held > (order.side === 'buy' ? free.usdt : free.assets[order.symbol])) { throw new Error('trade_balance'); }
     } else if (order.intent === 'open') {
         if (!Number.isInteger(order.leverage) || order.leverage < 1 || order.leverage > CONTRACTS[order.symbol].maxLeverage) { throw new Error('trade_leverage'); }
-        if (position && (position.side !== order.side || position.leverage !== order.leverage)) { throw new Error('trade_direction'); }
+        if (!order.mode || position && (position.trigger || position.mode !== order.mode || position.side !== order.side || position.leverage !== order.leverage)) { throw new Error('trade_direction'); }
         const pending = state.orders.filter(o => o.symbol === order.symbol && o.market === 'futures' && o.intent === 'open');
-        if (pending.some(o => o.side !== order.side || o.leverage !== order.leverage)) { throw new Error('trade_direction'); }
+        if (pending.some(o => o.mode !== order.mode || o.side !== order.side || o.leverage !== order.leverage)) { throw new Error('trade_direction'); }
         const reference = max(price, amount(book.asks[0][0]));
         const notional = mul(position?.quantity ?? 0n, reference) + pending.reduce((sum, o) => sum + mul(max(amount(o.price), reference), o.remaining), 0n) + mul(reference, q);
         if (notional > contractLimit(order.symbol)) { throw new Error('trade_limit'); }
-        if (held > free.futures) { throw new Error('trade_balance'); }
-    } else if (!position || position.side === order.side || q > free.closable[order.symbol]) { throw new Error('trade_position'); }
+        const pool = crossAccount(state, marks);
+        if (held > (order.mode === 'cross' ? pool.free : pool.transferable)) { throw new Error('trade_balance'); }
+    } else if (!position || position.mode !== order.mode || position.side === order.side || q > free.closable[order.symbol]) { throw new Error('trade_position'); }
 }
 
 /** Consumes a local copy of a book; caller commits it only with the resulting order. */
-export function executeOrder(data: TradingData, order: Order, book: Book, spec: Specification, marginBudget?: bigint): Event[] {
+export function executeOrder(data: TradingData, order: Order, book: Book, spec: Specification, marginBudget?: bigint, marks: Marks = {}): Event[] {
     const events: Event[] = [{ kind: 'order', id: order.id, at: order.at, order }];
     const levels = order.side === 'buy' ? book.asks : book.bids;
     let remaining = amount(order.quantity), fillIndex = 0, filledMargin = 0n;
@@ -44,8 +46,8 @@ export function executeOrder(data: TradingData, order: Order, book: Book, spec: 
             const otherReserved = current.spotUsdt - available(current).usdt - reserve(current.orders.find(o => o.id === order.id)!);
             q = min(q, (current.spotUsdt - otherReserved) * UNIT / price);
         } else if (order.market === 'futures' && order.intent === 'open') {
-            const otherReserved = current.futuresUsdt - available(current).futures - reserve(current.orders.find(o => o.id === order.id)!);
-            const budget = current.futuresUsdt - otherReserved;
+            const pool = crossAccount({ ...current, orders: current.orders.filter(o => o.id !== order.id) }, marks);
+            const budget = order.mode === 'cross' ? pool.free : pool.transferable;
             const step = amount(order.type === 'market' ? spec.marketStep : spec.step);
             q = affordableLots(q, step, budget, price, order.leverage);
             const capacity = contractLimit(order.symbol) * UNIT / price - (current.positions[order.symbol]?.quantity ?? 0n)
@@ -70,7 +72,7 @@ export function executeOrder(data: TradingData, order: Order, book: Book, spec: 
     return events;
 }
 
-function affordableLots(quantity: bigint, step: bigint, budget: bigint, price: bigint, leverage: number): bigint {
+export function affordableLots(quantity: bigint, step: bigint, budget: bigint, price: bigint, leverage: number): bigint {
     const fits = (lots: bigint) => {
         const notional = mul(lots * step, price);
         return openingCost(notional, leverage, RULES.takerFee) <= budget;

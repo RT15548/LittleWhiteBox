@@ -407,6 +407,7 @@ export class SillyTavernGoogleAdapter {
         const payload = this.buildPayload(task, effectiveReasoning);
         let requestInspection = null;
         const onRequest = (request) => {
+            task.onModelDispatch?.();
             requestInspection = this.buildRequestInspection(request, task, effectiveReasoning);
         };
 

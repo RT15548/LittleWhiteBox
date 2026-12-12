@@ -61,7 +61,7 @@ import { bindDeliveryPanel } from '../plugins/delivery/panel.js';
 import { deliverySettingsForRun, loadDeliverySettings, saveDeliverySettings } from '../plugins/delivery/settings.js';
 import { deliveredText } from '../plugins/delivery/history.js';
 import { bindApiPopover } from './ui/api-entry.js';
-import { isAgentApiRole } from '../../agent-core/api-roles.js';
+import { isAgentApiRole, rolePreset } from '../../agent-core/api-roles.js';
 import { bindContextMeter, renderContextMeter } from './ui/context-meter.js';
 import { buildAppMarkup as buildAssistantAppMarkup } from './ui/app-shell.js';
 import { createChatUi } from './ui/chat-ui.js';
@@ -1097,14 +1097,14 @@ function getActiveProviderConfig(options = {}) {
 }
 
 function isRuntimeImageEnabled(options = {}) {
-    return settingsPanel.isImageInputEnabled({ ...options, runtime: true });
+    return settingsPanel.isImageInputEnabled(options);
 }
 
 // The sidebar row reflects saved settings, not an unsaved form draft.
 function getApiSummary() {
     const config = settingsPanel.getSavedConfig();
     const presetName = config.currentPresetName;
-    const { model, provider, savedModels } = config.mainConfig;
+    const { model, provider, savedModels } = rolePreset(config);
     return { presetName, model, provider, models: savedModels };
 }
 
@@ -1202,7 +1202,7 @@ const runtime = createAssistantRuntime({
     getCompactionProviderConfig: () => resolveCompactionProviderConfig(settingsPanel.getSavedConfig(), getCompactionApi()),
     getSystemPrompt: getInjectedSystemPrompt,
     isImageInputEnabled: isRuntimeImageEnabled,
-    bindImageInput: options => settingsPanel.bindImageInput({ ...options, runtime: true }),
+    bindImageInput: settingsPanel.bindImageInput,
     flushPendingWorkspaceChanges,
     SYSTEM_PROMPT,
     HISTORY_SUMMARY_PREFIX,

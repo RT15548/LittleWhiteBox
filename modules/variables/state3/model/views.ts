@@ -1,7 +1,7 @@
 import type { Compiled, Definition, Expression, Json, Path, UpdateStage } from '../types.js';
-import { allowsStage, directWriteScopes } from '../definition/stages.js';
+import { allowsStage, canWriteDirect, directWriteScopes } from '../definition/stages.js';
 import { reject } from '../engine/diagnostics.js';
-import { clone, contains, overlaps } from '../engine/data.js';
+import { clone, overlaps } from '../engine/data.js';
 import { references } from '../engine/expressions.js';
 
 const authoredRules = (definition: Definition) => definition.rules.map(({ id, kind, path, description }) => ({ id, kind, path: clone(path), description }));
@@ -42,13 +42,13 @@ export function buildUpdateView(compiled: Compiled, state: Json, stage?: UpdateS
     const actions = definition.actions.filter(action => allowsStage(definition, action, stage));
     return { name: definition.name, state: clone(state), schema: clone(definition.schema),
         writable: clone(scopes),
-        actions: actions.map(({ id, description, parameters }) => ({ id, description, parameters: clone(parameters) })),
+        actions: actions.map(({ id, description }) => ({ id, description })),
         fields: definition.access.map(entry => {
             const write = [
-                ...(scopes.some(scope => contains(scope.path, entry.path) && !scope.excluded.some(path => contains(path, entry.path))) ? ['direct'] : []),
+                ...(canWriteDirect(definition, entry.path, stage) ? ['direct'] : []),
                 ...actions.filter(action => action.effects.some(effect => overlaps(effect.path, entry.path))).map(action => action.id),
             ];
-            return { path: clone(entry.path), write, description: entry.description, ...(write.length && entry.update ? { update: entry.update } : {}) };
+            return { path: clone(entry.path), write, description: entry.description, ...((write.length || scopes.some(scope => overlaps(scope.path, entry.path))) && entry.update ? { update: entry.update } : {}) };
         }),
         triggers: (definition.triggers || []).map(({ id, description, timing }) => ({ id, description, timing: timing || 'batch' })),
         rules: authoredRules(definition), constraints: authoredConstraints(definition),

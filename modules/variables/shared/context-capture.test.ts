@@ -77,12 +77,33 @@ function fixture(before = false) {
         promptManager: manager, PromptCollection: class extends Array<Prompt> {}, IGNORE_SYMBOL: Symbol('ignore'),
         COPY: CONTEXT_COPY, AbortController, structuredClone, Promise,
     };
-    const api = runInNewContext(code + '\n({ captureContext, init: initContextCapture, cleanup: cleanupContextCapture })', sandbox) as {
+    const floorSource = readFileSync('modules/variables/shared/floor-context.js', 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+    const prompts: Record<string, unknown> = { depth0: { value: 'future lore' } };
+    const scans: string[][] = [];
+    const createFloorCapture = runInNewContext(floorSource + '\ncreateFloorCapture', {
+        ...sandbox, extension_prompts: prompts, NOTE_MODULE_NAME: 'note', inject_ids: { CUSTOM_WI_DEPTH: 'depth', CUSTOM_WI_OUTLET: () => 'outlet' },
+        getCharacterCardFields: () => ({}), setFloatingPrompt() {}, getMaxContextSize: () => 100, world_info_include_names: false,
+        regex_placement: {}, getRegexedString: (text: string) => text, appendFileContent: (copy: { extra: Record<string, unknown> }, text: string) => {
+            copy.extra.fileLength = 10; return text;
+        },
+        getWorldInfoPrompt: async (scan: string[]) => {
+            scans.push(scan); return { worldInfoBefore: scan.join('').includes('secret') ? 'future lore' : 'past lore',
+                worldInfoDepth: [], outletEntries: {}, worldInfoExamples: [] };
+        },
+        parseMesExamples: () => [], setOpenAIMessageExamples: () => [], setOpenAIMessages: (items: unknown[]) => items.reverse(),
+        prepareOpenAIMessages: async ({ messages, worldInfoBefore }: { messages: { mes: string; name: string }[]; worldInfoBefore: string }) => {
+            const main = manager.getPromptCollection('quiet')[0];
+            const latest = messages[0];
+            const items = latest.mes.length > 100 ? [] : [manager.preparePrompt({ identifier: 'chatHistory-1', name: latest.name, role: 'assistant', content: latest.mes })];
+            await emit(events.CHAT_COMPLETION_PROMPT_READY, { dryRun: true, chat: [main, { role: 'system', content: worldInfoBefore }, ...items, ...Object.values(prompts)] });
+        },
+    });
+    const api = runInNewContext(code + '\n({ captureContext, init: initContextCapture, cleanup: cleanupContextCapture })', { ...sandbox, createFloorCapture }) as {
         captureContext: typeof captureContext; init(): void; cleanup(): void;
     };
     const nativePreview = manager.tryGenerate;
     api.init();
-    return { ...api, entered, hold, layouts, manager, ctx, emit, events, nativePreview, savedLore, readLore,
+    return { ...api, entered, hold, layouts, manager, ctx, emit, events, nativePreview, savedLore, readLore, scans, prompts,
         fail() { failure = true; },
         ruleListeners: () => listeners.get(events.WORLDINFO_ENTRIES_LOADED)?.size || 0,
         holdNative() { holdType = 'normal'; },
@@ -90,6 +111,38 @@ function fixture(before = false) {
             rules ? () => exposeUpdateRules(ctx) : undefined),
     };
 }
+
+// Q7: Future messages cannot consume an older target's budget or activate
+// its lore. Temporary host projections must not corrupt the live chat.
+test('queued capture cuts history before lore scanning and token budgeting', async () => {
+    const f = fixture();
+    const message = { name: 'Alice', mes: 'target', extra: {} };
+    f.ctx.chat.splice(0, 1, { name: 'Player', mes: 'start', is_user: true }, message, { name: 'Alice', mes: 'secret'.repeat(200) });
+    const original = structuredClone(f.ctx.chat);
+    try {
+        const result = await f.captureContext(f.ctx, { floor: 1, swipeId: 0, message, throughFloor: true }, {}, text => text, undefined);
+        assert.deepEqual([...f.scans[0]], ['target', 'start']);
+        assert.ok(JSON.stringify(result.messages).includes('past lore'));
+        assert.ok(!JSON.stringify(result.messages).includes('future lore'));
+        assert.deepEqual(f.ctx.chat, original);
+        assert.deepEqual(f.prompts, { depth0: { value: 'future lore' } });
+    } finally { f.cleanup(); }
+});
+
+// Q1: Identical speaker names across queued floors must not move the target
+// forward or let a newer reply settle twice (corrupt state / wasted calls).
+test('queued context excludes later replies by the same speaker and their intervening player turn', async () => {
+    const f = fixture(true);
+    try {
+        const message = { name: 'Alice', is_user: false };
+        f.ctx.chat.splice(0, 1, { name: 'Player', is_user: true }, message, { name: 'Player', is_user: true }, { ...message });
+        f.hold.resolve();
+        const captured = await f.captureContext(f.ctx, { floor: 1, swipeId: 0, message }, {}, text => text, undefined);
+        const history = captured.messages.filter(item => item.role !== 'system');
+        assert.equal(history.length, 2);
+        assert.equal(history.at(-1)!.content, '<variable-update-target>\nThe shop is open.\n</variable-update-target>');
+    } finally { f.cleanup(); }
+});
 
 // B7: recomputing a USER action must not consume its later AI reply as new
 // evidence, nor mark an older USER as the target (duplicate or wrong settlement).

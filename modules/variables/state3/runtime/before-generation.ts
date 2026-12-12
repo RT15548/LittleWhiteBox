@@ -21,10 +21,11 @@ interface Dependencies {
     adapter: ReturnType<typeof createHostAdapter>; service: SettlementService; updater: ReturnType<typeof createState3Updater>;
     retain(result: Promise<Result>, index?: number): Promise<Result>; refresh(): void; report(promise: Promise<unknown>): unknown;
     ready?(): boolean;
+    drainReplies?(): Promise<void>;
 }
 
 /** Owns only the current handoff to prose. Durable outcomes belong to USER receipts. */
-export function createBeforeGeneration({ adapter, service, updater, retain, refresh, report, ready = () => true }: Dependencies) {
+export function createBeforeGeneration({ adapter, service, updater, retain, refresh, report, ready = () => true, drainReplies }: Dependencies) {
     const events = createModuleEvents(ID);
     let candidate: ChatMessage | undefined, eligible = false, generation = 0;
     let active: { controller: AbortController; message: ChatMessage; chatId: string; finished: Promise<void> } | undefined;
@@ -74,7 +75,11 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
                 // Failure is recorded on the already-rolled-back state. Never
                 // restore a superseded USER/AI settlement when recomputation fails.
                 const extensions = result.extensions;
-                result = await retain(service.recordBefore(index, { inputDigest, outcome: 'failed', diagnostics: result.diagnostics }, { signal })
+                // A bad write can contain the model's entire submission, including
+                // its live explanation. Only the failure category belongs on disk.
+                const diagnostics = result.diagnostics.map(issue => issue.code === 'model-submission'
+                    ? { code: issue.code, ...(issue.reason ? { reason: issue.reason } : {}) } : issue);
+                result = await retain(service.recordBefore(index, { inputDigest, outcome: 'failed', diagnostics }, { signal })
                     .then(recorded => extensions ? { ...recorded, extensions } : recorded), index);
             }
             if (result.ok && autoResume && isGenerating()) {await waitForIdle(signal);}
@@ -120,6 +125,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
             const turn = generation, previous = active?.finished;
             observeBackgroundTask(Promise.resolve(report((async () => {
                 await previous;
+                await drainReplies?.();
                 if (turn === generation && getContext().chat.at(-1) === message && enabled()) {await run(index, true);}
             })())), { source: import.meta.url, operation: 'before' });
         } catch (error) {
@@ -133,7 +139,8 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
             const index = latestUser(), ctx = getContext();
             // Regenerating the same unfinished player turn resumes its paid input.
             // New messages and other generation modes discard it; retryIndex checks its basis.
-            if (type === 'regenerate' && ctx.chat[index] === ctx.chat.at(-1) && updater.status().retryIndex === index) {interrupt();}
+            if (updater.status().stage === 'after') {generation++; candidate = undefined;}
+            else if (type === 'regenerate' && ctx.chat[index] === ctx.chat.at(-1) && updater.status().retryIndex === index) {interrupt();}
             else {cancel();}
             clearPrompt(); eligible = false;
         }

@@ -8,7 +8,9 @@ export const AGENT_API_COPY = Object.freeze({
     execution: '执行 API', configure: '配置 API', unassigned: '选择预设',
     invalidRole: '执行 API 选择无效。',
     missing: role => `请先配置${AGENT_API_LABELS[role]}。`,
-    updatePreset: '更新预设',
+    deletePreset: '删除闲置预设',
+    noUnused: '所有预设都在使用中',
+    inUse: labels => `${labels.join('、')}正在使用该预设，请先切换预设。`,
 });
 
 export function isAgentApiRole(value) { return typeof value === 'string' && Object.hasOwn(AGENT_API_LABELS, value); }
@@ -20,9 +22,6 @@ export function rolePresetName(config, role = 'main') {
     return config?.[AGENT_API_ROLES.find(item => item.value === agentApiRole(role)).presetKey] || '';
 }
 export function rolePreset(config, role = 'main') {
-    if (role === 'delegate' && config?.delegateConfigured === false) return undefined;
-    const { formKey } = AGENT_API_ROLES.find(item => item.value === agentApiRole(role));
-    if (config && Object.hasOwn(config, formKey)) return config[formKey] ?? undefined;
     const name = rolePresetName(config, role);
     return config?.presets && Object.hasOwn(config.presets, name) ? config.presets[name] : undefined;
 }

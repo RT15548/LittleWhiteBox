@@ -1,11 +1,20 @@
 export type Market = 'spot' | 'futures';
 export type Symbol = 'BTCUSDT' | 'ETHUSDT' | 'SOLUSDT' | 'LTCUSDT';
 export type Side = 'buy' | 'sell';
+export type MarginMode = 'cross' | 'isolated';
+export type Trigger = 'takeProfit' | 'stopLoss';
+export type Stops = Partial<Record<Trigger, string>>;
+export type Marks = Partial<Record<Symbol, bigint>>;
 export interface Order {
+    mode?: MarginMode; stops?: Stops; reason?: Trigger | 'closeAll'; offline?: boolean;
     id: string; symbol: Symbol; market: Market; side: Side; intent: 'open' | 'close'; type: 'limit' | 'market';
     price: string; quantity: string; leverage: number; at: number;
 }
 export type Event =
+    | { kind: 'adjust'; id: string; at: number; symbol: Symbol; change: string; leverage: number }
+    | { kind: 'protect'; id: string; at: number; symbol: Symbol; stops: Stops }
+    | { kind: 'trigger'; id: string; at: number; symbol: Symbol; reason: Trigger }
+    | { kind: 'clear'; id: string; at: number; prices: Partial<Record<Symbol, string>>; offline: boolean; shield: string }
     | { kind: 'payment'; id: string; at: number; transferId: string; sender: string; recipient: string; quantity: string; direction: 'out' | 'in' }
     | { kind: 'payment-confirm'; id: string; at: number; transferId: string }
     | { kind: 'exchange'; id: string; at: number; coins: number }
@@ -17,16 +26,18 @@ export type Event =
     | { kind: 'liquidate'; symbol: Symbol; id: string; at: number; price: string; offline: boolean }
     | { kind: 'check'; symbol: Symbol; id: string; at: number; price: string; nextFunding?: number; gap?: boolean };
 export interface ReceiptClaim { transferId: string; token: string }
-export interface TradingData { version: 3; events: Event[]; transferKey?: string; transferRegistered?: true; receiptClaim?: ReceiptClaim }
+export interface TradingData { version: 4; events: Event[]; transferKey?: string; transferRegistered?: true; receiptClaim?: ReceiptClaim }
 export interface PaymentRecord {
     id: string; sender: string; recipient: string; quantity: string; direction: 'out' | 'in'; at: number; confirmedAt: number | null;
 }
 export interface OpenOrder extends Order { remaining: bigint }
 export interface Position {
+    mode: MarginMode; stops?: Stops; trigger?: Trigger;
     symbol: Symbol; side: Side; quantity: bigint; basis: bigint; margin: bigint;
     leverage: number; openFees: bigint; funding: bigint; openedAt: number;
 }
 export interface Receipt {
+    reason?: Order['reason'];
     id: string; kind: Event['kind']; at: number; symbol?: Symbol; market?: Market; side?: Side;
     quantity?: string; price?: string; fee?: string; feeAsset?: string; feeQuote?: string;
     pnl?: string; net?: string; netRoe?: string; openFee?: string; funding?: string; change?: string; offline?: boolean;

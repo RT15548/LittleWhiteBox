@@ -102,7 +102,7 @@ export interface HostAdapter<S extends Snapshot = Snapshot> {
     bundle(): Bundle;
     capture(index?: number): S;
     isCurrent(snapshot: S): boolean;
-    assertMutable(snapshot: S): void;
+    assertMutable(snapshot: S, queuedReply?: boolean): void;
     publish(snapshot: S, update: { state: Json; history: History; records: SwipeRecord[]; invalidateFrom?: number }): () => Promise<void>;
     committed?(result: Success): void;
 }

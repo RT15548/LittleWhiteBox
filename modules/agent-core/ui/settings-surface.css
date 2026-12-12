@@ -260,10 +260,11 @@
 }
 
 .xb-agent-settings-surface .xb-assistant-inline-status.is-success,
-.xb-agent-settings-surface .xb-assistant-save-button.is-success + * {
+.xb-agent-settings-surface .xb-assistant-save-button.is-success {
     color: var(--success);
 }
 
+.xb-agent-settings-surface .xb-assistant-save-button.is-error,
 .xb-agent-settings-surface .xb-assistant-inline-status.is-error {
     color: var(--danger);
 }

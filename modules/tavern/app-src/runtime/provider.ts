@@ -1,3 +1,4 @@
+import { rolePreset } from '../../../agent-core/api-roles.js';
 import { normalizeAgentConfig } from '../../../agent-core/config.js';
 import { resolveActiveProviderConfig } from '../../../agent-core/provider-config.js';
 import { getProviderLabel } from '../../../agent-core/provider-resolution.js';
@@ -51,7 +52,7 @@ export function resolveXbTavernProviderConfig(
 ): XbTavernResolvedProvider {
     const role = options.role === 'delegate' ? 'delegate' : 'main';
     const normalizedAgentConfig = normalizeAgentConfig(agentConfig || {});
-    if (role === 'delegate' && normalizedAgentConfig.delegateConfigured !== true) {
+    if (role === 'delegate' && !rolePreset(normalizedAgentConfig, role)?.model.trim()) {
         return {
             currentPresetName: String(normalizedAgentConfig.delegatePresetName || ''),
             provider: '',

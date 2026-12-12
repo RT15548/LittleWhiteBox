@@ -57,7 +57,6 @@ export class LexicalCorpus {
         this.documentFrequency = new Map();
         this.index = new MiniSearch({
             fields: ['tokens'],
-            storeFields: ['type', 'floor'],
             tokenize: text => text ? text.split(TOKEN_SEPARATOR) : [],
         });
     }
@@ -73,16 +72,16 @@ export class LexicalCorpus {
     remove(id) {
         const record = this.records.get(id);
         if (!record) return;
-        this.index.remove({ ...record.doc, tokens: record.tokens });
+        this.index.remove(record);
         for (const term of new Set(record.tokens.split(TOKEN_SEPARATOR).filter(Boolean))) {
             const count = this.documentFrequency.get(term) - 1;
             if (count > 0) this.documentFrequency.set(term, count);
             else this.documentFrequency.delete(term);
         }
-        if (record.doc.type === 'chunk') {
-            const ids = this.chunkIdsByFloor.get(record.doc.floor);
+        if (record.type === 'chunk') {
+            const ids = this.chunkIdsByFloor.get(record.floor);
             ids.delete(id);
-            if (!ids.size) this.chunkIdsByFloor.delete(record.doc.floor);
+            if (!ids.size) this.chunkIdsByFloor.delete(record.floor);
         }
         this.records.delete(id);
     }
@@ -90,22 +89,21 @@ export class LexicalCorpus {
     upsert(doc, tokenizer = this.tokenizer, force = false) {
         if (!doc?.id) return;
         if (!doc.text) { this.remove(doc.id); return; }
-        const previous = this.records.get(doc.id)?.doc;
+        const previous = this.records.get(doc.id);
         if (!force && sameDocument(previous, doc)) return;
         const tokens = tokenizer.tokenizeForIndex(doc.text);
-        const indexed = { id: doc.id, type: doc.type, floor: doc.floor, tokens: tokens.join(TOKEN_SEPARATOR) };
+        // Keep the exact token stream for removal even after a tokenizer change.
+        // The corpus owns the metadata; MiniSearch only needs the ID and tokens.
+        const record = { id: doc.id, type: doc.type, floor: doc.floor, text: doc.text, tokens: tokens.join(TOKEN_SEPARATOR) };
         this.remove(doc.id);
-        this.index.add(indexed);
-        const terms = new Set(tokens);
-        // Keep the serialized token stream needed by MiniSearch.remove, but not
-        // another per-document Set of the same terms for the lifetime of the chat.
-        this.records.set(doc.id, { doc: { ...doc }, tokens: indexed.tokens });
+        this.index.add(record);
+        this.records.set(doc.id, record);
         if (doc.type === 'chunk') {
             const ids = this.chunkIdsByFloor.get(doc.floor) || new Set();
             ids.add(doc.id);
             this.chunkIdsByFloor.set(doc.floor, ids);
         }
-        for (const term of terms) this.documentFrequency.set(term, (this.documentFrequency.get(term) || 0) + 1);
+        for (const term of new Set(tokens)) this.documentFrequency.set(term, (this.documentFrequency.get(term) || 0) + 1);
     }
 
     // One writer, one fixed batch, one tokenizer snapshot. The caller keeps the
@@ -148,13 +146,13 @@ export class LexicalCorpus {
         if (!isCurrent()) return;
         if (clearEventsAt >= 0) {
             await visitInSlices(this.records, ([id, record]) => {
-                if (record.doc.type === 'event' && !changes.has(id)) changes.set(id, { id, doc: null, order: -1 });
+                if (record.type === 'event' && !changes.has(id)) changes.set(id, { id, doc: null, order: -1 });
             });
         }
         if (!isCurrent()) return;
 
         await visitInSlices(changes, ([id, change]) => {
-            if (sameDocument(this.records.get(id)?.doc, change.doc)) changes.delete(id);
+            if (sameDocument(this.records.get(id), change.doc)) changes.delete(id);
             else {
                 this.remove(id);
                 if (!change.doc) changes.delete(id);
@@ -184,7 +182,7 @@ export class LexicalCorpus {
         const changedForms = [...changedTerms];
         if (engineChanged || changedTerms.size) {
             // Snapshot the records: upsert removes/reinserts Map entries.
-            await visitInSlices([...this.records.values()], ({ doc }) => {
+            await visitInSlices([...this.records.values()], doc => {
                 const affected = engineChanged || (() => {
                     const text = normalizeEntityTerm(doc.text);
                     return changedForms.some(term => text.includes(term));
@@ -195,11 +193,17 @@ export class LexicalCorpus {
     }
 
     search(term, { exact = false } = {}) {
-        return this.index.search(term, {
+        const hits = this.index.search(term, {
             tokenize: exact ? text => [normalizeEntityTerm(text)] : this.tokenizer.tokenizeForIndex,
             fuzzy: exact ? false : 0.2,
             prefix: !exact,
             combineWith: 'OR',
         });
+        for (const hit of hits) {
+            const record = this.records.get(hit.id);
+            hit.type = record.type;
+            hit.floor = record.floor;
+        }
+        return hits;
     }
 }

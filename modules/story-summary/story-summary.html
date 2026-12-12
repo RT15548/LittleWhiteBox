@@ -88,7 +88,7 @@
                 <button class="btn" id="archive-assistant"></button>
                 <div class="archive-summary-actions">
                     <button class="btn btn-p" id="btn-generate"></button>
-                    <button type="button" id="workspace-rollback" class="btn">回退</button>
+                    <button type="button" id="workspace-clean" class="btn" aria-haspopup="dialog"></button>
                 </div>
             </div>
         </div>
@@ -199,7 +199,7 @@
                 <span id="settings-config-message"></span>
                 <button type="button" class="btn btn-sm" id="settings-config-retry" hidden></button>
             </div>
-            <div class="workspace-layout"><div aria-label="设置分类" class="settings-tabs"><button data-family="settings" data-tab="tab-summary" type="button" class="settings-tab">总结规则</button><button data-family="settings" data-tab="tab-models" type="button" class="settings-tab">总结模型</button><button data-family="settings" data-tab="tab-vector" type="button" class="settings-tab">向量召回</button><button data-family="settings" data-tab="tab-prompts" type="button" class="settings-tab">提示词</button><button data-family="settings" data-tab="tab-appearance" type="button" class="settings-tab">外观</button><button data-family="data" data-tab="tab-transfer" type="button" class="settings-tab">导入与导出</button><button data-family="data" data-tab="tab-backups" type="button" class="settings-tab">服务器备份</button><button data-family="data" data-tab="tab-clear" type="button" class="settings-tab">清理数据</button><button data-family="data" data-tab="tab-guide" type="button" class="settings-tab">使用说明</button></div><div class="modal-body">
+            <div class="workspace-layout"><div aria-label="设置分类" class="settings-tabs"><button data-family="settings" data-tab="tab-summary" type="button" class="settings-tab">总结规则</button><button data-family="settings" data-tab="tab-models" type="button" class="settings-tab">总结模型</button><button data-family="settings" data-tab="tab-vector" type="button" class="settings-tab">向量召回</button><button data-family="settings" data-tab="tab-prompts" type="button" class="settings-tab">提示词</button><button data-family="settings" data-tab="tab-appearance" type="button" class="settings-tab">外观</button><button data-family="data" data-tab="tab-transfer" type="button" class="settings-tab">导入与导出</button><button data-family="data" data-tab="tab-backups" type="button" class="settings-tab">服务器备份</button><button data-family="data" data-tab="tab-guide" type="button" class="settings-tab">使用说明</button></div><div class="modal-body">
                 <!-- Tab 1: Summary Settings -->
                 <div class="tab-pane active" id="tab-summary"><section class="settings-section"><h3 class="settings-section-title">此聊天<small class="workspace-scope">即时生效</small></h3><label class="archive-setting" title="只影响当前聊天；关闭后停止自动总结和长期记忆注入，但保留已有数据"><span>启用剧情总结</span><input type="checkbox" id="current-chat-enabled" checked></label></section><section class="settings-section"><h3 class="settings-section-title">自动总结<small class="workspace-scope">全局</small></h3><div class="settings-checkbox-group">
                             <label class="settings-checkbox">
@@ -728,7 +728,7 @@
                             <div class="settings-hint" id="summary-io-status" role="status"></div>
                         </div><section class="settings-section"><h3 class="settings-section-title">向量文件<small class="workspace-scope">此聊天</small></h3><button class="btn btn-sm" id="btn-export-vectors" style="flex:1">导出向量数据</button><button class="btn btn-sm" id="btn-import-vectors" style="flex:1">导入向量数据</button><div class="settings-hint" id="vector-io-status"></div></section></section><section id="tab-backups" class="tab-pane"><section class="settings-section"><h3 class="settings-section-title">服务器备份<small class="workspace-scope">此聊天</small></h3><button class="btn btn-sm" id="btn-backup-server" style="flex:1">☁️ 备份向量到服务器</button><button class="btn btn-sm" id="btn-restore-server" style="flex:1">☁️ 从服务器恢复向量</button><button class="btn btn-sm" id="btn-manage-backups" style="width:100%">
                                                 ☁️ 管理服务器向量备份
-                                            </button><div class="settings-hint" id="server-io-status"></div></section></section><section id="tab-clear" class="tab-pane"><section class="settings-section"><h3 class="settings-section-title">清空总结资料<small class="workspace-scope">此聊天</small></h3><p class="settings-hint">删除此聊天的总结、关键词和人物关系，不删除聊天记录。</p><button type="button" id="workspace-clear" class="btn">清空总结资料</button></section></section><section data-title="锚点提取" data-parent="tab-vector" class="tab-pane" id="tab-l0-api"><div class="settings-collapse-content">
+                                            </button><div class="settings-hint" id="server-io-status"></div></section></section><section data-title="锚点提取" data-parent="tab-vector" class="tab-pane" id="tab-l0-api"><div class="settings-collapse-content">
                                                 <label>L0 并发数</label>
                                                 <input type="number" id="vector-l0-concurrency" min="1" max="50" step="1" value="10">
                                                 <div class="settings-hint" style="margin-bottom:16px;">请视 API 情况自行调整。</div>
@@ -923,13 +923,22 @@ loadBuildEntry('apps/story-summary').catch(reportBuildFailure);
     <!-- Confirm Modal -->
     <div class="modal" id="confirm-modal">
         <div class="modal-bg" id="confirm-backdrop"></div>
-        <div class="modal-box confirm-modal-box">
+        <div class="modal-box confirm-modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
             <div class="modal-head">
                 <h2 id="confirm-title">确认操作</h2>
             <button aria-label="取消" type="button" class="modal-close" id="confirm-close">×</button></div>
             <div class="modal-body">
                 <div id="confirm-message" style="margin: 10px 0; line-height: 1.6; color: var(--fg);">内容</div>
-                <div id="confirm-action-list" class="confirm-action-list hidden"></div>
+                <div id="confirm-action-list" class="confirm-action-list hidden">
+                    <button class="confirm-action-item" id="workspace-rollback" type="button" data-action="rollback">
+                        <span class="confirm-action-title" id="rollback-title"></span>
+                        <span class="confirm-action-desc" id="rollback-description"></span>
+                    </button>
+                    <button class="confirm-action-item danger" id="workspace-clear" type="button" data-action="clear">
+                        <span class="confirm-action-title" id="clear-title"></span>
+                        <span class="confirm-action-desc" id="clear-description"></span>
+                    </button>
+                </div>
             </div>
             <div class="modal-foot">
                 <button class="btn" id="confirm-cancel">退出</button>
@@ -944,17 +953,17 @@ loadBuildEntry('apps/story-summary').catch(reportBuildFailure);
         <div class="dream-notice" hidden><p id="dream-status" role="status"></p><button id="dream-retry" type="button" hidden></button></div>
         <section id="dream-history" class="dream-history" hidden>
             <div class="dream-history-head">
+                <button id="dream-prev" type="button">‹</button>
                 <strong id="dream-history-title"></strong>
+                <button id="dream-next" type="button">›</button>
                 <button id="dream-back" type="button"></button>
             </div>
-            <form id="dream-seek">
-                <button id="dream-prev" type="button">‹</button>
-                <input id="dream-floor" type="number" min="1" step="1" required inputmode="numeric">
-                <button id="dream-jump" type="submit"></button>
-                <button id="dream-next" type="button">›</button>
-            </form>
             <p id="dream-excerpt" class="dream-excerpt"></p>
             <div id="dream-members" class="dream-members"></div>
+            <form id="dream-seek" class="dream-recall-seek">
+                <input id="dream-floor" type="number" min="1" step="1" required inputmode="numeric">
+                <button id="dream-jump" type="submit"></button>
+            </form>
         </section>
         <section class="dream-reader" id="dream-reader" hidden>
             <div id="dream-body"></div>

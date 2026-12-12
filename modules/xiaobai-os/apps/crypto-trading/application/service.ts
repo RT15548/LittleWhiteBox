@@ -1,8 +1,9 @@
 import { ECONOMY_TRANSACTION_CAPABILITY, type EconomyReadCapability } from '../../../capabilities/economy/index.js';
 import type { PartitionStore, XiaobaiOsFileControls } from '../../../kernel/contracts.js';
 import { available, emptyTrading, project, validateTrading } from '../../../domains/crypto-trading/ledger.js';
+import { crossAccount } from '../../../domains/crypto-trading/margin.js';
 import { UNIT, amount } from '../../../domains/crypto-trading/money.js';
-import type { Event, ReceiptClaim, TradingData } from '../../../domains/crypto-trading/types.js';
+import type { Event, Marks, ReceiptClaim, TradingData } from '../../../domains/crypto-trading/types.js';
 import { COPY } from '../copy.js';
 
 export function createTradingService(store: PartitionStore<TradingData>, files: XiaobaiOsFileControls, economy: EconomyReadCapability) {
@@ -86,10 +87,10 @@ export function createTradingService(store: PartitionStore<TradingData>, files: 
             if (!Number.isSafeInteger(coins) || coins === 0) { return Promise.reject(new Error('trade_amount')); }
             return commit(id, () => [{ kind: 'exchange', id, at: Date.now(), coins }], guard);
         },
-        transfer(id: string, quantity: string, guard?: () => boolean) {
+        transfer(id: string, quantity: string, guard?: () => boolean, marks: Marks = {}) {
             return commit(id, current => {
-                const q = amount(quantity), free = available(project(current));
-                if (!q || (q > 0n ? q > free.usdt : -q > free.futures)) { throw new Error('trade_balance'); }
+                const q = amount(quantity), state = project(current), free = available(state);
+                if (!q || (q > 0n ? q > free.usdt : -q > crossAccount(state, marks).transferable)) { throw new Error('trade_balance'); }
                 return [{ kind: 'transfer', id, at: Date.now(), quantity }];
             }, guard);
         },

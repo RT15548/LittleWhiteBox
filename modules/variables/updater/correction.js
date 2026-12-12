@@ -7,10 +7,11 @@ const instruction = field => `The previous variable submission was rejected; non
  * @param {unknown} submission
  * @param {unknown[]} errors
  * @param {string} [field] where write carries the batch
+ * @param {string} [guidance] task-specific correction instructions
  * @returns {T}
  */
-export function correctionTask(task, submission, errors, field = 'state.ops') {
+export function correctionTask(task, submission, errors, field = 'state.ops', guidance = '') {
     return { ...task, messages: [...task.messages, {
-        role: 'user', content: `${instruction(field)}\n\n${JSON.stringify({ submission, errors })}`,
+        role: 'user', content: `${[instruction(field), guidance].filter(Boolean).join(' ')}\n\n${JSON.stringify({ submission, errors })}`,
     }] };
 }

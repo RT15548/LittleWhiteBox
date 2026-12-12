@@ -173,8 +173,7 @@ for (const outcome of ['success', 'error', 'throw']) {
             await surface.refresh({ background: true });
             assert.equal(loads, 2);
         } else {
-            assert.equal(stored.mainConfig.model, 'newer-model');
-            assert.equal(stored.presets.A.model, 'saved-model');
+            assert.equal(stored.presets.A.model, 'newer-model');
         }
         assert.equal(root.querySelector('#xb-assistant-model').value, 'newer-model');
         assert.equal(surface.getState().configDraft.model, 'newer-model');

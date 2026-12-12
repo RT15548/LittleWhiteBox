@@ -32,20 +32,35 @@ export function createMarket(callbacks: MarketCallbacks) {
     let chart: Chart | null = null, reconnectChart: (() => void) | undefined, stopSnapshot: (() => void) | undefined;
     let chartRevision = 0;
     let tickerRetries = symbolMap(() => 0);
-    // Display quotes only. A REST snapshot must never drive fills or risk settlement.
+    // Local receipt time schedules refreshes; only Gate timestamps determine price validity.
+    const receivedAt = symbolMap(() => 0);
+    function updateMark(symbol: Symbol, price: string, rate: string, at: number, next: number) {
+        const q = quotes.futures[symbol];
+        if (at <= q.markAt || BigInt(price) <= 0n) { return; }
+        receivedAt[symbol] = Date.now();
+        Object.assign(q, { mark: price, markAt: at, funding: rate, fundingAt: next });
+        callbacks.mark(symbol, price, at, next);
+    }
     async function readFuturesTicker(symbol: Symbol) {
         const retries = tickerRetries, now = Date.now(), quote = quotes.futures[symbol];
-        if (now < retries[symbol] || (quote.at && now - quote.at < RULES.quoteLifetime)) { return; }
+        if (now < retries[symbol] || (quote.markAt && now - Math.min(receivedAt[symbol], quote.markAt) < 3000)) { return; }
+        const socket = sockets.futures;
         retries[symbol] = Infinity;
+        let delay: number = RULES.quoteLifetime;
         try {
             const row = await gateTicker(symbol, abort.signal);
-            if (retries !== tickerRetries) { return; }
+            if (retries !== tickerRetries || socket !== sockets.futures) { return; }
+            delay = 1000;
+            if ((quote.markAt || books.futures[symbol]) && quote.fundingAt > row.at && Date.now() - row.at <= RULES.quoteLifetime) {
+                updateMark(symbol, row.mark, row.funding, row.at, quote.fundingAt);
+                callbacks.changed();
+            }
             if (row.at > quote.at) {
                 Object.assign(quote, { price: row.price, change: row.change, volume: row.volume, at: row.at });
                 callbacks.changed();
             }
         } catch (error) { if (retries === tickerRetries) { callbacks.error(error); } }
-        finally { retries[symbol] = Date.now() + RULES.quoteLifetime; }
+        finally { retries[symbol] = Date.now() + delay; }
     }
     function disconnect(market: Market, key: SocketKey, ws: WebSocket) {
         if (sockets[key] !== ws) { return; }
@@ -68,7 +83,11 @@ export function createMarket(callbacks: MarketCallbacks) {
         try {
             if (symbol) {
                 const spec = await gate.specification(symbol, abort.signal);
-                if (current === generation) { specifications.futures[symbol] = spec; }
+                if (current === generation) {
+                    specifications.futures[symbol] = spec;
+                    const q = quotes.futures[symbol];
+                    if (!q.markAt) { q.fundingAt = gate.nextFunding(symbol); }
+                }
             } else {
                 const specs = await spotMarket.specifications(abort.signal);
                 if (current === generation) { specifications.spot = specs; }
@@ -97,12 +116,7 @@ export function createMarket(callbacks: MarketCallbacks) {
                 const q = quotes[which][symbol]; Object.assign(q, { change, volume });
                 if (at >= q.at) { Object.assign(q, { price, at }); }
             },
-            mark(symbol, price, rate, at, next) {
-                const q = quotes.futures[symbol];
-                if (at <= q.markAt || BigInt(price) <= 0n) { return; }
-                Object.assign(q, { mark: price, markAt: at, funding: rate, fundingAt: next });
-                callbacks.mark(symbol, price, at, next);
-            },
+            mark: updateMark,
         };
         deadlines.set(ws, Date.now() + 12000);
         ws.onopen = () => { if (sockets[which] === ws) { if (which === 'futures') { gate.open(ws); } deadlines.set(ws, Date.now() + RULES.quoteLifetime); } };

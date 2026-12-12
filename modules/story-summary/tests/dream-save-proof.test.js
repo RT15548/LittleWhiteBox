@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers';
 import { Buffer } from 'node:buffer';
+import { gzipSync } from 'node:zlib';
 import { createDreamReceipt, observeDreamHttpSave, DREAM_RECEIPT_KEY } from '../dream/save-proof.js';
 import { createDreamRuntime } from '../dream/runtime.js';
 import { observeTauriDreamSave } from '../../../integrations/tauritavern/features/story-summary/dream-save.js';
@@ -77,6 +78,76 @@ test('a later successful full save publishes both replies after the first save w
         assert.equal(runtime.read(context, a).sources[0].id, 'a');
         assert.equal(runtime.read(context, b).sources[0].id, 'b');
         assert.deepEqual(changes, [context.chatId]);
+    } finally { runtime.clear(); }
+});
+
+test('a gzip retry confirms the latest continuation and releases superseded writes', async t => {
+    const chat = [];
+    const context = { chat, chatId: 'chat', hostChatId: 'chat', chatMetadata: {},
+        characters: [{ name: 'Test', chat: 'chat', avatar: 'test.png' }], characterId: 0 };
+    const hostFetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+    const published = Promise.withResolvers();
+    let records;
+    const runtime = createDreamRuntime({ getContext: () => context, getStream: () => null, onError: assert.fail,
+        onConfirmed: published.resolve,
+        observeSave(target, pending, confirm) {
+            records = pending();
+            return observeDreamHttpSave(target, pending, confirm);
+        } });
+    try {
+        runtime.adopt('normal', null, () => [{ id: 'first' }]);
+        chat.push({ mes: '原句'.repeat(35000), gen_started: 1 });
+        runtime.receive(0, 'normal');
+        for (let i = 2; i <= 21; i++) {
+            runtime.adopt('continue', null, () => [{ id: 'next' }]);
+            chat[0].gen_started = i;
+            runtime.receive(0, 'appendFinal');
+        }
+        assert.equal(runtime.read(context, chat[0]), null);
+        const body = gzipSync(JSON.stringify({ ch_name: 'Test', file_name: 'chat', chat, avatar_url: 'test.png', force: false }));
+        const result = await fetch('/api/chats/save', { method: 'POST', body, headers: new Headers({ 'Content-Encoding': 'gzip' }) });
+        assert.deepEqual(await result.json(), { ok: true });
+        assert.equal(await published.promise, 'chat');
+        assert.deepEqual(runtime.read(context, chat[0]).sources, [{ id: 'first' }, { id: 'next' }]);
+        assert.equal(records.size, 0);
+        assert.equal(globalThis.fetch, hostFetch);
+    } finally { runtime.clear(); }
+});
+
+test('a delayed save keeps pending swipe receipts and the confirmed fallback of a newer continuation', () => {
+    const message = { mes: 'answer', gen_started: 1, swipe_info: [] };
+    const context = { chat: [message], chatId: 'chat', hostChatId: 'chat', chatMetadata: {}, groupId: 'group' };
+    let confirm, records;
+    const runtime = createDreamRuntime({ getContext: () => context, getStream: () => null, onError: assert.fail,
+        observeSave(target, pending, saved) {
+            records = pending();
+            confirm = saved;
+            return () => {};
+        } });
+    function append(id) {
+        runtime.adopt('continue', null, () => [{ id }]);
+        message.gen_started++;
+        runtime.receive(0, 'appendFinal');
+        return message.extra[DREAM_RECEIPT_KEY];
+    }
+    try {
+        const first = append('first');
+        const swipe = { extra: { [DREAM_RECEIPT_KEY]: first } };
+        message.swipe_info.push(swipe);
+        const second = append('second');
+        const third = append('third');
+        const fourth = append('fourth');
+        confirm(new Set([second.writeId]));
+        assert.equal(runtime.read(context, message), second);
+        assert.equal(runtime.read(context, swipe), null);
+        confirm(new Set([fourth.writeId]));
+        assert.equal(runtime.read(context, message), fourth);
+        assert.deepEqual([...records.keys()], [first.writeId]);
+        confirm(new Set([third.writeId]));
+        assert.equal(runtime.read(context, swipe), null);
+        confirm(new Set([first.writeId]));
+        assert.equal(runtime.read(context, swipe), first);
+        assert.equal(records.size, 0);
     } finally { runtime.clear(); }
 });
 

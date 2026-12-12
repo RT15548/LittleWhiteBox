@@ -6,6 +6,10 @@ import ts from 'typescript';
 import { mergeAbortSignals } from '../../../../shared/common/abort-utils.js';
 import { isAgentApiRole } from '../../../agent-core/api-roles.js';
 import { createSettlementService } from '../runtime/service.js';
+import { checkOperands, needsModel } from '../model/tools.js';
+import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
+import { createUpdateRetries } from '../model/retry.js';
+import { createReplyTasks, type Timeline } from '../runtime/reply-tasks.js';
 import { createSaveQueue } from '../runtime/persistence.js';
 import { migrateHistoryV2 } from '../runtime/history-format.js';
 import { clone, equal } from '../engine/data.js';
@@ -27,7 +31,8 @@ import type { Bundle, History } from '../types.js';
 import { activeTools, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import { createRuleRefresh } from '../definition/refresh.js';
 import type { FloorResult } from '../ui/result-dialog.js';
-import { resultStage } from '../ui/result.js';
+import { resultLabel, resultStage } from '../ui/result.js';
+import { COPY, playerErrorText } from '../ui/copy.js';
 import { captureReplyVersion, leaveReplyVersion, trackSwipeDeletion } from '../../shared/reply-version.js';
 
 const source = (file: string) => ts.transpileModule(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), {
@@ -40,7 +45,7 @@ function harness() {
     const ctx = { chat: [message], chatMetadata: { variables: { neighbor: 'keep' } }, chatId: 'test', characterId: 0,
         characters: [{ name: 'test', chat: 'test', avatar: 'test.png', data: { extensions: { [CARD_EXTENSION]: JSON.stringify(equipmentExample()) } } }], saveChat: async () => { saves++; } } as unknown as Context;
     const env = { getContext: () => ctx, getRequestHeaders: () => ({}), saveChat: () => ctx.saveChat(), CHAT_KEY, clone, equal, reject,
-        createSaveQueue, migrateHistoryV2, readVariables, writeVariables, variableRoots, CARD_EXTENSION, decodeBundle, digest, isOpeningReceipt, captureReplyVersion, leaveReplyVersion,
+        createSaveQueue, migrateHistoryV2, readVariables, writeVariables, variableRoots, CARD_EXTENSION, decodeBundle, digest, isOpeningReceipt, recordResult, captureReplyVersion, leaveReplyVersion,
         fetch: async (_url?: string, _options?: RequestInit) => ({ ok: true, json: async () => [{ chat_metadata: clone(ctx.chatMetadata) }] }),
     };
     const exports = runInNewContext(source('runtime/host.ts') + '\n({createHostAdapter,inGroup,latestUserIndex})', env) as {
@@ -69,13 +74,20 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
         document: { getElementById: () => selector },
     });
     let finish!: (value: unknown) => void, fail!: (error: Error) => void, requested!: () => void, disposed = false, lateControls = 0, lateMacros = 0, controls = false, requests = 0;
-    let rendered: { index: number; results: FloorResult[] } | undefined;
+    let generating = false;
+    let rendered: { index: number; results: FloorResult[]; timelines: Map<number, Timeline>; cancelTask(index: number): void } | undefined;
     const started = new Promise<void>(resolve => { requested = resolve; });
     const response = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
-    const agentWindow = { xiaobaixAgent: { openSession: async () => ({ chat: async () => { requests++; requested(); return response; }, dispose() {} }) } };
+    const answers: unknown[] = [], captures: number[] = [];
+    let interrupted = false;
+    const agentWindow = { xiaobaixAgent: { openSession: async () => ({ chat: async () => { requests++; requested(); return answers.length ? answers.shift() : response; }, dispose() {} }) } };
     const { createState3Updater } = runInNewContext(source('model/updater.ts') + '\n({createState3Updater})', {
-        getContext: () => h.ctx, exposeVariableReads: () => () => {}, captureContext: async () => ({}), passageText: (text: string) => text,
-        compileDefinition, buildUpdateTask: () => ({}), SUBMIT_TOOL: 'write', ...settings, reject, diagnostic, activeTools, TOOL_CALL_LIMIT,
+        getContext: () => h.ctx, exposeVariableReads: () => () => {}, captureContext: async (_ctx: unknown, target: { floor: number }) => {
+            captures.push(target.floor);
+            if (interrupted) {interrupted = false; reject('context-busy');}
+            return {};
+        }, passageText: (text: string) => text,
+        compileDefinition, buildUpdateTask: () => ({}), SUBMIT_TOOL: 'write', ...settings, reject, diagnostic, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, needsModel, checkOperands, TOOL_ARGUMENTS_INVALID,
         digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, mergeAbortSignals, latestUserIndex: h.exports.latestUserIndex,
         AbortController, structuredClone, window: agentWindow, correctionTask() { throw new Error('unexpected correction'); }, handoffReceipt: () => undefined,
     });
@@ -85,6 +97,7 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
     let remoteCard = structuredClone(h.ctx.characters[0]);
     let interceptor: ((chat: unknown, size: number, abort: (immediately: boolean) => void, type: string, dispatch: { input: { deferred: boolean; rebuild: boolean } }) => Promise<void>) | undefined;
     const beforeHost = {
+        observeBackgroundTask(p: Promise<unknown>) { pending.add(p); p.then(() => pending.delete(p), () => pending.delete(p)); },
         ...settings, createModuleEvents, event_types, ...h.exports, getContext: () => h.ctx,
         CHAT_KEY, digest, diagnostic, reject, beforeReceipt, beforeFloorOutcome, AbortController, captureReplyVersion,
         isGenerating: () => false, setExtensionPrompt() {}, extension_prompt_types: { IN_CHAT: 1 }, extension_prompt_roles: { SYSTEM: 0 },
@@ -95,9 +108,9 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
     const realBeforeGeneration = realBefore ? runInNewContext(source('runtime/before-generation.ts') + '\ncreateBeforeGeneration', beforeHost) : undefined;
     const env = {
         authorizeExtensions: authorize, assertExtensionTrust: async () => {}, revokeExtensionTrust() {}, extensionTrust: () => 'unused',
-        ...settings, createModuleEvents, event_types, trackSwipeDeletion, captureReplyVersion,
-        observeBackgroundTask(p: Promise<unknown>) { pending.add(p); p.then(() => pending.delete(p), () => pending.delete(p)); },
-        isGenerating: () => false, waitForAfterAiReady: ready, createSettlementService,
+        ...settings, createModuleEvents, event_types, trackSwipeDeletion, captureReplyVersion, createReplyTasks,
+        observeBackgroundTask: beforeHost.observeBackgroundTask,
+        isGenerating: () => generating, waitForAfterAiReady: ready, createSettlementService,
         ...h.exports, getContext: () => h.ctx, compileDefinition, diagnostic, reject, recordResult, isOpeningReceipt, CHAT_KEY, CARD_EXTENSION, digest,
         exportRules() {}, prepareRuleImport() {}, importRules() {}, onRulesSaved: () => () => {},
         createRuleRefresh, currentCard: () => h.ctx.characters[h.ctx.characterId], readCharacter: async () => structuredClone(remoteCard),
@@ -107,7 +120,9 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
             status: updater.status, cancel: updater.cancel, changed: updater.cancel, dispose: updater.cancel,
             async resume(index: number) { resumed.push(index); },
         })),
-        createState3Page: () => ({ mountControl(index: number, results: FloorResult[]) { rendered = { index, results }; controls = true; if (disposed) {lateControls++;} }, targetChanged() {}, dispose() { disposed = true; } }),
+        createState3Page: () => ({ mountControl(index: number, results: FloorResult[], { timelines, cancelTask }: Pick<NonNullable<typeof rendered>, 'timelines' | 'cancelTask'>) {
+            rendered = { index, results, timelines, cancelTask }; controls = true; if (disposed) {lateControls++;}
+        }, targetChanged() {}, dispose() { disposed = true; } }),
         notifyError(error: Error) { throw error; }, openDraft() {}, saveDraft() {}, checkDraft() {}, saveCardDraft() {},
         AbortController, structuredClone, mergeAbortSignals, CustomEvent: class { constructor(public type: string, public options: { detail: { state: unknown } }) {} },
         MutationObserver: class { observe() {} disconnect() {} },
@@ -116,6 +131,7 @@ function runtimeHarness(bundle: Bundle | null = equipmentExample(), initialMode 
     };
     const runtime = runInNewContext(source('index.ts') + '\ninitState3(); ({cleanupState3})', env);
     return { ...h, api: env.window.LWB_StateV3, handlers, preferences, selector, started, finish, fail, emitted, resumed, macroVersions,
+        answers, captures, interruptCapture() {interrupted = true;}, generating(value: boolean) {generating = value;},
         setRemote(card: typeof remoteCard) {remoteCard = structuredClone(card);},
         cleanup: () => runtime.cleanupState3(), late: () => ({ controls: lateControls, macros: lateMacros }), controls: () => controls, rendered: () => rendered, requests: () => requests,
         async prepare(type = 'normal') {
@@ -153,10 +169,36 @@ test('O4: external refresh updates rules/macros, preserves progress, rejects old
     assert.equal(h.ctx.characters[0].data!.extensions![CARD_EXTENSION], '{broken');
 });
 
+// A late end must not double-bill manual settlement. Real edits invalidate the
+// explanation, not the saved values; image placement must not do either.
+test('manual settlement claims only the current generation and tracks prose edits', async t => {
+    const h = runtimeHarness(); t.after(() => h.cleanup());
+    await h.drain(); accepted(await h.api.enable()); h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    const event = (name: string, ...args: unknown[]) => h.handlers.get(name)!(...args);
+    await event('GENERATION_STARTED', 'normal', {}, false);
+    const message = { mes: 'Rest.', extra: {} };
+    h.ctx.chat.push(message);
+    const answer = { completion: 'complete', toolCalls: [{name:'write', arguments:'{"state":[],"noChangeReason":"Rest."}'}] };
+    h.answers.push(answer, answer);
+    accepted(await h.api.update());
+    message.mes += '\n[image:xb-img-1]';
+    await event('GENERATION_ENDED', 1); await h.drain();
+    assert.equal(h.requests(), 1);
+    await event('MESSAGE_EDITED', 1);
+    assert.equal(h.rendered()!.timelines.get(1)!.edited, false);
+    message.mes = 'Injured.';
+    await event('MESSAGE_EDITED', 1);
+    assert.equal(h.rendered()!.results.find(row => row.index === 1)?.edited, true);
+    assert.equal(h.requests(), 1);
+    accepted(await h.api.update());
+    assert.equal(h.requests(), 2);
+    assert.equal(h.rendered()!.timelines.get(1)!.edited, false);
+});
+
 // A1: completion signals may arrive in any order, but one reply must start only
 // one update request, including after request failure (lost state / API cost).
 test('A1: late reply notifications recover automatic updates without duplicate requests', async t => {
-    for (const first of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED']) {
+    for (const first of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'GENERATION_ENDED']) {
         const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true); t.after(() => h.cleanup()); await h.drain();
         accepted(await h.api.enable()); h.preferences.LittleWhiteBox.state3Updater.auto = true;
         await h.handlers.get('GENERATION_STARTED')!('normal', {}, false);
@@ -179,6 +221,280 @@ test('A1: late reply notifications recover automatic updates without duplicate r
         assert.equal((accepted(await h.api.inspect()).state as { hero: { health: number } }).hero.health, first === 'MESSAGE_RECEIVED' ? 79 : 80);
         for (const event of ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'GENERATION_ENDED']) {await h.handlers.get(event)!(index);}
         await h.drain(); assert.equal(h.requests(), 1);
+    }
+});
+
+// Q1: The current reply and its successor survive missing events, interrupted capture
+// and a failed first request. Wrong ordering loses effects; duplicates spend money.
+test('Q1: own each new reply once, keep in-flight work and continue from the latest successful state', async t => {
+    for (const failed of [false, true]) {
+        const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true);
+        t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+        h.preferences.LittleWhiteBox.state3Updater.auto = true;
+        const changed = { completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] };
+        const emit = (name: string, ...args: unknown[]) => h.handlers.get(name)!(...args);
+        h.interruptCapture();
+        for (const event of ['GENERATION_ENDED', 'MESSAGE_RECEIVED']) {
+            await emit('GENERATION_STARTED', 'normal', {}, false);
+            h.ctx.chat.push({ mes: 'player', is_user: true }, { mes: 'same text', extra: {} });
+            const floor = h.ctx.chat.length - 1;
+            await emit(event, floor); await emit(event, floor);
+            if (floor === 2) {await h.started;}
+        }
+        assert.equal(h.requests(), 1);
+        assert.deepEqual(h.captures, [2, 2]);
+        assert.equal(h.rendered()!.timelines.get(4)?.steps.at(-1)?.phase, 'queued');
+        h.answers.push(changed);
+        if (failed) {h.fail(new Error('offline'));} else {h.finish(changed);}
+        await h.drain();
+        assert.deepEqual(h.captures, [2, 2, 4]);
+        assert.equal(h.requests(), 2);
+        const saved = h.exports.createHostAdapter().capture();
+        assert.equal((saved.state as { hero: { health: number } }).hero.health, failed ? 79 : 78);
+        assert.deepEqual(saved.records.map(record => record.entries.length), [0, 0, failed ? 0 : 1, 0, 1]);
+        const timelines = h.rendered()!.timelines;
+        assert.ok(timelines.get(2)?.steps.some(step => step.phase === 'interrupted'));
+        assert.equal(Boolean(timelines.get(2)?.failure), failed);
+        for (const index of [2, 4]) {assert.equal(timelines.get(index)?.finished, true);}
+        assert.ok(!JSON.stringify(h.ctx.chat).includes('interrupted'));
+    }
+});
+
+// Q2: Automatic before work must see the previous AI result, not cancel it
+// or narrate an action against the wrong balance (lost actions / API charges).
+test('Q2: a new player action waits for the preceding paid reply before resuming prose', async t => {
+    const bundle = equipmentExample(); bundle.definition.updates = ['before', 'after'];
+    bundle.definition.actions.forEach(action => {action.stages = ['before'];});
+    bundle.definition.access.filter(entry => entry.direct).forEach(entry => {entry.stages = ['before', 'after'];});
+    const h = runtimeHarness(bundle, '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    const emit = (name: string, ...args: unknown[]) => h.handlers.get(name)!(...args);
+    await emit('GENERATION_STARTED', 'normal', {}, false);
+    h.ctx.chat.push({ mes: 'First reply.' });
+    await emit('GENERATION_ENDED');
+    await h.started;
+    await emit('GENERATION_STARTED', 'regenerate', {}, false);
+    await emit('GENERATION_AFTER_COMMANDS', 'regenerate', {}, false);
+    h.ctx.chat.push({ mes: 'Next action.', is_user: true });
+    assert.equal((await h.prepare('regenerate')).aborted, true);
+    assert.equal(h.requests(), 1);
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });
+    await h.drain();
+    assert.deepEqual(h.captures, [1, 2]);
+    assert.equal((accepted(await h.api.inspect()).state as { hero: { health: number } }).hero.health, 78);
+    assert.deepEqual(h.resumed, [2]);
+});
+
+// Q3: reconcile missing events once. Cancelling or switching a queued branch
+// must neither cancel a different paid request nor charge the abandoned branch.
+test('Q3: idle discovery, single-floor cancellation and branch replacement keep the other jobs intact', async t => {
+    let release!: (value: boolean) => void;
+    const gate = new Promise<boolean>(resolve => {release = resolve;});
+    const h = runtimeHarness(equipmentExample(), '3.0', () => gate, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    const start = () => h.handlers.get('GENERATION_STARTED')!('normal', {}, false);
+    h.generating(true); await start();
+    h.ctx.chat.push({ mes: 'First reply.' });
+    h.generating(false); release(true);
+    await h.started;
+    for (let i = 2; i <= 4; i++) {
+        await start();
+        h.ctx.chat.push({ mes: 'Reply', swipe_id: 0, swipes: ['Reply', 'Other'], swipe_info: [{}, {}] });
+        await h.handlers.get('MESSAGE_RECEIVED')!(i);
+        if (i === 2) {h.rendered()!.cancelTask(i);}
+        if (i === 3) {
+            h.ctx.chat[i].swipe_id = 1;
+            await h.handlers.get('MESSAGE_SWIPED')!(i);
+        }
+    }
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
+    await h.drain();
+    assert.deepEqual(h.captures, [1, 4]); assert.equal(h.requests(), 2);
+    assert.equal(h.rendered()!.timelines.get(2)?.failure?.diagnostics[0].code, 'cancelled');
+    assert.equal(h.rendered()!.timelines.has(3), false);
+    assert.deepEqual(h.exports.createHostAdapter().capture().records.map(record => record.entries.length), [0, 1, 0, 0, 1]);
+});
+
+// Q4: A late cancel during persistence must not misreport a committed action
+// as cancelled and prompt a second purchase.
+test('Q4: cancelling after publication preserves the actual save outcome', async t => {
+    const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    let started!: () => void, release!: () => void;
+    const saving = new Promise<void>(resolve => {started = resolve;});
+    const gate = new Promise<void>(resolve => {release = resolve;});
+    h.ctx.saveChat = async () => {started(); await gate;};
+    await h.handlers.get('GENERATION_STARTED')!('normal', {}, false);
+    h.ctx.chat.push({ mes: 'Reply' });
+    await h.handlers.get('MESSAGE_RECEIVED')!(1);
+    await h.started;
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
+    await saving;
+    h.rendered()!.cancelTask(1);
+    release(); await h.drain();
+    const timeline = h.rendered()!.timelines.get(1)!;
+    assert.equal(timeline.failure, undefined);
+    assert.equal(timeline.revision, h.exports.createHostAdapter().capture().records[1].entries[0].revision);
+    assert.equal(h.requests(), 1);
+});
+
+// Q5: No reply means no charge and no rewind, even when the failed turn is
+// followed by an image edit, manual impersonation, or an empty stream.
+test('Q5: only generated prose can own an automatic update', async t => {
+    const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    h.preferences.LittleWhiteBox.state3Updater.auto = true;
+    const emit = (name: string, ...args: unknown[]) => h.handlers.get(name)!(...args);
+    await emit('GENERATION_STARTED', 'normal', {}, false);
+    h.ctx.chat.push({ mes: 'Story', gen_finished: 1 });
+    await emit('MESSAGE_RECEIVED', 1);
+    h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });
+    await h.drain();
+    const prior = clone(h.ctx.chatMetadata);
+    await emit('GENERATION_STARTED', 'continue', {}, false);
+    await emit('GENERATION_ENDED'); await h.drain();
+    h.ctx.chat[1].mes += '\n[image:xb-img-1]'; await emit('MESSAGE_EDITED', 1);
+    await emit('CHARACTER_MESSAGE_RENDERED', 1);
+    for (const manual of [true, false]) {
+        await emit('GENERATION_STARTED', 'normal', {}, false);
+        const index = h.ctx.chat.push(manual ? { mes: 'Manual', extra: { api: 'manual' } } : { mes: '...' }) - 1;
+        await emit('MESSAGE_RECEIVED', index, manual ? 'command' : 'normal');
+        await emit('GENERATION_ENDED'); await h.drain();
+    }
+    assert.equal(h.requests(), 1); assert.deepEqual(h.ctx.chatMetadata, prior);
+});
+
+// A zero delta must keep its actual cause on this reply only. Cost: invisible lost edits or needless paid recomputations.
+test('recomputing replaces live explanations with the committed change path, without persisting either', async t => {
+    const bundle = equipmentExample();
+    (bundle.definition.initial.hero as {health: number}).health = 100;
+    const h = runtimeHarness(bundle);
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    const reason = 'There was no injury.';
+    const update = async (deltas: number[]) => {
+        const state = deltas.map(delta => ({ op: 'inc', path: ['hero','health'], delta }));
+        h.answers.push({ completion: 'complete', toolCalls: [{ name: 'write',
+            arguments: JSON.stringify(deltas.some(Boolean) ? {state} : {state, noChangeReason: reason}) }] });
+        accepted(await h.api.update());
+        return h.rendered()!.timelines.get(0)!;
+    };
+    const empty = await update([]);
+    assert.equal(empty.noChangeReason, reason);
+    assert.equal(empty.unchanged?.kind, 'empty');
+    assert.equal(JSON.stringify([h.ctx.chatMetadata, h.ctx.chat, h.ctx.characters]).includes(reason), false);
+    const same = await update([0]);
+    assert.equal(same.noChangeReason, reason);
+    assert.equal(same.unchanged?.kind, 'same');
+    assert.deepEqual(structuredClone(same.unchanged?.same), [['hero','health']]);
+    const offset = await update([-5, 5]);
+    assert.equal(offset.unchanged?.kind, 'offset');
+    assert.deepEqual(offset.unchanged?.paths[0].map(step => step.after), [95, 100]);
+    const capped = await update([5]);
+    assert.equal(capped.unchanged?.kind, 'corrected');
+    assert.equal(capped.unchanged?.paths[0].at(-1)?.source.id, 'health-cap');
+    assert.equal((await update([-5])).unchanged, undefined);
+    assert.equal(h.requests(), 5);
+});
+
+test('long chats release old diagnostics while keeping edit tracking, pending saves and recent retries', () => {
+    const { ctx } = harness();
+    const replies = createReplyTasks({
+        context: () => ctx, enabled: () => true, busy: () => false, retryIndex: () => undefined,
+        idle: async () => true, run: async () => assert.fail(), refresh() {}, observe() {},
+    });
+    for (let index = 0; index < 100; index++) {
+        if (index) {ctx.chat.push({ mes: String(index) });}
+        replies.track(index, 'after', 'preparing');
+        replies.track(index, 'after', 'capturing');
+        replies.track(index, 'after', 'correcting', { attempt: 1, limit: 3 }, { code: 'model-submission', response: 'large rejected input' });
+        replies.sent(index, 2, 1);
+        if (index === 3) {
+            replies.complete(index, { ok: false, diagnostics: [{ code: 'extension-execution', extension: 'prepare' }] });
+            continue;
+        }
+        if (index === 2) {
+            replies.track(index, 'after', 'submitted', undefined, undefined, { state: [], noChangeReason: 'No injury.' });
+        }
+        replies.complete(index, index === 1
+            ? { ok: false, diagnostics: [{ code: 'model-request', cause: { code: 'busy', status: 429, message: 'long details' } }] }
+            : { ok: true, committed: true, saved: index !== 0, state: {}, changes: [], actions: [], diagnostics: [], provenance: [] });
+    }
+    const views = replies.views();
+    assert.equal(views.size, 100);
+    assert.equal(views.get(0)?.unsaved?.saved, false);
+    assert.deepEqual(views.get(1)?.failure?.diagnostics[0].cause, { code: 'busy', status: 429 });
+    assert.equal(resultLabel(undefined, views.get(2)), COPY.noActions);
+    assert.equal(playerErrorText(views.get(3)!.failure!.diagnostics[0]), COPY.prepareFailed);
+    assert.equal(views.get(2)?.requests, 2);
+    assert.equal(views.get(2)?.steps.some(step => step.issue), false);
+    assert.equal(views.get(67)?.steps.some(step => step.issue), false);
+    assert.equal(views.get(68)?.steps.some(step => step.issue), true);
+    assert.equal(views.get(99)?.steps.some(step => step.issue), true);
+    ctx.chat[2].mes = 'edited';
+    assert.equal(replies.views().get(2)?.edited, true);
+    replies.confirmed();
+    assert.equal(replies.views().get(0)?.steps.at(-1)?.phase, 'success');
+    replies.clear();
+    assert.equal(replies.views().size, 0);
+});
+
+test('deleting newer replies restores the archived floor and allows a fresh settlement on it', async t => {
+    const h = runtimeHarness();
+    t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+    const update = async (delta: number) => {
+        const state = [{ op: 'inc', path: ['hero', 'health'], delta }];
+        h.answers.push({ completion: 'complete', toolCalls: [{ name: 'write', arguments: JSON.stringify({ state }) }] });
+        return accepted(await h.api.update());
+    };
+    for (let index = 1; index <= 33; index++) {
+        h.ctx.chat.push({ mes: 'Reply ' + index });
+        await update(-1);
+    }
+    assert.equal(h.rendered()!.timelines.get(1)?.steps.length, 2);
+    h.ctx.chat.splice(2);
+    await h.handlers.get('MESSAGE_DELETED')!(2);
+    await h.drain();
+    const restored = accepted(await h.api.inspect());
+    assert.equal((restored.state as { hero: { health: number } }).hero.health, 79);
+    assert.equal(h.rendered()!.timelines.get(1)?.revision, restored.receipt!.revision);
+    assert.equal(h.requests(), 33);
+    const replaced = await update(-5);
+    assert.equal((replaced.state as { hero: { health: number } }).hero.health, 75);
+    assert.equal(h.rendered()!.timelines.get(1)?.revision, replaced.receipt!.revision);
+    assert.equal(h.requests(), 34);
+});
+
+// Q6: Later failures cannot hide a pending save. Saving any newer revision
+// confirms all included floors without charging again (lost progress / cost).
+test('Q6: save ownership follows chat publication, not the last model result', async t => {
+    for (const laterFails of [true, false]) {
+        const h = runtimeHarness(equipmentExample(), '3.0', async () => true, true);
+        t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
+        h.preferences.LittleWhiteBox.state3Updater.auto = true;
+        let saves = 0;
+        h.ctx.saveChat = async () => {if (++saves === 1) {reject('save-unconfirmed', { status: 403 });}};
+        for (const index of [1, 2]) {
+            await h.handlers.get('GENERATION_STARTED')!('normal', {}, false);
+            h.ctx.chat.push({ mes: 'Story' });
+            await h.handlers.get('MESSAGE_RECEIVED')!(index);
+            if (index === 1) {await h.started;}
+        }
+        if (laterFails) {h.answers.push({ get toolCalls() {throw new Error('offline');} });}
+        h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
+        await h.drain();
+        if (laterFails) {
+            assert.equal(h.rendered()!.results.find(entry => entry.index === 1)?.result.ok, true);
+            assert.equal(h.rendered()!.timelines.get(1)?.unsaved?.saved, false);
+            await h.api.retrySave();
+            assert.equal(h.api.lastResult()?.ok, false);
+        }
+        assert.equal(h.rendered()!.timelines.get(1)?.unsaved, undefined);
+        assert.equal(h.rendered()!.timelines.get(1)?.noChangeReason, 'No injury or equipment change.');
+        assert.equal(h.rendered()!.timelines.get(1)?.steps.at(-1)?.phase, 'success');
+        assert.equal(h.requests(), 2); assert.equal(saves, 2);
     }
 });
 
@@ -243,14 +559,14 @@ test('deleting the active player version drops its late response before the repl
 test('A1: regeneration, continuation and new swipes each retain their own automatic update', async t => {
     const h = runtimeHarness(); t.after(() => h.cleanup()); await h.drain(); accepted(await h.api.enable());
     h.preferences.LittleWhiteBox.state3Updater.auto = true;
-    h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] });
+    h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
     for (const [count, type] of ['normal', 'continue', 'regenerate', 'swipe'].entries()) {
         if (type === 'swipe') {await h.handlers.get('MESSAGE_SWIPED')!(h.ctx.chat.length - 1); await h.drain();}
         await h.handlers.get('GENERATION_STARTED')!(type, {}, false);
         if (type === 'regenerate') {h.ctx.chat.pop(); await h.handlers.get('MESSAGE_DELETED')!(); await h.drain();}
         if (type === 'normal' || type === 'regenerate') {h.ctx.chat.push({ mes: 'Reply.', extra: {} });}
         const index = h.ctx.chat.length - 1;
-        if (type === 'continue') {h.ctx.chat[index].mes += ' Continued.';}
+        if (type === 'continue') {h.ctx.chat[index].mes += ' Continued.'; h.ctx.chat[index].gen_finished = Date.now();}
         if (type === 'swipe') {h.ctx.chat[index] = { mes: 'New swipe.', extra: {}, swipe_id: 0 };}
         for (const event of ['MESSAGE_RECEIVED', 'GENERATION_ENDED', 'CHARACTER_MESSAGE_RENDERED']) {await h.handlers.get(event)!(index);}
         await h.drain(); assert.equal(h.requests(), count + 1, type);
@@ -301,7 +617,7 @@ test('regeneration waits for a cancelled updater still saving the previous reply
             if (boundary === 'cancel') {h.api.cancel();}
             if (boundary === 'dispose') {h.cleanup();}
             release(); await previous; await h.drain();
-            if (!['saved', 'save-failed', 'edit'].includes(boundary)) {
+            if (!['saved', 'save-failed', 'edit', 'generation'].includes(boundary)) {
                 assert.equal(h.requests(), 1);
                 assert.equal(accepted(await h.api.inspect()).receipt, undefined);
                 assert.deepEqual(h.late(), { controls: 0, macros: 0 });
@@ -319,7 +635,7 @@ test('regeneration waits for a cancelled updater still saving the previous reply
 
 // A2: delayed readiness coalesces signals and cancellation discards the waiting
 // turn; it must not update another chat or a restored swipe (wrong state / cost).
-test('A2: waiting completion coalesces signals and cannot survive chat or generation changes', async t => {
+test('A2: a waiting reply survives new generations but never crosses chat or disposal', async t => {
     for (const boundary of ['ready', 'chat', 'generation', 'edit', 'dispose']) {
         let release!: (ready: boolean) => void, waits = 0;
         const h = runtimeHarness(equipmentExample(), '3.0', () => { waits++; return new Promise(resolve => { release = resolve; }); });
@@ -336,7 +652,7 @@ test('A2: waiting completion coalesces signals and cannot survive chat or genera
         if (boundary === 'edit') {await h.handlers.get('MESSAGE_EDITED')!(index);}
         if (boundary === 'dispose') {h.cleanup();}
         release(true);
-        h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] });
+        h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
         await h.drain(); assert.equal(h.requests(), ['ready', 'edit', 'generation'].includes(boundary) ? 1 : 0);
     }
 });
@@ -410,6 +726,50 @@ function doorBundle(): Bundle {
     return bundle;
 }
 
+test('manual local retries keep the paid reply, its edit marker and ownership of a late generation end', async t => {
+    const previousWorker = globalThis.Worker;
+    t.after(() => { globalThis.Worker = previousWorker; });
+    for (const edited of [false, true]) {
+        const gate = workerGate();
+        globalThis.Worker = gate.Worker;
+        const h = runtimeHarness(doorBundle());
+        t.after(() => h.cleanup());
+        await h.drain();
+        accepted(await h.api.enable());
+        h.preferences.LittleWhiteBox.state3Updater.auto = true;
+        const emit = (name: string, ...args: unknown[]) => h.handlers.get(name)!(...args);
+        await emit('GENERATION_STARTED', 'normal', {}, false);
+        const message = { mes: 'I took the key.', extra: {} };
+        h.ctx.chat.push(message);
+        const answer = { completion: 'complete', toolCalls: [{ name: 'write',
+            arguments: JSON.stringify({ state: [{ op: 'set', path: ['key'], value: true }] }) }] };
+        h.answers.push(answer, answer);
+        globalThis.Worker = class { constructor() { throw new Error('Worker unavailable'); } } as unknown as typeof Worker;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            assert.equal((await h.api.update()).ok, false);
+            assert.equal(h.api.updateStatus().retryIndex, 1);
+        }
+        if (edited) {
+            message.mes = 'I left the key behind.';
+            await emit('MESSAGE_EDITED', 1);
+        }
+        globalThis.Worker = gate.Worker;
+        const result = accepted(await h.api.update());
+        assert.deepEqual(result.state, { key: true, door: false });
+        const commits = h.emitted.length;
+        await emit('GENERATION_ENDED', 1);
+        await h.drain();
+        assert.equal(h.requests(), 1);
+        assert.equal(h.emitted.length, commits);
+        const timeline = h.rendered()!.timelines.get(1)!;
+        assert.equal(timeline.requests, 1);
+        assert.equal(timeline.edited, edited);
+        message.mes = 'I took the key.';
+        await emit('MESSAGE_EDITED', 1);
+        assert.equal(h.rendered()!.timelines.get(1)!.edited, false);
+    }
+});
+
 // R6: an older recovery must never replace a later successful repair or announce stale state.
 // Cost: false failure feedback and stale state sent to other interfaces.
 test('R6: late recovery diagnostics cannot overwrite a successful repair', async t => {
@@ -436,7 +796,7 @@ test('R7: disposed model updates and staged calls cannot publish or resurrect co
     const h = runtimeHarness(); await h.drain(); accepted(await h.api.enable());
     const before = accepted(await h.api.inspect()).state;
     const updating = h.api.update(); await h.started; h.cleanup();
-    h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] });
+    h.finish({ completion: 'complete', truncated: false, text: '', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
     assert.equal((await updating).ok, false); await h.drain();
     assert.deepEqual(accepted(await h.api.inspect()).state, before);
     assert.deepEqual(h.late(), { controls: 0, macros: 0 });
@@ -465,6 +825,36 @@ test('R7: shutdown during persistence leaves the published result saved without 
     assert.equal(result.saved, true);
     assert.deepEqual(accepted(await h.api.inspect()).state, result.state);
     assert.deepEqual(h.late(), { controls: 0, macros: 0 });
+});
+
+// A flaky save must not re-buy the model reply or apply the delta twice. Cancelling
+// stops automatic saves but preserves the published result for a manual save.
+test('updater retries persistence alone, including after rollback, with cancel and exhaustion', async () => {
+    for (const mode of ['recover', 'cancel', 'exhaust', 'rollback'] as const) {
+        const h = runtimeHarness(); await h.drain();
+        try {
+            const initial = accepted(await h.api.enable()).state as { hero: { health: number } };
+            if (mode === 'rollback') {accepted(await h.api.apply([{ op: 'set', path: ['hero', 'health'], value: 20 }]));}
+            let saves = 0;
+            h.ctx.saveChat = async () => {
+                saves++;
+                if (mode === 'cancel') {h.api.cancel();}
+                if (mode === 'exhaust' || saves === 1) {throw new Error('offline');}
+            };
+            h.finish({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] });
+            const result = accepted(await h.api.update());
+            assert.equal(h.requests(), 1);
+            assert.equal(result.saved, mode === 'recover' || mode === 'rollback', mode);
+            assert.equal(saves, { recover: 2, cancel: 1, exhaust: 4, rollback: 3 }[mode], mode);
+            assert.equal((result.state as typeof initial).hero.health, initial.hero.health - 1);
+            if (!result.saved) {
+                h.ctx.saveChat = async () => { saves++; };
+                await h.api.retrySave();
+                assert.equal(accepted(h.api.lastResult()!).saved, true);
+                assert.equal(h.requests(), 1);
+            }
+        } finally {h.cleanup();}
+    }
 });
 
 // B9: retrying a before-result save may resume only the same current turn.
@@ -536,7 +926,7 @@ test('K14/K13: native silent swipe recovery restores values and controls without
         authorizeExtensions: async () => {}, assertExtensionTrust: async () => {}, revokeExtensionTrust() {}, extensionTrust: () => 'unused',
         createModuleEvents: () => ({ on: (key: string, fn: (...args: unknown[]) => unknown) => handlers.set(key, fn), cleanup: () => handlers.clear() }), event_types,
         observeBackgroundTask(p: Promise<unknown>) { pending.add(p); p.then(() => pending.delete(p), () => pending.delete(p)); },
-        isGenerating: () => false, waitForAfterAiReady: async () => true, createSettlementService, captureReplyVersion, trackSwipeDeletion,
+        isGenerating: () => false, waitForAfterAiReady: async () => true, createSettlementService, captureReplyVersion, trackSwipeDeletion, createReplyTasks,
         ...h.exports, getContext: () => h.ctx, compileDefinition, diagnostic, reject, recordResult, CHAT_KEY, CARD_EXTENSION, digest,
         createBeforeGeneration: () => ({ status: () => ({ phase: 'ready', busy: false }), cancel() {}, changed() {}, dispose() {} }),
         exportRules() {}, prepareRuleImport() {}, importRules() {}, onRulesSaved: () => () => {}, state3Selected: () => true, selectState3() {},
@@ -580,10 +970,10 @@ test('K14/K13: native silent swipe recovery restores values and controls without
     assert.equal(JSON.stringify(h.ctx.chatMetadata).includes('live-only'), false);
     // R4: prose is not an execution protocol; only automatic independent updates run after generation.
     // Cost: an invisible second writer or a blocked independent update.
-    h.message.mes = '<state3>[{"op":"set","path":["hero","health"],"value":1}]</state3>';
     for (mode of ['manual', 'auto']) {
         await handlers.get('GENERATION_STARTED')!('normal', {}, false);
-        await handlers.get('MESSAGE_RECEIVED')!(0);
+        h.ctx.chat.push({ mes: '<state3>[{"op":"set","path":["hero","health"],"value":1}]</state3>' });
+        await handlers.get('MESSAGE_RECEIVED')!(h.ctx.chat.length - 1);
         await handlers.get('GENERATION_ENDED')!(); await drain();
         assert.equal(await health(), 20);
         assert.equal(updaterCalls, mode === 'auto' ? 1 : 0);
@@ -650,6 +1040,23 @@ test('K7: only the latest USER and latest AI accept explicit mutations; rejected
     assert.deepEqual(h.ctx.chatMetadata, current); assert.deepEqual(h.ctx.chat, reordered); assert.equal(h.saves(), saved);
 });
 
+// K5: Only a real settlement requires consent; losing a saved effect on any swipe is irreversible.
+test('empty and offsetting settlements have no rollback impact, but a later change still does', async () => {
+    const h = harness(), adapter = h.exports.createHostAdapter(), service = createSettlementService(adapter);
+    accepted(await service.enable());
+    assert.equal(adapter.rollbackTargets(0).length, 0);
+    accepted(await service.apply([]));
+    assert.equal(adapter.capture().lastReceiptIndex, 0);
+    assert.equal(adapter.rollbackTargets(0).length, 0);
+    h.ctx.chat.push({ mes: 'reply', extra: {} });
+    const setHealth = (value: number) => service.apply([{ op: 'set', path: ['hero', 'health'], value }]);
+    const original = (accepted(await service.inspect()).state as { hero: { health: number } }).hero.health;
+    accepted(await setHealth(30));
+    assert.deepEqual(clone(adapter.rollbackTargets(0)), [{ index: 1, current: true, alternatives: false }]);
+    accepted(await setHealth(original));
+    assert.equal(adapter.rollbackTargets(0).length, 0);
+});
+
 test('K5: USER rollback invalidates every later swipe receipt so selecting an old AI alternative cannot revive it', async () => {
     const h = harness(); h.message.is_user = true;
     let adapter = h.exports.createHostAdapter(), service = createSettlementService(adapter);
@@ -660,6 +1067,9 @@ test('K5: USER rollback invalidates every later swipe receipt so selecting an ol
     h.ctx.chat.push(reply);
     accepted(await service.apply([{ op: 'set', path: ['hero', 'health'], value: 30 }], { index: 1 }));
     reply.swipe_info![1].extra = { ...clone(reply.swipe_info![0].extra), neighbor: 'keep' };
+    assert.deepEqual(clone(adapter.rollbackTargets(0)), [
+        { index: 0, current: true, alternatives: false }, { index: 1, current: true, alternatives: true },
+    ]);
     const result = accepted(await service.rollback({ index: 0 }));
     assert.equal(result.saved, true); assert.deepEqual(result.state, initial);
     for (const message of h.ctx.chat) {
@@ -684,6 +1094,9 @@ test('K5: USER rollback invalidates every later swipe receipt so selecting an ol
     await service.restoreSelection(change.previous, change.next);
     assert.ok(adapter.capture(0).records.every(record => record.entries.length === 0));
     assert.equal(adapter.capture(0).lastReceiptIndex, 1);
+    for (const index of [0, 1]) {
+        assert.deepEqual(clone(adapter.rollbackTargets(index)), [{ index: 1, current: false, alternatives: true }]);
+    }
     const saves = h.saves();
     accepted(await service.rollback({ index: 0 }));
     assert.equal(h.saves(), saves + 1);
@@ -693,6 +1106,23 @@ test('K5: USER rollback invalidates every later swipe receipt so selecting an ol
     change = adapter.selectionChange('swipe', 1);
     await service.restoreSelection(change.previous, change.next);
     assert.deepEqual(accepted(await service.inspect()).state, initial);
+});
+
+test('rendering uses live receipts while writes and native deletion retain independent rollback data', async () => {
+    const h = harness(), adapter = h.exports.createHostAdapter(), service = createSettlementService(adapter);
+    accepted(await service.enable());
+    h.ctx.chat.push({ mes: 'injury', extra: {} });
+    assert.equal(adapter.rememberOrder(), true);
+    accepted(await service.apply([{ op: 'inc', path: ['hero', 'health'], delta: -10 }]));
+    const view = adapter.view()!;
+    assert.equal(view.records[1], h.ctx.chat[1].extra?.[CHAT_KEY]);
+    const snapshot = adapter.capture();
+    assert.notEqual(snapshot.records[1].entries[0], view.records[1].entries[0]);
+    h.ctx.chat.pop();
+    const change = adapter.selectionChange('delete');
+    assert.equal(change.previous[0].id, snapshot.records[1].entries[0].id);
+    await service.restoreSelection(change.previous);
+    assert.equal((adapter.view()!.state.hero as {health: number}).health, 80);
 });
 
 // R3: a copied reply owns no settlement, including non-selected swipes; moving it and reopening cannot change that.

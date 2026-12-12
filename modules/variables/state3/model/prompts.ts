@@ -1,19 +1,21 @@
-import { getTools, SUBMIT_TOOL } from './tools.js';
+import { getTools } from './tools.js';
 import { buildUpdateView } from './views.js';
 import { buildHandoff } from '../../updater/handoff.js';
 import type { Compiled, Json, JsonObject, UpdateStage } from '../types.js';
 import type { AgentChatInput } from '../../../agent-core/public-api.js';
 import { activeTools, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 
-export function buildUpdateTask(compiled: Compiled, state: Json, context: unknown, stage: UpdateStage = 'after', simple?: { example?: JsonObject }): AgentChatInput {
+export function buildUpdateTask(compiled: Compiled, state: Json, context: unknown, stage: UpdateStage = 'after'): AgentChatInput {
     const custom = activeTools(compiled.bundle, stage);
-    const task = buildHandoff({
+    return buildHandoff({
         systemPrompt: [
             '# Task',
             stage === 'before'
                 ? 'You resolve the player action marked <variable-update-target> before the story reply is written. The card rules decide its outcome. Everything before that message is already reflected in the state.'
                 : 'You update the story variables for the reply marked <variable-update-target>. Everything before that reply is already reflected in the state; this update records what the reply itself changes.',
-            ...(custom.length ? ['', '# Additional tools', `The additional tools can query or process information for this update. Use them when needed, then submit write in a separate call. At most ${TOOL_CALL_LIMIT} additional tool calls are available. A failed submission receives one correction opportunity.`] : []),
+            'Check relevant update conditions against the starting values and the marked passage, including implied changes such as elapsed time, consumed items or relationship shifts. Only submit changes supported by the passage and the guide.',
+            'The manuscript, guide, requirements and approval are already available. Submit write with the complete outcome of each event, including its costs and consequences. Use an empty state when nothing applies.',
+            ...(custom.length ? ['', '# Additional tools', `The additional tools can query or process information for this update. Use them when needed, then submit write in a separate call. At most ${TOOL_CALL_LIMIT} additional tool calls are available. If a submission is rejected, follow the returned diagnostics.`] : []),
         ].join('\n'),
         manuscript: context,
         manuscriptDescription: [
@@ -31,7 +33,7 @@ export function buildUpdateTask(compiled: Compiled, state: Json, context: unknow
             '- state: current values.',
             '- schema: valid values, required fields and allowed object keys.',
             '- fields: what each field means. write lists how it can change in this update: "direct" or action ids. update, when present, says when and how to change it.',
-            '- actions: complete behaviours and their parameters.',
+            '- actions: behaviours available in this stage. The write tool describes the inputs for each action.',
             '- writable: paths open to direct edits, with their descendants. An excluded path keeps itself and its descendants protected, and its ancestors cannot be replaced as a whole.',
             '- rules, triggers, constraints: what the system derives, corrects, fires or checks after your submission.',
             '',
@@ -46,11 +48,9 @@ export function buildUpdateTask(compiled: Compiled, state: Json, context: unknow
             '- reason: for numeric changes and judgement calls, name the event in the passage that supports it. Plain factual updates go without one.',
             '- old: only when the prior value explains the change, as that single value rather than a copied object or array.',
         ].join('\n'),
-        tools: [...getTools(compiled, stage, Boolean(simple)),
+        tools: [...getTools(compiled, stage),
             ...custom.map(([name, entry]) => ({ type: 'function' as const, function: { name, description: entry.description, parameters: entry.parameters as JsonObject } }))],
     });
-    const example = simple?.example;
-    return example ? { ...task, simpleNative: { examples: { [SUBMIT_TOOL]: example } } } : task;
 }
 
 export function beforeProsePrompt(outcome: unknown): string {

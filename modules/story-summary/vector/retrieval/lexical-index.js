@@ -121,23 +121,24 @@ export function searchLexicalIndex(index, terms) {
     const groups = buildLexicalQueryGroups(index.tokenizer, terms);
     const queryTerms = groups.map(group => group.term);
     result.queryTerms = [...queryTerms];
-    const weightedScores = new Map(); // docId -> score
-    const hitMeta = new Map(); // docId -> { type, floor }
+    const totals = new Map(); // docId -> { id, type, floor, score }
     const idfPairs = [];
     const termFloorHits = new Map(); // term -> [{ floor, weightedScore, chunkId }]
-    const floorLexAgg = new Map(); // floor -> { score, terms:Set<string> }
+    const floorLexAgg = new Map(); // floor -> { score, lastTerm, hitTermsCount }
 
     for (const group of groups) {
         const term = group.term;
-        const idf = Math.max(...group.forms.map(form => index.getIdf(form)));
-        idfPairs.push({ term, idf });
+        let maxIdf = 0;
         const groupedHits = new Map();
         for (const form of group.forms) {
+            const idf = index.getIdf(form);
+            maxIdf = Math.max(maxIdf, idf);
             try {
-                for (const hit of index.search(form, { exact: group.exact })) {
-                    const weighted = (hit.score || 0) * index.getIdf(form);
-                    if (!groupedHits.has(hit.id) || groupedHits.get(hit.id).weighted < weighted) {
-                        groupedHits.set(hit.id, { ...hit, weighted });
+                for (const { id, type, floor, score } of index.search(form, { exact: group.exact })) {
+                    const weighted = (score || 0) * idf;
+                    const previous = groupedHits.get(id);
+                    if (!previous || previous.weighted < weighted) {
+                        groupedHits.set(id, { id, type, floor, weighted });
                     }
                 }
                 result.termSearches += 1;
@@ -146,21 +147,16 @@ export function searchLexicalIndex(index, terms) {
                 result.failures.push({ term: form, error });
             }
         }
-        const hits = [...groupedHits.values()];
+        idfPairs.push({ term, idf: maxIdf });
 
-        for (const hit of hits) {
+        for (const hit of groupedHits.values()) {
             const id = String(hit.id || '');
             if (!id) continue;
 
             const weighted = hit.weighted;
-            weightedScores.set(id, (weightedScores.get(id) || 0) + weighted);
-
-            if (!hitMeta.has(id)) {
-                hitMeta.set(id, {
-                    type: hit.type,
-                    floor: hit.floor,
-                });
-            }
+            const total = totals.get(id);
+            if (total) total.score += weighted;
+            else totals.set(id, { id, type: hit.type, floor: hit.floor, score: weighted });
 
             if (hit.type === 'chunk' && typeof hit.floor === 'number' && hit.floor >= 0) {
                 if (!termFloorHits.has(term)) termFloorHits.set(term, []);
@@ -170,9 +166,11 @@ export function searchLexicalIndex(index, terms) {
                     chunkId: id,
                 });
 
-                const floorAgg = floorLexAgg.get(hit.floor) || { score: 0, terms: new Set() };
+                const floorAgg = floorLexAgg.get(hit.floor) || { score: 0, lastTerm: null, hitTermsCount: 0 };
                 floorAgg.score += weighted;
-                floorAgg.terms.add(term);
+                // All chunks matching a canonical term are processed together.
+                if (floorAgg.lastTerm !== term) floorAgg.hitTermsCount++;
+                floorAgg.lastTerm = term;
                 floorLexAgg.set(hit.floor, floorAgg);
             }
         }
@@ -180,34 +178,27 @@ export function searchLexicalIndex(index, terms) {
 
     idfPairs.sort((a, b) => b.idf - a.idf);
     result.topIdfTerms = idfPairs.slice(0, 5);
-    result.termFloorHits = Object.fromEntries(
-        [...termFloorHits.entries()].map(([term, hits]) => [term, hits]),
-    );
+    result.termFloorHits = Object.fromEntries(termFloorHits);
     result.floorLexScores = [...floorLexAgg.entries()]
         .map(([floor, info]) => ({
             floor,
             score: Number(info.score.toFixed(6)),
-            hitTermsCount: info.terms.size,
+            hitTermsCount: info.hitTermsCount,
         }))
         .sort((a, b) => b.score - a.score);
 
-    const sortedHits = Array.from(weightedScores.entries())
-        .sort((a, b) => b[1] - a[1]);
-
-    for (const [id, score] of sortedHits) {
-        const meta = hitMeta.get(id);
-        if (!meta) continue;
-
-        if (meta.type === 'chunk') {
+    const sortedHits = [...totals.values()].sort((a, b) => b.score - a.score);
+    for (const { id, score, type, floor } of sortedHits) {
+        if (type === 'chunk') {
             result.chunkIds.push(id);
             result.chunkScores.push({ chunkId: id, score });
-            if (typeof meta.floor === 'number' && meta.floor >= 0) {
-                result.chunkFloors.add(meta.floor);
+            if (typeof floor === 'number' && floor >= 0) {
+                result.chunkFloors.add(floor);
             }
             continue;
         }
 
-        if (meta.type === 'event') {
+        if (type === 'event') {
             result.eventIds.push(id);
         }
     }

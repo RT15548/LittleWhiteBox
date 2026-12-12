@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "events": [
+    {
+      "kind": "exchange",
+      "id": "sample:exchange",
+      "coins": 100,
+      "at": 1
+    },
+    {
+      "kind": "transfer",
+      "id": "sample:margin",
+      "quantity": "1002500000",
+      "at": 2
+    },
+    {
+      "kind": "order",
+      "order": {
+        "id": "sample:open",
+        "at": 1000,
+        "symbol": "BTCUSDT",
+        "market": "futures",
+        "side": "buy",
+        "intent": "open",
+        "type": "market",
+        "leverage": 5,
+        "price": "5000000000000",
+        "quantity": "100000"
+      },
+      "id": "sample:open",
+      "at": 1000
+    },
+    {
+      "kind": "fill",
+      "id": "sample:fill",
+      "at": 1000,
+      "orderId": "sample:open",
+      "price": "5000000000000",
+      "quantity": "100000",
+      "maker": false
+    },
+    {
+      "kind": "transfer",
+      "id": "sample:later",
+      "at": 3000,
+      "quantity": "2500000"
+    },
+    {
+      "kind": "funding",
+      "id": "funding:BTCUSDT:2",
+      "symbol": "BTCUSDT",
+      "at": 2000,
+      "price": "5000000000000",
+      "rate": "100000",
+      "freeDebit": "2500000"
+    }
+  ]
+}

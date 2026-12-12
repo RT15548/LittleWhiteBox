@@ -7,8 +7,10 @@ import { createResultDialog, type FloorResult } from './result-dialog.js';
 import { notifyInfo } from './notifications.js';
 import { DEFINITION_FILE } from '../definition/format.js';
 import type { State3Api } from '../runtime/api.js';
+import type { RollbackTarget } from '../runtime/host.js';
+import type { Timeline } from '../runtime/reply-tasks.js';
 import type { Draft } from '../definition/authoring.js';
-import type { UpdateStage, Definition } from '../types.js';
+import type { UpdateStage, Definition, Result } from '../types.js';
 import type { UpdaterSettings } from '../runtime/settings.js';
 import { createAuthorExtensions } from './author-extensions.js';
 import { EXTENSION_COPY as EC } from '../extensions/copy.js';
@@ -16,10 +18,14 @@ import { fieldName } from '../definition/schema-fields.js';
 import { createVariableApiSettings } from '../../shared/agent-api-settings.js';
 
 type Action = (signal: AbortSignal) => unknown | Promise<unknown>;
-export function createState3Page(api: State3Api) {
+export function createState3Page(api: State3Api, rollbackTargets: (index: number) => RollbackTarget[]) {
     const style = element('style', styleText + controlsCss), dialog = element('dialog', undefined, 'lwb-state3-dialog');
     const header = element('header'), nav = element('nav'), main = element('main'), notice = element('output');
-    const resultDialog = createResultDialog(api);
+    const confirmReplacement = (index: number) => {
+        const targets = rollbackTargets(index);
+        return !targets.length || globalThis.confirm(COPY.recomputeConfirm(targets));
+    };
+    const resultDialog = createResultDialog(api, confirmReplacement);
     let apiEditor: ReturnType<typeof createVariableApiSettings> | undefined;
     let settingsRender = 0;
     function destroyApiEditor() { settingsRender++; apiEditor?.destroy(); apiEditor = undefined; }
@@ -34,6 +40,21 @@ export function createState3Page(api: State3Api) {
         node.addEventListener('click', () => { observeBackgroundTask(act(action, node), { source: import.meta.url, operation: 'pageAction' }); });
         return node;
     };
+    // A historical button only needs its floor. Avoid capturing old results,
+    // snapshots and cancellation callbacks in long-lived DOM listeners.
+    function historyControl(floor: number) {
+        const group = element('div', undefined, 'lwb-state3-controls lwb-variable-controls');
+        group.dataset.floor = String(floor);
+        group.dataset.history = 'true';
+        const open = button(COPY.floorButtons.result, () => {
+            if (group.isConnected) {resultDialog.open(floor);}
+        });
+        open.title = COPY.result;
+        const status = element('span');
+        status.setAttribute('role', 'status');
+        group.append(open, status);
+        return group;
+    }
     function cancel() { generation++; controller?.abort(); }
     async function act(action: Action, node: HTMLButtonElement) {
         controller?.abort(); const turn = ++generation;
@@ -218,51 +239,77 @@ export function createState3Page(api: State3Api) {
             if (draft && hasEdits()) {editing.set(draft.avatar, { draft, working, selectedFile });}
             cancel(); authorExtensions.clear(); latestAiIndex = latestUserIndex = -1; resultDialog.clear(); draft = undefined; working = new Map(); if (dialog.open) {dialog.close();}
         },
-        mountControl(index: number, results: FloorResult[], { updates, beforeIndex, lastReceiptIndex, definition }: { updates: UpdateStage[]; beforeIndex: number; lastReceiptIndex: number; definition?: Definition }) {
-            document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove());
+        mountControl(index: number, results: FloorResult[], { updates, beforeIndex, definition, timelines = new Map<number, Timeline>(), historical, cancelTask }: {
+            updates: UpdateStage[]; beforeIndex: number; definition?: Definition; timelines?: Map<number, Timeline>;
+            historical?(index: number): Result | undefined; cancelTask?(index: number): void;
+        }) {
+            const stale = new Set(document.querySelectorAll('.lwb-state3-controls'));
             latestAiIndex = index; latestUserIndex = beforeIndex;
             const status = api.updateStatus(), busyIndex = status.index ?? index;
-            resultDialog.sync(results, index, status, beforeIndex, definition);
-            const floors = new Set([...results.filter(item => item.index >= 0 && item.index === (item.stage === 'before' ? beforeIndex : index)).map(item => item.index),
+            const pending = [...timelines.values()].some(task => !task.finished);
+            resultDialog.sync(results, index, status, beforeIndex, definition, timelines, historical);
+            const floors = new Set([...timelines.keys(), ...results.filter(item => item.index >= 0 && item.index === (item.stage === 'before' ? beforeIndex : index)).map(item => item.index),
                 ...(updates.includes('after') && index >= 0 ? [index] : []), ...(beforeIndex >= 0 ? [beforeIndex] : [])]);
-            for (const floor of floors) {
-                const floorTarget = document.querySelector(`.mes[mesid="${floor}"] .mes_text`);
+            const byFloor = new Map(results.map(item => [item.index, item]));
+            for (const message of document.querySelectorAll('.mes[mesid]')) {
+                const floor = Number(message.getAttribute('mesid'));
+                if (!floors.has(floor)) {continue;}
+                const floorTarget = message.querySelector('.mes_text');
                 if (floorTarget) {
-                    const item = results.find(item => item.index === floor), last = item?.result;
-                    const isBefore = floor === beforeIndex;
-                    const busy = status.busy && floor === busyIndex;
+                    const item = byFloor.get(floor), last = item?.result;
+                    const task = timelines.get(floor), step = task?.steps.at(-1);
+                    const isBefore = task ? task.stage === 'before' : floor === beforeIndex;
+                    const latest = floor === (isBefore ? beforeIndex : index);
+                    const busy = task ? !task.finished : status.busy && floor === busyIndex;
                     const unsettled = !last || last.ok && !last.receipt;
+                    const stage = resultStage(busy ? undefined : last, isBefore ? 'before' : 'after')!;
+                    const label = step && (busy || !latest && step.phase !== 'success' || step.phase === 'cancelled') ? COPY.phaseLabel(step)
+                        : busy ? COPY.phaseLabel(status) : item?.edited || task?.edited ? COPY.messageEdited
+                        : unsettled && !task?.finished ? COPY.unsettled : resultLabel(last, task);
+                    if (!latest && task?.finished && !task.unsaved) {
+                        const sibling = floorTarget.nextElementSibling as HTMLElement | null;
+                        const history = sibling && stale.has(sibling) && sibling.dataset.history && sibling.dataset.floor === String(floor)
+                            ? sibling : historyControl(floor);
+                        if (history.dataset.stage !== stage) {history.dataset.stage = stage;}
+                        const statusLabel = history.lastElementChild!;
+                        if (statusLabel.textContent !== label) {statusLabel.textContent = label;}
+                        if (!stale.delete(history)) {floorTarget.after(history);}
+                        continue;
+                    }
                     const group = element('div', undefined, 'lwb-state3-controls lwb-variable-controls');
                     group.dataset.floor = String(floor);
-                    const current = () => group.isConnected && floor === (isBefore ? latestUserIndex : latestAiIndex);
-                    const control = (label: string, action: Action, confirmation?: string) => button(label, signal => {
-                        if (!current() || confirmation && !globalThis.confirm(confirmation)) {return;}
-                        if (current()) {return action(signal);}
-                    });
-                    const replacesResult = lastReceiptIndex >= floor;
-                    const calculate = (label: string) => control(label, () => isBefore ? api.recomputeBefore(floor) : api.update(), replacesResult ? COPY.recomputeConfirm : undefined);
-                    const skip = () => control(COPY.skipBefore, () => api.skipBefore(floor), replacesResult ? COPY.undoConfirm : undefined);
-                    if (busy) {group.append(control(COPY.cancel, api.cancel));}
-                    else if (last?.ok && last.saved === false) {group.append(control(COPY.retrySave, () => api.retrySave()));}
+                    const current = () => group.isConnected && (!latest || floor === (isBefore ? latestUserIndex : latestAiIndex));
+                    const control = (key: keyof typeof COPY.floorButtons, action: Action, confirm?: (index: number) => boolean) => {
+                        const node = button(COPY.floorButtons[key], signal => {
+                            if (!current() || confirm && !confirm(floor)) {return;}
+                            if (current()) {return action(signal);}
+                        });
+                        node.title = COPY[key];
+                        return node;
+                    };
+                    const calculate = (key: 'settle' | 'recompute' | 'retryCalculation') => control(key, () => isBefore ? api.recomputeBefore(floor) : api.update(), confirmReplacement);
+                    const skip = () => control('skipBefore', () => api.skipBefore(floor), confirmReplacement);
+                    if (busy) {group.append(control('cancel', () => task && cancelTask ? cancelTask(floor) : api.cancel()));}
+                    else if (!pending && (latest || task?.unsaved) && last?.ok && last.saved === false) {group.append(control('retrySave', () => api.retrySave()));}
+                    else if (!latest || pending) { /* No concurrent writes; previous results remain readable. */ }
                     else if (status.retryIndex === floor) {
-                        group.append(calculate(COPY.retryCalculation));
+                        group.append(calculate('retryCalculation'));
                         if (isBefore) {group.append(skip());}
                     }
                     else if (last && (!last.ok || last.receipt?.beforeUpdate?.outcome === 'failed')) {
-                        group.append(calculate(COPY.retryCalculation)); if (isBefore) {group.append(skip());}
+                        group.append(calculate('retryCalculation')); if (isBefore) {group.append(skip());}
                     } else if (unsettled) {
-                        group.append(calculate(COPY.settle)); if (isBefore) {group.append(skip());}
-                    } else if (resultStage(last) !== 'opening' || updates.includes('after')) {group.append(calculate(resultStage(last) === 'opening' ? COPY.settle : COPY.recompute));}
-                    if (last) {group.append(control(COPY.result, () => resultDialog.open(floor)));}
-                    group.append(control(COPY.settings, () => this.open()));
-                    const stage = resultStage(busy ? undefined : last, isBefore ? 'before' : 'after')!;
+                        group.append(calculate('settle')); if (isBefore) {group.append(skip());}
+                    } else if (resultStage(last) !== 'opening' || updates.includes('after')) {group.append(calculate(resultStage(last) === 'opening' ? 'settle' : 'recompute'));}
+                    if (last || task) {group.append(control('result', () => resultDialog.open(floor)));}
+                    if (latest) {group.append(control('settings', () => this.open()));}
                     group.dataset.stage = stage;
-                    const statusLabel = element('span', [COPY.stageNames[stage],
-                        busy ? COPY.phases[status.phase] : item?.edited ? COPY.messageEdited : unsettled ? COPY.unsettled : last ? resultLabel(last) : COPY.unsettled].join(' · '));
+                    const statusLabel = element('span', label);
                     statusLabel.setAttribute('role', 'status'); group.append(statusLabel);
                     floorTarget.after(group);
                 }
             }
+            stale.forEach(node => node.remove());
         },
         dispose() { destroyApiEditor(); cancel(); api.cancel(); resultDialog.dispose(); if (dialog.open) {dialog.close();} dialog.remove(); style.remove(); document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); },
     };

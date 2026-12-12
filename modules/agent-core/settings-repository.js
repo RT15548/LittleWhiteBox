@@ -51,39 +51,29 @@ export function mergeSharedAgentSettings(current = {}, patch = {}, options = {})
         Number.isFinite(requestedUpdatedAt) ? requestedUpdatedAt : 0,
         Number(normalizedCurrent.updatedAt || 0) + 1,
     );
-    if (patch.presetLibraryEdit) {
-        return normalizeAgentSettings({ ...applyPresetLibraryEdit(normalizedCurrent, patch.presetLibraryEdit), updatedAt }, normalizeOptions);
-    }
     if (patch.presetSelection) {
         const { presetName, field, value } = patch.presetSelection;
         if (presetName !== normalizedCurrent.currentPresetName) throw new Error('当前预设已改变，请重新选择。');
-        const preset = normalizedCurrent.mainConfig;
+        const preset = normalizedCurrent.presets[presetName];
         const valid = field === 'model' ? preset.savedModels.includes(value)
             : field === 'provider' && PROVIDER_OPTIONS.some(option => option.value === value);
         if (!valid) throw new Error('该选项已不在当前预设中，请重新选择。');
-        return { ...normalizedCurrent, mainConfig: { ...preset, [field]: value }, updatedAt };
+        return { ...normalizedCurrent, presets: { ...normalizedCurrent.presets, [presetName]: { ...preset, [field]: value } }, updatedAt };
     }
-    const presets = patch.presets ?? normalizedCurrent.presets;
-    let formChanges = {};
-    if (patch.formWrite) {
-        const { role, name, preset } = patch.formWrite;
-        const { formKey, presetKey } = AGENT_API_ROLES.find(item => item.value === agentApiRole(role));
-        formChanges = { [formKey]: preset, [presetKey]: Object.hasOwn(presets, name) ? name : '',
-            ...(role === 'delegate' && { delegateConfigured: true }) };
-    }
+    const currentLibrary = patch.presetLibraryEdit
+        ? applyPresetLibraryEdit(normalizedCurrent, patch.presetLibraryEdit) : normalizedCurrent;
     const next = normalizeAgentSettings({
-        ...normalizedCurrent,
-        logisticsPresetName: patch.logisticsPresetName ?? normalizedCurrent.logisticsPresetName,
+        ...currentLibrary,
+        logisticsPresetName: patch.logisticsPresetName ?? currentLibrary.logisticsPresetName,
         compactionApi: patch.compactionApi ?? normalizedCurrent.compactionApi,
         executionApis: patch.executionApi
             ? { ...normalizedCurrent.executionApis, [patch.executionApi.scope]: agentApiRole(patch.executionApi.role) }
             : normalizedCurrent.executionApis,
         workspaceFileName: patch.workspaceFileName ?? normalizedCurrent.workspaceFileName,
         ...normalizeWebSettings(patch, normalizedCurrent),
-        currentPresetName: patch.currentPresetName ?? normalizedCurrent.currentPresetName,
-        delegatePresetName: patch.delegatePresetName ?? normalizedCurrent.delegatePresetName,
-        ...formChanges,
-        presets,
+        currentPresetName: patch.currentPresetName ?? currentLibrary.currentPresetName,
+        delegatePresetName: patch.delegatePresetName ?? currentLibrary.delegatePresetName,
+        presets: patch.presets ?? currentLibrary.presets,
         updatedAt,
         configVersion: AGENT_SETTINGS_CONFIG_VERSION,
     }, normalizeOptions);

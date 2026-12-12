@@ -367,7 +367,8 @@ export async function verifyUpdaterRecovery(api: State3Api) {
     ctx.chat.push(message); host.addOneMessage(message);
     const before = accepted(await api.inspect()).state, requests: AgentChatInput[] = [];
     const response = (input: unknown): AgentChatResult => {
-        const call = { id: 'acceptance-' + requests.length, name: 'write', arguments: JSON.stringify({ state: input }) };
+        const call = { id: 'acceptance-' + requests.length, name: 'write', arguments: JSON.stringify(Array.isArray(input) && !input.length
+            ? { state: [], noChangeReason: '众人只是休息，先前误改了自动计算的生命上限。' } : { state: input }) };
         return { text: '', thoughts: [], provider: 'acceptance', model: 'controlled', completion: 'complete', truncated: false, toolCalls: [call],
             reply: { role: 'assistant', content: '', tool_calls: [{ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } }] } };
     };

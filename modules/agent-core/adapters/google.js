@@ -697,6 +697,7 @@ export class GoogleAdapter {
         const shouldUseStreaming = typeof task.onStreamProgress === 'function';
         let finishReason;
         const historyLengthBeforeSend = getChatHistory(chat).length;
+        task.onModelDispatch?.();
         // Google SDK 的 sendMessage/sendMessageStream 一旦传 per-request config，
         // 就不会继承 chats.create() 时的 session config。
         // 这里不能只为了 abortSignal 再拼一个 config，否则会把

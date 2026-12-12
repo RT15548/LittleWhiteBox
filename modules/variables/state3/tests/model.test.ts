@@ -5,7 +5,7 @@ import { compileDefinition } from '../definition/compile.js';
 import { equipmentExample } from '../definition/example.js';
 import { initialize, settle } from '../engine/settle.js';
 import { buildDescriptionView, buildUpdateView } from '../model/views.js';
-import { getInputSchema, getTools, writeExample } from '../model/tools.js';
+import { getInputSchema, getTools } from '../model/tools.js';
 import { buildUpdateTask } from '../model/prompts.js';
 import { APPROVAL, GUIDE_RESULT, HANDOFF, MANUSCRIPT_RESULT, REQUIREMENTS_RESULT, WORK_REQUIREMENTS } from '../../updater/handoff.js';
 import { correctionTask } from '../../updater/correction.js';
@@ -14,6 +14,7 @@ import { contains, overlaps } from '../engine/data.js';
 import { canWriteDirect } from '../definition/stages.js';
 import * as agentCore from '../../../agent-core/browser-entry.js';
 import { createPublicAgentApi } from '../../../agent-core/public-api.js';
+import { prepareSimpleNativeTools } from '../../../agent-core/adapters/simple-native-tools.js';
 import type { Json, JsonObject } from '../types.js';
 
 test('K9: V5 supplies four ordered exchanges with payloads mounted in tool descriptions; correction appends the rejected response and diagnostics to the same task', async () => {
@@ -45,33 +46,60 @@ test('K9: V5 supplies four ordered exchanges with payloads mounted in tool descr
 
 // DeepSeek thinking with tools rejects replayed calls without reasoning; the Agent layer
 // derives it from each platform-supplied call's text, so V5 must be sendable with thinking.
-test('K9: V5 exchanges are sendable to DeepSeek with provider-default thinking', async t => {
-    const compiled = compileDefinition(equipmentExample()), start = accepted(await initialize(compiled));
-    const task = buildUpdateTask(compiled, start.state, { target: { floor: 2, swipeId: 0 }, messages: [] });
-    const bodies: { messages: { tool_calls?: unknown[], reasoning_content?: string }[] }[] = [];
-    t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
-        const request = new Request(input, init);
-        assert.equal(new URL(request.url).hostname, 'offline.invalid');
-        bodies.push(await request.json());
-        return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] });
+for (const provider of ['openai-compatible', 'anthropic']) {
+    test(`K9: V5 exchanges are sendable to DeepSeek via ${provider} with provider-default thinking`, async t => {
+        const compiled = compileDefinition(equipmentExample()), start = accepted(await initialize(compiled));
+        const task = buildUpdateTask(compiled, start.state, { target: { floor: 2, swipeId: 0 }, messages: [] });
+        type Block = { type: string, thinking?: string, id?: string, tool_use_id?: string };
+        const bodies: { thinking?: unknown, messages: { tool_calls?: unknown[], reasoning_content?: string, content: Block[] | string }[] }[] = [];
+        t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+            const request = new Request(input, init);
+            assert.equal(new URL(request.url).hostname, 'offline.invalid');
+            bodies.push(await request.json());
+            if (provider === 'anthropic') {
+                return Response.json({ id: 'fixture', type: 'message', role: 'assistant', stop_reason: 'end_turn',
+                    content: [{ type: 'text', text: 'done' }] });
+            }
+            return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] });
+        });
+        const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: {
+            provider, model: 'deepseek-v4-flash', apiKey: 'offline-fixture', baseUrl: 'https://offline.invalid',
+            toolMode: 'native', maxTokens: 64, reasoning: { mode: 'inherit' } } } });
+        const { api } = createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => agentCore });
+        const session = await api.openSession();
+        await session.chat(task);
+        session.dispose();
+        assert.equal(bodies.length, 1);
+        assert.equal(bodies[0].thinking, undefined);
+        if (provider === 'anthropic') {
+            const { messages } = bodies[0];
+            let calls = 0;
+            for (const [index, { content }] of messages.entries()) {
+                assert.ok(Array.isArray(content));
+                const call = content.find(block => block.type === 'tool_use');
+                if (!call) {continue;}
+                calls++;
+                const [thought] = content;
+                assert.equal(thought.type, 'thinking');
+                assert.ok(thought.thinking?.trim());
+                const result = messages[index + 1].content;
+                assert.ok(call.id && Array.isArray(result));
+                assert.equal(result[0].tool_use_id, call.id);
+            }
+            assert.equal(calls, 4);
+            return;
+        }
+        const replayed = bodies[0].messages.filter(message => message.tool_calls);
+        assert.equal(replayed.length, 4);
+        for (const message of replayed) {assert.ok(message.reasoning_content?.trim());}
     });
-    const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: {
-        provider: 'openai-compatible', model: 'deepseek-v4-flash', apiKey: 'offline-fixture', baseUrl: 'https://offline.invalid',
-        toolMode: 'native', maxTokens: 64, reasoning: { mode: 'inherit' } } } });
-    const { api } = createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => agentCore });
-    const session = await api.openSession();
-    await session.chat(task);
-    session.dispose();
-    const replayed = bodies[0].messages.filter(message => message.tool_calls);
-    assert.equal(replayed.length, 4);
-    for (const message of replayed) {assert.ok(message.reasoning_content?.trim());}
-});
+}
 
-test('the simplified wire example submits a real operation and settlement survives reload', async t => {
+test('simplified writes support actual edits without an invented operation and settlement survives reload', async t => {
     const bundle = equipmentExample(), host = fixture(), compiled = compileDefinition(bundle);
     accepted(await host.service.enable(bundle));
     const state = host.saved().state;
-    const task = buildUpdateTask(compiled, state, { messages: [] }, 'after', { example: await writeExample(compiled, state, 'after') });
+    const task = buildUpdateTask(compiled, state, { messages: [] }, 'after');
     const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: {
         provider: 'openai-compatible', model: 'fixture', apiKey: 'offline-fixture',
         baseUrl: 'https://offline.invalid', toolMode: 'native-simple', maxTokens: 128,
@@ -85,8 +113,8 @@ test('the simplified wire example submits a real operation and settlement surviv
         requests++;
         const body = await request.json();
         assert.deepEqual(body.tools, preview);
-        const declaration = body.tools.find((tool: { function: { name: string } }) => tool.function.name === 'write');
-        const example = JSON.parse(declaration.function.description.split('\n').at(-1));
+        assert.equal(task.simpleNative?.examples, undefined);
+        const example = { input_json: JSON.stringify({ state: [{ op: 'inc', path: ['hero', 'health'], delta: -1 }] }) };
         return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
             tool_calls: [{ id: 'example', type: 'function', function: { name: 'write', arguments: JSON.stringify(example) } }],
         } }] });
@@ -107,15 +135,68 @@ test('the simplified wire example submits a real operation and settlement surviv
     assert.equal((restored.saved().state as { hero: { health: number } }).hero.health, 79);
 });
 
-// A model-visible example must settle on this card, including its current
-// limits. An unusable example must not invite an unnecessary correction call.
-test('a legal starting state at its lower bound gets no invalid damage example', async () => {
-    const bundle = equipmentExample();
-    const hero = (bundle.definition.schema as { properties: { hero: { properties: { health: { minimum: number } } } } }).properties.hero;
-    hero.properties.health.minimum = 1;
-    (bundle.definition.initial.hero as JsonObject).health = 1;
-    const compiled = compileDefinition(bundle), state = accepted(await initialize(compiled)).state;
-    assert.equal(await writeExample(compiled, state, 'after'), undefined);
+// A computed field must neither require invented dice nor relax another
+// input using the same schema. Wrong requirements lose legitimate actions.
+test('converted action inputs preserve unrelated references and model-supplied operands', () => {
+    const bundle = equipmentExample(), action = bundle.definition.actions[0];
+    action.parameters = {
+        type:'object', required:['first','second','amount'],
+        properties:{ first:{$ref:'#/definitions/die'}, second:{$ref:'#/definitions/die'}, amount:{type:'number'} },
+        definitions:{ die:{type:'object',required:['roll'],properties:{roll:{type:'integer'}}} },
+    };
+    action.conversions = [{path:['first','roll'],value:{literal:2}}, {path:['amount'],value:{param:['amount']}}];
+    const validate = new Ajv({strict:false}).compile(getTools(compileDefinition(bundle))[0].function.parameters);
+    const accepts = (params: object) => validate({state:[{action:action.id,params}]});
+    assert.equal(accepts({first:{},second:{roll:3},amount:1}),true);
+    assert.equal(accepts({first:{},second:{},amount:1}),false);
+    assert.equal(accepts({first:{},second:{roll:3}}),false);
+});
+
+test('replacing a converted object preserves references to its original children', () => {
+    const bundle = equipmentExample(), action = bundle.definition.actions[0];
+    action.parameters = {
+        type: 'object', required: ['die', 'other'],
+        properties: {
+            die: { type: 'object', properties: { roll: { type: 'integer' } } },
+            other: { $ref: '#/properties/die/properties/roll' },
+        },
+    };
+    action.conversions = [{ path: ['die'], value: { literal: { roll: 1 } } }];
+    const compiled = compileDefinition(bundle);
+    const tools = getTools(compiled);
+    const simple = prepareSimpleNativeTools({ tools })!.contracts.get('write')!.validate;
+    const native = new Ajv({ strict: false }).compile(getInputSchema(compiled));
+    for (const other of [2, 'invalid']) {
+        const state = [{ action: action.id, params: { other } }];
+        assert.equal(simple({ state }), other === 2);
+        assert.equal(native(state), other === 2);
+    }
+});
+
+test('allOf accepts raw operands and validates converted values at settlement', async () => {
+    const bundle = equipmentExample(), action = bundle.definition.actions[0];
+    action.parameters = {
+        type: 'object', allOf: [
+            { type: 'object', properties: { amount: { type: 'integer', minimum: 2 }, roll: { type: 'integer' } }, required: ['amount', 'roll'] },
+            { $ref: '#/definitions/options' },
+        ],
+        definitions: { options: { type: 'object', properties: { amount: { type: 'integer' }, name: { type: 'string' } }, required: ['name'] } },
+    };
+    action.conversions = [
+        { path: ['amount'], value: { op: 'length', args: [{ param: ['amount'] }] } },
+        { path: ['roll'], value: { literal: 2 } },
+    ];
+    const compiled = compileDefinition(bundle), start = accepted(await initialize(compiled));
+    const validate = prepareSimpleNativeTools({ tools: getTools(compiled) })!.contracts.get('write')!.validate;
+    const batch = (params: object) => [{ action: action.id, params }];
+    const valid = batch({ amount: 'abc', name: 'test' });
+    assert.equal(validate({ state: valid }), true);
+    assert.equal(validate({ state: batch({ amount: 'abc' }) }), false);
+    assert.equal(validate({ state: batch({ name: 'test' }) }), false);
+    assert.deepEqual(accepted(await settle(compiled, start.state, valid)).actions[0].params, { amount: 3, name: 'test', roll: 2 });
+    const invalid = batch({ amount: 'a', name: 'test' });
+    assert.equal(validate({ state: invalid }), true);
+    assert.equal((await settle(compiled, start.state, invalid)).diagnostics[0].code, 'action-parameters');
 });
 
 // K2/K9: provider-compatible paths retain their shape; forbidden writes publish nothing
@@ -162,7 +243,7 @@ test('K2/K9: path schemas avoid array enums, settlement enforces permissions and
     const guide = buildUpdateView(compiled, accepted(await initialize(compiled)).state);
     assert.deepEqual(guide.writable.map(field => field.path), [['hero', 'health']]);
     assert.equal(guide.fields.find(field => field.path.join('.') === 'hero.health')?.update, compiled.definition.access[1].update);
-    assert.equal(new Ajv({ strict: false }).compile(getTools(compiled)[0].function.parameters)({ state: [] }), true);
+    assert.equal(new Ajv({ strict: false }).compile(getTools(compiled)[0].function.parameters)({ state: [], noChangeReason: 'No actions apply.' }), true);
 });
 
 test('K9: optional objects, dynamic keys, arrays and composite schemas remain writable through the model interface', async () => {
@@ -248,6 +329,7 @@ test('model scope permissions match execution including protected descendants an
         const compiled = compileDefinition(bundle), state = accepted(await initialize(compiled)).state;
         for (const stage of [undefined, 'before', 'after'] as const) {
             const guide = buildUpdateView(compiled, state, stage);
+            for (const field of guide.fields) {assert.equal(field.write.includes('direct'), canWriteDirect(bundle.definition, field.path, stage));}
             for (const path of paths) {
                 const exposed = guide.writable.some(scope => contains(scope.path, path) && !scope.excluded.some(excluded => overlaps(excluded, path)));
                 assert.equal(exposed, canWriteDirect(bundle.definition, path, stage));

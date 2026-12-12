@@ -16,11 +16,11 @@ test('main and explicitly configured delegate models are ready without a key', (
 
 test('clearing the saved delegate model leaves its connection intact and returns not ready', () => {
     const preset = { provider: 'openai-compatible', model: '', baseUrl: 'http://localhost:1234/v1', apiKey: 'fixture-key' };
-    const config = mergeSharedAgentSettings({}, { formWrite: { role: 'delegate', name: '', preset } });
-    assert.equal(config.delegateConfig?.apiKey, preset.apiKey);
+    const config = mergeSharedAgentSettings({}, { presetLibraryEdit: { type: 'create', role: 'delegate', name: 'D', preset } });
+    assert.equal(config.presets.D.apiKey, preset.apiKey);
     const { readiness } = resolveXbTavernProviderConfig(config, { role: 'delegate' });
     assert.equal(readiness.ok, false);
     assert.equal(readiness.message, TAVERN_DELEGATE_REQUIRED_MESSAGE);
-    const restored = mergeSharedAgentSettings(config, { formWrite: { role: 'delegate', name: '', preset: { ...preset, model: 'restored' } } });
+    const restored = mergeSharedAgentSettings(config, { presetLibraryEdit: { type: 'update', role: 'delegate', source: 'D', preset: { ...preset, model: 'restored' } } });
     assert.equal(resolveXbTavernProviderConfig(restored, { role: 'delegate' }).readiness.ok, true);
 });

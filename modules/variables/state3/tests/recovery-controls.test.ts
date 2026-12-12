@@ -15,19 +15,41 @@ import { EXTENSION_COPY as EC } from '../extensions/copy.js';
 import { DEFINITION_FILE } from '../definition/format.js';
 import type { Draft } from '../definition/authoring.js';
 
-function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[], confirm: () => boolean, syncs: number[] = []) {
+function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[], confirm: () => boolean, syncs: number[] = [], rollbackTargets: Parameters<typeof createState3Page>[1] = () => []) {
     const source = ts.transpileModule(readFileSync(new URL('../ui/settings.ts', import.meta.url), 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     }).outputText.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.url', "'controls-test'");
     const create = runInNewContext(source + '\ncreateState3Page', { document, AbortController, COPY, element, resultLabel, resultStage, confirm, createAuthorExtensions, EC, DEFINITION_FILE,
         errorText: String, notifyInfo() {},
-        createResultDialog: (target: State3Api) => {
-            const view = createResultDialog(target);
+        createResultDialog: (...args: Parameters<typeof createResultDialog>) => {
+            const view = createResultDialog(...args);
             return { ...view, sync(...args: Parameters<typeof view.sync>) { syncs.push(args[1]); view.sync(...args); } };
         }, styleText: '', controlsCss: '', observeBackgroundTask: (task: Promise<unknown>) => tasks.push(task),
     }) as typeof createState3Page;
-    return create(api);
+    return create(api, rollbackTargets);
 }
+
+test('progress refreshes reuse visible historical controls and read the latest projection on click', async t => {
+    const { document } = parseHTML('<html><head></head><body><div class="mes" mesid="5"><div class="mes_text"></div></div></body></html>');
+    const previous = globalThis.document; globalThis.document = document; t.after(() => {globalThis.document = previous;});
+    const tasks: Promise<unknown>[] = [];
+    const page = createPage({ updateStatus: () => ({ busy: false, phase: 'ready' }), cancel() {} } as unknown as State3Api, document, tasks, () => true);
+    t.after(() => page.dispose());
+    const task = { finished: true, stage: 'after' as const, steps: [{ phase: 'success', at: 1 }] };
+    const timelines = new Map([[5, task]]);
+    const opened: number[] = [];
+    const render = (version: number) => page.mountControl(10, [], { updates: ['after'], beforeIndex: -1, timelines,
+        historical() { opened.push(version); return undefined; } });
+    render(1);
+    const node = document.querySelector<HTMLButtonElement>('.lwb-state3-controls button')!;
+    render(2);
+    assert.equal(document.querySelector('.lwb-state3-controls button'), node);
+    document.querySelector<HTMLDialogElement>('.lwb-state3-result-dialog')!.showModal = () => {};
+    node.click(); await Promise.all(tasks);
+    assert.deepEqual(opened, [2]);
+    timelines.clear(); render(3);
+    assert.equal(node.isConnected, false);
+});
 
 // U3: no saved result must not strand the latest player turn after reload/cancel;
 // recovery targets only that turn and does not purchase an update by merely opening UI (cost / dead end).
@@ -43,17 +65,17 @@ test('U3: unsettled latest USER has direct settle/skip controls, UI cleanup does
     const page = createPage(api, document, tasks, () => { throw new Error('First settlement must not ask for rollback confirmation'); });
     t.after(() => page.dispose());
     for (const updates of [['before'], ['before', 'after']] as ('before' | 'after')[][]) {
-        page.mountControl(2, [], { updates, beforeIndex: 3, lastReceiptIndex: -1 });
+        page.mountControl(2, [], { updates, beforeIndex: 3 });
         const group = document.querySelector('.lwb-state3-controls[data-floor="3"]'); assert.ok(group);
         const click = (label: string) => {const button = [...group.querySelectorAll('button')].find(node => node.textContent === label); assert.ok(button); button.click();};
-        click(COPY.settle); await Promise.all(tasks.splice(0));
-        click(COPY.skipBefore); await Promise.all(tasks.splice(0));
+        click(COPY.floorButtons.settle); await Promise.all(tasks.splice(0));
+        click(COPY.floorButtons.skipBefore); await Promise.all(tasks.splice(0));
         assert.equal(document.querySelector('.lwb-state3-controls[data-floor="1"]'), null);
     }
     assert.deepEqual(settled, [3, 3]); assert.deepEqual(skipped, [3, 3]);
-    page.mountControl(2, [], { updates: ['after'], beforeIndex: -1, lastReceiptIndex: -1 });
+    page.mountControl(2, [], { updates: ['after'], beforeIndex: -1 });
     assert.equal(document.querySelector('.lwb-state3-controls[data-floor="3"]'), null);
-    page.mountControl(2, [], { updates: ['before'], beforeIndex: -1, lastReceiptIndex: -1 });
+    page.mountControl(2, [], { updates: ['before'], beforeIndex: -1 });
     assert.equal(document.querySelector('.lwb-state3-controls'), null);
     page.targetChanged(); assert.equal(cancelled, 0);
 });
@@ -70,14 +92,14 @@ test('opening-only controls retain initialization identity and only allow an ena
     const initialized: Success = { ok: true, committed: true, saved: true, state: { count: 0 }, changes: [], actions: [], provenance: [], diagnostics: [],
         receipt: { id: 'opening', revision: 1, source: 'opening', delta: null, actions: [] } };
     const entries = [{ index: 0, result: initialized, stage: 'after' as const }];
-    page.mountControl(0, entries, { updates: ['after'], beforeIndex: -1, lastReceiptIndex: -1 });
+    page.mountControl(0, entries, { updates: ['after'], beforeIndex: -1 });
     let group = document.querySelector<HTMLElement>('.lwb-state3-controls')!;
     assert.equal(group.dataset.stage, 'opening');
     assert.equal(group.querySelectorAll('button').length, 3);
     assert.equal(updates, 0);
     group.querySelector('button')!.click(); await Promise.all(tasks.splice(0));
     assert.equal(updates, 1);
-    page.mountControl(0, entries, { updates: ['before'], beforeIndex: -1, lastReceiptIndex: -1 });
+    page.mountControl(0, entries, { updates: ['before'], beforeIndex: -1 });
     group = document.querySelector<HTMLElement>('.lwb-state3-controls')!;
     assert.equal(group.dataset.stage, 'opening');
     assert.equal(group.querySelectorAll('button').length, 2);
@@ -119,7 +141,7 @@ test('invalid draft can be checked and handed to assistant without dropping edit
 });
 
 // Historical receipts and busy indices never create controls; retained buttons must
-// recheck current USER/AI boundaries, and an existing result requires rollback consent.
+// recheck current USER/AI boundaries and protect only affected settlements (data loss / duplicate charges).
 test('only latest USER/AI controls remain and recomputation requires current rollback consent', async t => {
     const { document } = parseHTML('<html><head></head><body>' + [0, 1, 2, 3, 4, 5].map(index => `<div class="mes" mesid="${index}"><div class="mes_text"></div></div>`).join('') + '</body></html>');
     const previous = globalThis.document; globalThis.document = document; t.after(() => {globalThis.document = previous;});
@@ -129,23 +151,25 @@ test('only latest USER/AI controls remain and recomputation requires current rol
     const api = { updateStatus: () => status, cancel() {},
         recomputeBefore: async (index: number) => { settled.push(index); }, update: async () => { updated++; },
     } as unknown as State3Api;
-    const page = createPage(api, document, tasks, () => { confirmations++; return accepted; }, syncs);
+    let affected = 3;
+    const page = createPage(api, document, tasks, () => { confirmations++; return accepted; }, syncs,
+        index => index <= affected ? [{ index: affected, current: affected === 3, alternatives: affected === 5 }] : []);
     t.after(() => page.dispose());
     const result: Success = { ok: true, committed: true, saved: true, state: {}, changes: [], actions: [], provenance: [], diagnostics: [],
         receipt: { id: 'settled', revision: 1, source: 'model', delta: null, actions: [], beforeUpdate: { inputDigest: 'user', outcome: 'applied', diagnostics: [] } } };
     const entries = [0, 1, 2, 3].map(index => ({ index, stage: index % 2 ? 'after' as const : 'before' as const, result, edited: index === 2 }));
-    const mount = (ai: number, user: number) => page.mountControl(ai, entries, { updates: ['before', 'after'], beforeIndex: user, lastReceiptIndex: 3 });
+    const mount = (ai: number, user: number) => page.mountControl(ai, entries, { updates: ['before', 'after'], beforeIndex: user });
     const find = (floor: number, label: string) => [...document.querySelectorAll<HTMLButtonElement>(`.lwb-state3-controls[data-floor="${floor}"] button`)].find(node => node.textContent === label);
     const click = async (node: HTMLButtonElement | undefined) => { assert.ok(node); node.click(); await Promise.all(tasks.splice(0)); };
     mount(3, 2);
     assert.deepEqual([...document.querySelectorAll<HTMLElement>('.lwb-state3-controls')].map(node => Number(node.dataset.floor)).sort(), [2, 3]);
     assert.equal(updated, 0); assert.deepEqual(settled, []);
-    await click(find(2, COPY.recompute)); await click(find(3, COPY.recompute));
+    await click(find(2, COPY.floorButtons.recompute)); await click(find(3, COPY.floorButtons.recompute));
     assert.equal(confirmations, 2); assert.equal(updated, 0); assert.deepEqual(settled, []);
     accepted = true;
-    await click(find(2, COPY.recompute)); await click(find(3, COPY.recompute));
+    await click(find(2, COPY.floorButtons.recompute)); await click(find(3, COPY.floorButtons.recompute));
     assert.equal(updated, 1); assert.deepEqual(settled, [2]);
-    const oldBefore = find(2, COPY.recompute), oldAfter = find(3, COPY.recompute), oldResult = find(3, COPY.result);
+    const oldBefore = find(2, COPY.floorButtons.recompute), oldAfter = find(3, COPY.floorButtons.recompute), oldResult = find(3, COPY.floorButtons.result);
     status = { ...status, busy: true, phase: 'requesting', index: 0 };
     mount(5, 4);
     assert.equal(syncs.at(-1), 5);
@@ -154,10 +178,22 @@ test('only latest USER/AI controls remain and recomputation requires current rol
     assert.equal(confirmations, 4); assert.equal(updated, 1); assert.deepEqual(settled, [2]);
     assert.equal(document.querySelector('.lwb-state3-result-dialog')!.hasAttribute('open'), false);
     // No selected receipt is visible, but an alternative AI reply has old effects.
-    status = { ...status, busy: false, phase: 'ready' }; accepted = false;
-    page.mountControl(5, [], { updates: ['before', 'after'], beforeIndex: 4, lastReceiptIndex: 5 });
-    await click(find(4, COPY.settle));
+    status = { ...status, busy: false, phase: 'ready' }; accepted = false; affected = 5;
+    page.mountControl(5, [], { updates: ['before', 'after'], beforeIndex: 4 });
+    await click(find(4, COPY.floorButtons.settle));
     assert.equal(confirmations, 5); assert.deepEqual(settled, [2]);
-    accepted = true; await click(find(4, COPY.settle));
+    accepted = true; await click(find(4, COPY.floorButtons.settle));
     assert.deepEqual(settled, [2, 4]);
+    // No effects left: the next click must start exactly one update without the old warning.
+    affected = -1; accepted = false;
+    mount(3, 2);
+    const count = confirmations;
+    await click(find(3, COPY.floorButtons.recompute));
+    assert.equal(confirmations, count); assert.equal(updated, 2);
+    const dialog = document.querySelector<HTMLDialogElement>('.lwb-state3-result-dialog')!;
+    dialog.showModal = () => { dialog.open = true; };
+    await click(find(2, COPY.floorButtons.result));
+    const recompute = [...dialog.querySelectorAll('button')].find(node => node.textContent === COPY.recompute);
+    await click(recompute);
+    assert.equal(confirmations, count); assert.deepEqual(settled, [2, 4, 2]);
 });

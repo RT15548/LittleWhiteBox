@@ -63,7 +63,7 @@ AssistantStorage / LittleWhiteBox_Assistant.json / settings
 
 普通 OS 不在`chat_metadata`或`xiaobaiOs.apps`复制 provider、baseUrl、model、apiKey、temperature 等字段。OS 的 Agent API APP 是这份共享配置的一个正式编辑界面，因此在这里保存会与小白酒馆、Ebook、画图等其他共享 Agent 配置的消费者同步。
 
-`agent-core/settings-repository.js`继续作为唯一配置读写入口，负责读取、规范化并原子保存同一份用户级配置。各功能在打开或实际执行时读取当前配置；设置页只是单点编辑入口，不建立跨页面同步、冲突检测或手动重新载入协议。`apps/agent-api`不另建 repository。
+`agent-core/settings-repository.js`是唯一配置读写入口，负责读取、规范化并原子保存同一份用户级配置。各功能在打开或实际执行时读取当前配置；设置页激活期间通过 gateway 订阅其他入口的保存成功通知，退出时取消订阅。`apps/agent-api`不另建 repository。
 
 ### 4.2 桌面 APP
 

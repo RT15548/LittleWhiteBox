@@ -473,6 +473,7 @@ export class SillyTavernClaudeAdapter {
         const payload = this.buildPayload(task, protocol, effectiveReasoning);
         let requestInspection = null;
         const onRequest = (request) => {
+            task.onModelDispatch?.();
             requestInspection = this.buildRequestInspection(
                 request,
                 protocol,

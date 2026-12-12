@@ -478,6 +478,7 @@ export class OpenAIResponsesAdapter {
                 effectiveReasoning,
             });
             requestAttempts.push({ reason, inspection });
+            task.onModelDispatch?.();
         };
 
         const createRequest = async (legacySystemInInput = false, reason = 'initial') => {

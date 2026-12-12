@@ -48,12 +48,13 @@ export function validateActionParameters(action: CompiledAction, params: JsonObj
         errors: clone(action.validate.errors), parameters: parameterIssues(action.parameters, action.validate.errors || []) });}
 }
 
-export function inspectInput(input: unknown, compiled: Compiled, stage?: UpdateStage): { ok: true; input: JsonObject[] } | Failure {
+export function inspectInput(input: unknown, compiled: Compiled, stage?: UpdateStage, checkItem?: (item: JsonObject) => void): { ok: true; input: JsonObject[] } | Failure {
     if (!Array.isArray(input)) {return { ok: false, diagnostics: [{ code: 'input-shape' }] };}
     const items: SubmissionItem[] = [];
     for (const [index, operation] of input.entries()) {
         try {
             if (!operation || typeof operation !== 'object' || Array.isArray(operation)) {reject('input-shape', { actual: operation });}
+            checkItem?.(operation);
             if (operation.action) {
                 if (typeof operation.action !== 'string') {reject('input-shape', { action: operation.action });}
                 const action = checkAction(compiled, operation.action, stage);

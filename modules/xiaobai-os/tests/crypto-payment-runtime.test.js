@@ -85,7 +85,7 @@ test('payments overlapping offline risk reconciliation cannot suppress liquidati
     await f.call('transfer', { actionId: 'margin:fund', quantity: u(60) });
     const mark = price => pushGate(ticks, 'tickers', [gateTickerRow('BTCUSDT', price, now)]);
     mark('50000'); gateBook(ticks, 'BTCUSDT', 1, 49999, 50000, now);
-    await f.call('order', { actionId: 'futures:open', symbol: 'BTCUSDT', market: 'futures', type: 'market', side: 'buy', intent: 'open', leverage: 5, price: u(50000), quantity: u('0.001') });
+    await f.call('order', { actionId: 'futures:open', symbol: 'BTCUSDT', market: 'futures', mode: 'isolated', type: 'market', side: 'buy', intent: 'open', leverage: 5, price: u(50000), quantity: u('0.001') });
     const entered = gate(), release = gate(), verified = gate();
     f.hooks.history = async () => { entered.resolve(); await release.promise; return []; };
     f.hooks.afterCloud = path => { if (path.startsWith('/v1/accounts/')) { verified.resolve(); } };

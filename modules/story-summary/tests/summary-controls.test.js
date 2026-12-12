@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { parseHTML } from 'linkedom';
 import { entry, uiEntry } from './helpers/story-summary-entry.js';
 import { SUMMARY_FEEDBACK_COPY } from '../feedback-copy.js';
 import { ARCHIVE_COPY } from '../archive-view.js';
@@ -47,19 +49,56 @@ test('save confirmation failure retains its underlying status and reason, not it
     assert.equal(reason.includes('request-secret'), false);
 });
 
-function panel() {
-    const nodes = new Map(), messages = [], parent = {};
-    const $ = id => {
-        if (!nodes.has(id)) nodes.set(id, {
-            disabled: false, checked: false, textContent: '', hidden: false,
-            classList: { toggle() {} }, setAttribute() {},
-        });
-        return nodes.get(id);
+// Acceptance: choosing or cancelling must never erase data; confirmation sends only the selected
+// operation to the original chat, including clear when rollback is unavailable. Cost: lost memory.
+test('summary cleanup requires a separate confirmation for the chosen action in the same chat', async () => {
+    const { document } = parseHTML(readFileSync(new URL('../story-summary.html', import.meta.url), 'utf8'));
+    const $ = id => document.getElementById(id);
+    const requests = [];
+    const currentChatSummaryState = { chatIdentity: 'first' };
+    const cleanActionState = { canRollback: false };
+    const ui = uiEntry(['bindSummaryActions', 'showActionDialog', 'showConfirm', 'syncCurrentChatSummaryControls'], {
+        $, SUMMARY_FEEDBACK_COPY, ARCHIVE_COPY, WORKSPACE_COPY, cleanActionState, currentChatSummaryState,
+        localGenerating: false, canUseCurrentChatControls: () => true, isBusyLike: () => false,
+        syncVectorBoundaryControl() {}, postMsg: type => { if (type.startsWith('REQUEST_')) requests.push(type); },
+    });
+    ui.bindSummaryActions();
+    ui.syncCurrentChatSummaryControls();
+    const open = () => $('workspace-clean').click();
+    const choose = async id => {
+        $(id).click();
+        await Promise.resolve();
     };
+    open();
+    assert.equal($('workspace-rollback').disabled, true);
+    await choose('clear-title');
+    await choose('confirm-cancel');
+    open();
+    await choose('workspace-clear');
+    assert.deepEqual(requests, []);
+    await choose('confirm-ok');
+    assert.deepEqual(requests, ['REQUEST_CLEAR']);
+    cleanActionState.canRollback = true;
+    ui.syncCurrentChatSummaryControls();
+    open();
+    await choose('rollback-title');
+    await choose('confirm-ok');
+    open();
+    await choose('workspace-clear');
+    currentChatSummaryState.chatIdentity = 'second';
+    await choose('confirm-ok');
+    assert.deepEqual(requests, ['REQUEST_CLEAR', 'REQUEST_ROLLBACK_ONCE']);
+});
+
+function panel() {
+    const { document } = parseHTML(readFileSync(new URL('../story-summary.html', import.meta.url), 'utf8'));
+    const $ = id => document.getElementById(id);
+    const messages = [], parent = {};
     const ui = uiEntry(['canUseCurrentChatControls', 'syncCurrentChatSummaryControls', 'syncVectorBoundaryControl', 'renderSummaryStatus',
+        'isBusyLike', 'syncMemoryActionButtons', 'updateVectorProgress', 'updateAnchorProgress',
         'bindSummaryActions', 'handleParentMessage'], {
-        $, SUMMARY_FEEDBACK_COPY, ARCHIVE_COPY, WORKSPACE_COPY, PARENT_ORIGIN: 'test', window: { parent }, document: { activeElement: null },
-        cleanActionState: { canRollback: false }, isBusyLike: () => false,
+        $, SUMMARY_FEEDBACK_COPY, ARCHIVE_COPY, WORKSPACE_COPY, PARENT_ORIGIN: 'test', window: { parent }, document,
+        cleanActionState: { canRollback: false }, vectorGenerating: false, anchorGenerating: false,
         currentChatSummaryState: {}, summaryStatusId: 0, localGenerating: false,
         config: { api: {}, gen: {}, trigger: {}, vector: { enabled: true }, ui: { hideSummarized: true } },
         postMsg: (type, data) => messages.push({ type, ...data }),
@@ -70,6 +109,24 @@ function panel() {
         hasChat: true, chatEnabled: true, effectiveEnabled: true, changing: false, ...overrides,
     } });
     return { ui, $, messages, send, state };
+}
+
+for (const type of ['VECTOR_GEN_PROGRESS', 'ANCHOR_GEN_PROGRESS']) {
+    test(`cleanup controls follow ${type} and retain the latest rollback availability`, () => {
+        const p = panel();
+        p.state();
+        p.send({ type: 'SUMMARY_BASE_DATA', canRollback: true });
+        p.send({ type, current: 0, total: 10 });
+        for (const id of ['workspace-clean', 'workspace-rollback', 'workspace-clear']) {
+            assert.equal(p.$(id).disabled, true);
+        }
+        p.send({ type: 'SUMMARY_BASE_DATA', canRollback: false });
+        p.send({ type, current: -1, total: 0 });
+        assert.equal(p.$('workspace-clean').disabled, false);
+        assert.equal(p.$('workspace-clear').disabled, false);
+        assert.equal(p.$('workspace-rollback').disabled, true);
+        assert.equal(p.$('rollback-description').textContent, WORKSPACE_COPY.noRollback);
+    });
 }
 
 test('unavailable snapshot followed by failure and finish leaves retry and hiding operable', () => {

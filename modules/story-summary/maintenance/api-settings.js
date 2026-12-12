@@ -69,8 +69,7 @@ export function createSummaryAgentSettings(root, send, setHtml) {
         retry.hidden = true;
         try {
             const config = await request('load');
-            if (mounted) panel.acceptSavedConfig(config);
-            else { state.config = normalizeAgentConfig(config); render(); }
+            panel.acceptSavedConfig(config);
             status.textContent = '';
         }
         catch (error) { status.textContent = error.message; retry.hidden = false; }
@@ -78,6 +77,12 @@ export function createSummaryAgentSettings(root, send, setHtml) {
     }
     retry.onclick = open;
     return { open, receive(data) {
+        if (data.type === 'SUMMARY_AGENT_SETTINGS_CHANGED') {
+            panel.acceptSavedConfig(data.config);
+            status.textContent = '';
+            retry.hidden = true;
+            return;
+        }
         if (data.type !== 'SUMMARY_AGENT_SETTINGS_RESULT') return;
         const item = pending.get(data.requestId); if (!item) return;
         clearTimeout(item.timer); pending.delete(data.requestId);

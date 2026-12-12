@@ -1,16 +1,32 @@
-import { createDreamGpu, DREAM_DRAW_LIMIT, DREAM_HIT_LIMIT } from './gpu.js';
+import { createDreamGpu, DREAM_DRAW_LIMIT, DREAM_HIT_LIMIT, DREAM_MIN_FONT_PX, DREAM_MIN_TEXT_RADIUS } from './gpu.js';
 
 const { sin, cos, atan2, hypot } = Math;
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-const eyeHeight = 1.25;
-const initial = { yaw: 0, pitch: .22, distance: 13, zoom: 1, focus: 13 };
+const eyeHeight = 1.12;
+const center = [0, eyeHeight, 0];
+const initial = { yaw: 0, pitch: .22, distance: 9, zoom: 1, focus: 14, dx: 0, dy: 0, dz: 0 };
 const smooth = (a, b, n) => {
     const t = clamp((n - a) / (b - a), 0, 1);
     return t * t * (3 - 2 * t);
 };
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const lead = [[-.24,.17,7.4], [.21,.27,9.5], [.03,.43,15], [-.39,.36,23], [.46,.09,26], [.49,.63,19], [-.68,.14,14], [.07,.9,12], [-.4,.82,15], [1.05,.36,10], [-1.32,.28,13], [2.46,.30,12], [-2.53,.48,14], [3.1,.18,10]];
+const headAngle = distance => .21 * smooth(0, 7, distance);
+function direction(yaw, pitch) {
+    return [sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)];
+}
+function eyePosition({ yaw, pitch, distance, dx, dy, dz }) {
+    // Aim above the head in third person. The offset vanishes at eye level.
+    const [x, y, z] = direction(yaw, pitch - headAngle(distance));
+    return [dx - distance * x, eyeHeight + dy - distance * y, dz - distance * z];
+}
+// Azimuth, elevation and radius measured from the observer, including the rear hemisphere.
+const lead = [
+    [-.36,.46,6.9], [.42,.56,8.6], [.04,.77,12], [-.65,.51,18], [.61,.10,22],
+    [1.02,.72,14], [-1.27,.28,10], [.11,1.28,12], [-.95,1.23,16], [1.61,.52,9],
+    [-1.92,.40,8], [2.47,.48,8], [-2.52,.68,11], [3.02,.35,6.5],
+    [-.12,.36,34], [.15,.15,42], [-.38,.09,54], [.39,.5,65],
+];
 const cellWidth = 10;
 
 function hash(id, salt) {
@@ -23,15 +39,12 @@ function hash(id, salt) {
 }
 
 function position(row) {
-    const anchor = lead[row.slot];
-    if (anchor) {
-        const [yaw, pitch, depth] = anchor;
-        return [sin(yaw) * cos(pitch) * depth, eyeHeight + sin(pitch) * depth, -initial.distance + cos(yaw) * cos(pitch) * depth];
-    }
-    const az = hash(row.id, 3) * Math.PI * 2;
-    const el = -.12 + hash(row.id, 7) ** .8 * 1.60;
-    const d = 12 + 49 * hash(row.id, 5) ** .45;
-    return [sin(az) * cos(el) * d, eyeHeight + sin(el) * d, -initial.distance + cos(az) * cos(el) * d];
+    const [yaw, pitch, distance] = lead[row.slot] ?? [
+        hash(row.id, 3) * Math.PI * 2,
+        -.18 + hash(row.id, 7) ** .8 * 1.66,
+        12 + 70 * hash(row.id, 5) ** .68,
+    ];
+    return direction(yaw, pitch).map((value, i) => center[i] + distance * value);
 }
 
 export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss, label }) {
@@ -44,15 +57,18 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     const buttons = [];
     const camera = { ...initial }, goal = { ...initial };
     let width = 0, height = 0, scale = 1, base = 1, length = 1;
-    let raf = 0, previous, time = 0, reading = null, pointer, holdClick = 0, dim = 0, pulse = 0;
-    let visible = [], lastNearby = 0;
+    const pointers = new Map();
+    let raf = 0, previous, time = 0, reading = null, gesture, dragged = false, dim = 0, pulse = 0;
+    let lastNearby = 0, readOrigin, pendingFocus, pressedId, locatedId;
+    let stationary = false, candidates, nextScan = 0;
     for (let i = 0; i < DREAM_HIT_LIMIT; i++) {
         const button = document.createElement('button');
         button.type = 'button';
         button.hidden = true;
         button.className = 'dream-hit';
-        button.onclick = () => {
-            if (performance.now() >= holdClick && button.dataset.memory) onRead(button.dataset.memory);
+        button.onclick = e => {
+            const id = button.dataset.memory;
+            if (id && !reading && (e.detail === 0 || (!dragged && pressedId === id))) onRead(id);
         };
         button.onfocus = request;
         button.onblur = request;
@@ -61,7 +77,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     }
 
     function request() {
-        if (!raf && !document.hidden) raf = requestAnimationFrame(tick);
+        if (!raf && !life.signal.aborted && !document.hidden) raf = requestAnimationFrame(tick);
     }
     function pause() {
         cancelAnimationFrame(raf);
@@ -69,21 +85,23 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         previous = undefined;
     }
     function size() {
+        candidates = null;
         width = stage.clientWidth;
         height = stage.clientHeight;
         scale = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(1250000 / Math.max(1, width * height)));
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
-        base = width < 580 ? Math.max(width * .93, height * .58) : Math.min(width * .66, height * .94);
+        base = width < 580 ? Math.max(width * .93, height * .51) : Math.min(width * .64, height * .86);
+        if (reading && width && height) aim(reading, true);
         request();
     }
     function basis() {
         const { yaw, pitch } = camera;
         return {
-            eye: [0, eyeHeight, -camera.distance],
+            eye: eyePosition(camera),
             right: [cos(yaw), 0, -sin(yaw)],
             up: [-sin(yaw) * sin(pitch), cos(pitch), -cos(yaw) * sin(pitch)],
-            front: [sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)],
+            front: direction(yaw, pitch),
         };
     }
     function project(point, basis, radius = 0) {
@@ -98,26 +116,57 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     }
     function gather(b) {
         const found = [];
-        for (const { center, items } of cells.values()) {
-            // A cell intersecting the near plane stays eligible.
-            if (!project(center, b, 11) && hypot(...sub(center, b.eye)) > 14) continue;
-            for (const row of items) {
-                const off = quiet.matches ? 0 : 1, t = time + row.seed * 19;
-                const [x, y, z] = row.position;
-                const point = [x + .08 * off * sin(t * .19), y + .13 * off * sin(t * .23), z + .08 * off * cos(t * .15)];
-                const screen = project(point, b, row.radius + .3);
-                if (!screen) continue;
-                const radius = length * row.radius / screen.z;
-                if (radius < 2.3) continue;
-                found.push({ row, point, screen, radius, cell: -1, alpha: 0,
-                    light: reading === row.id ? 1 : (1 - dim * .82) * (row.marked ? 1 + pulse * .5 : 1) });
-            }
+        const off = quiet.matches ? 0 : 1;
+        function consider(row) {
+            const t = time + row.seed * 19;
+            const [x, y, z] = row.position;
+            const point = [x + .08 * off * sin(t * .19), y + .13 * off * sin(t * .23), z + .08 * off * cos(t * .15)];
+            const screen = project(point, b, row.radius + .3);
+            if (!screen) return;
+            const selected = reading === row.id;
+            const near = selected ? 1 : smooth(1.65, 3.1, screen.z / row.radius);
+            if (!near) return;
+            const located = locatedId === row.id;
+            // A distant history target must still fill its minimum tap area.
+            const worldRadius = located ? Math.max(row.radius, 24 * screen.z / length) : row.radius;
+            const radius = length * worldRadius / screen.z;
+            if (screen.x < -radius * 1.3 || screen.x > width + radius * 1.3
+                || screen.y < -radius * 1.3 || screen.y > height + radius * 1.3) return;
+            const priority = selected || located;
+            if (radius < 2.3 && !priority) return;
+            const rank = priority ? Infinity : radius * (row.marked ? 1.3 : 1);
+            const light = near * (1 - dim * .82) * (row.marked ? 1 + pulse * .5 : 1);
+            found.push({ row, point, screen, radius, worldRadius, rank, cell: -1, alpha: 0,
+                light: selected ? 1 : located ? 1.6 : light });
         }
-        const rank = value => value.radius * (value.row.marked ? 1.3 : 1) + (reading === value.row.id ? 10000 : 0);
-        return found.sort((a, b) => rank(b) - rank(a)).slice(0, DREAM_DRAW_LIMIT);
+        // Drift is slow. Between stationary scans, keep a margin around the draw cutoff.
+        const scan = !stationary || !candidates || time >= nextScan;
+        if (scan) {
+            for (const { center, items } of cells.values()) {
+                if (!project(center, b, 11) && hypot(...sub(center, b.eye)) > 14) continue;
+                for (const row of items) consider(row);
+            }
+        } else {
+            for (const row of candidates) consider(row);
+        }
+        found.sort((a, b) => b.rank - a.rank);
+        if (stationary && scan) {
+            candidates = found.slice(0, DREAM_DRAW_LIMIT + 32).map(item => item.row);
+            nextScan = time + .4;
+        }
+        // Limit transparent overdraw by projected area. A single close bubble must not hide the entire background.
+        let coverage = 0, count = 0;
+        for (const item of found) {
+            if (count === DREAM_DRAW_LIMIT || coverage >= .85) break;
+            if (!item.row.marked) item.light *= 1 - smooth(.35, .85, coverage);
+            coverage += Math.min(.016, Math.PI * item.radius ** 2 / (width * height));
+            count++;
+        }
+        found.length = count;
+        return found;
     }
     function targets(found, motion) {
-        const local = found.filter(value => value.radius >= 9 && value.screen.x >= 0 && value.screen.x <= width
+        const local = found.filter(value => value.light > .12 && value.radius >= 3 && value.screen.x >= 0 && value.screen.x <= width
             && value.screen.y >= 0 && value.screen.y <= height);
         const chosen = (reading ? local.filter(item => item.row.id === reading) : local).slice(0, DREAM_HIT_LIMIT);
         const taken = new Set();
@@ -128,107 +177,204 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             item.cell = slot;
             taken.add(slot);
         }
+        const foreground = [];
+        chosen.sort((a, b) => a.screen.z - b.screen.z);
         for (const item of chosen) {
             if (item.cell < 0) {
                 item.cell = buttons.findIndex((_button, i) => !taken.has(i));
                 taken.add(item.cell);
             }
             const button = buttons[item.cell], { screen, radius, row } = item;
-            button.dataset.memory = row.id;
+            if (button.dataset.memory !== row.id) button.dataset.memory = row.id;
             const text = gpu.lettering.choose(row.caption);
-            gpu.write(item.cell, text, width < 560);
+            const fontPixels = gpu.write(item.cell, text, radius);
             const name = text || row.caption?.title || label(row.slot + 1);
             if (button.getAttribute('aria-label') !== name) button.setAttribute('aria-label', name);
-            button.hidden = !!reading;
-            const size = Math.max(44, Math.min(430, radius * 1.89));
-            button.style.width = button.style.height = size + 'px';
-            button.style.zIndex = Math.max(1, 1000 - Math.round(screen.z * 10));
+            if (button.hidden !== !!reading) button.hidden = !!reading;
+            const size = Math.round(Math.max(44, Math.min(430, radius * 1.89)));
+            if (button.style.width !== size + 'px') button.style.width = button.style.height = size + 'px';
+            button.style.zIndex = row.id === locatedId ? 1001 : Math.max(1, 1000 - Math.round(screen.z * 10));
             button.style.transform = `translate(${Math.round(screen.x - size / 2)}px,${Math.round(screen.y - size / 2)}px)`;
-            const near = smooth(18, 46, radius);
             const gaze = 1 - smooth(.1, .92, hypot(screen.x - width / 2, screen.y - height * .45) / (Math.min(width, height) * .53));
-            const desired = reading ? Number(row.id === reading) : Math.max(near * (.3 + gaze * .7),
-                button === document.activeElement || button.matches(':hover') ? smooth(11, 31, radius) : 0);
+            const highlighted = reading || button === document.activeElement || button.matches(':hover');
+            // Keep the inscription clear of the frame and of bubbles between it and the eye.
+            const edge = Math.min(screen.x, width - screen.x) - radius * .72;
+            const vertical = Math.min(screen.y, height - screen.y) - radius * .24;
+            let clear = 1;
+            for (const front of foreground) {
+                const x = Math.max(0, Math.abs(front.screen.x - screen.x) - radius * .72);
+                const y = Math.max(0, Math.abs(front.screen.y - screen.y) - radius * .24);
+                clear *= smooth(.8, 1.1, hypot(x, y) / front.radius);
+            }
+            foreground.push(item);
+            const desired = highlighted ? 1 : (.62 + gaze * .38) * clear;
             row.alpha += (desired - row.alpha) * motion;
-            item.alpha = row.alpha;
+            item.alpha = row.alpha * smooth(DREAM_MIN_FONT_PX, DREAM_MIN_FONT_PX + 2, fontPixels)
+                * smooth(0, 16, Math.min(edge, vertical));
         }
         for (const [i, button] of buttons.entries()) {
-            if (taken.has(i)) continue;
+            if (taken.has(i) || !button.dataset.memory) continue;
             button.hidden = true;
             delete button.dataset.memory;
         }
-        if (time - lastNearby > .18 || quiet.matches) {
+        if (pendingFocus && dim < .02) {
+            if (pendingFocus.from === document.activeElement) {
+                buttons.find(button => button.dataset.memory === pendingFocus.id && !button.hidden)?.focus({ preventScroll: true });
+            }
+            pendingFocus = null;
+        }
+        if (time - lastNearby > .18 || quiet.matches || (reading && stationary)) {
             lastNearby = time;
-            const ids = chosen.filter(item => !item.row.caption && item.radius >= 15).map(item => item.row.id);
+            const ids = chosen.filter(item => !item.row.caption && item.radius >= DREAM_MIN_TEXT_RADIUS).map(item => item.row.id);
             if (ids.length) onNearby(ids);
         }
     }
     function tick(now) {
         raf = 0;
         if (life.signal.aborted || document.hidden || !width || !height) return;
+        if (stationary && !quiet.matches && now - previous < 32) return request();
         const dt = Math.min(.05, (now - (previous ?? now - 16)) / 1000);
         previous = now;
         if (!quiet.matches) time += dt;
-        const motion = quiet.matches ? 1 : 1 - Math.exp(-dt * 7);
-        for (const property of Object.keys(camera)) camera[property] += (goal[property] - camera[property]) * motion;
-        dim += ((reading ? 1 : 0) - dim) * motion;
+        const motion = quiet.matches ? 1 : 1 - Math.exp(-dt * (gesture && dragged ? 24 : 7));
+        stationary = true;
+        for (const property of Object.keys(camera)) {
+            const delta = goal[property] - camera[property];
+            if (quiet.matches || Math.abs(delta) < .00001) camera[property] = goal[property];
+            else {
+                stationary = false;
+                camera[property] += delta * motion;
+            }
+        }
+        const targetDim = reading ? 1 : 0;
+        dim += (targetDim - dim) * motion;
+        if (Math.abs(targetDim - dim) < .001) dim = targetDim;
+        else stationary = false;
         pulse = quiet.matches ? 0 : Math.max(0, pulse - dt * .8);
-        length = base * camera.zoom;
+        // Open up the peripheral view as the camera reaches the observer's eyes.
+        const wide = Math.min(base, width * .71, height * .76);
+        const approach = (1 - smooth(0, 8, camera.distance)) * (1 - dim);
+        length = (base + (wide - base) * approach) * camera.zoom;
         const b = basis();
-        visible = gather(b);
+        const visible = gather(b);
         targets(visible, motion);
         visible.sort((a, z) => z.screen.z - a.screen.z);
-        gpu.draw({ basis: b, length, scale, time, feet: project([0, 0, 0], b), visible, focus: camera.focus, dim, distance: camera.distance });
-        if (!quiet.matches) request();
+        const presence = smooth(.7, 3.3, camera.distance) * (1 - dim);
+        const feet = presence > .001 ? project([0, 0, 0], b) : null;
+        gpu.draw({ basis: b, length, scale, time, feet, visible, focus: camera.focus, dim, presence });
+        if (!quiet.matches && !(reading && stationary)) request();
+        else previous = undefined;
     }
     function move(change) {
+        stationary = false;
+        candidates = null;
+        locatedId = null;
+        pendingFocus = null;
         Object.assign(goal, change);
         goal.pitch = clamp(goal.pitch, -.65, 1.5);
-        goal.distance = clamp(goal.distance, 4, 20);
+        goal.distance = clamp(goal.distance, 0, 16);
+        if (change.distance != null && change.focus == null) goal.focus = goal.distance + 6;
         request();
     }
     function aim(id, read) {
         const row = rows.get(id);
         if (!row) return;
-        if (read) reading = id;
-        const [x, y, z] = sub(row.position, [0, eyeHeight, -goal.distance]);
+        if (read && !reading) readOrigin = eyePosition(camera);
+        const origin = read ? readOrigin : center;
+        const [x, y, z] = sub(row.position, origin);
         const depth = hypot(x, y, z);
+        const elevation = atan2(y, hypot(x, z));
         const azimuth = atan2(x, z);
         const yaw = camera.yaw + atan2(sin(azimuth - camera.yaw), cos(azimuth - camera.yaw));
-        const zoom = read ? clamp(.23 * Math.min(width, height) * depth / Math.max(1, base * row.radius), 1, 10) : 1;
-        const pitch = atan2(y, hypot(x, z)) - (read ? Math.atan(.18 * height / Math.max(1, base * zoom)) : 0);
-        move({ yaw, pitch, zoom, focus: depth });
+        if (!read) {
+            const tilt = Math.asin(clamp(goal.distance * sin(headAngle(goal.distance)) / depth, 0, 1));
+            move({ yaw, pitch: elevation - tilt, focus: goal.distance + depth });
+            locatedId = id;
+            return;
+        }
+        reading = id;
+        // Split magnification between a short lens and travelling towards the memory.
+        const magnification = .23 * Math.min(width, height) * depth / (base * row.radius);
+        const zoom = Math.min(4, Math.sqrt(magnification));
+        const lift = Math.atan(.18 * height / (base * zoom));
+        const travel = 1 - zoom / (magnification * cos(lift));
+        move({
+            yaw, pitch: elevation - lift, distance: 0, zoom, focus: depth * (1 - travel) * cos(lift),
+            dx: origin[0] + travel * x, dy: origin[1] - eyeHeight + travel * y, dz: origin[2] + travel * z,
+        });
+    }
+    function span() {
+        const [a, b] = pointers.values();
+        return Math.max(1, hypot(a.x - b.x, a.y - b.y));
+    }
+    function startTurn() {
+        const [point] = pointers.values();
+        gesture = { ...point, yaw: goal.yaw, pitch: goal.pitch };
+    }
+    function captureDrag() {
+        dragged = true;
+        for (const id of pointers.keys()) stage.setPointerCapture(id);
+        stage.classList.add('dream-dragging');
     }
     listen(stage, 'pointerdown', e => {
-        if (reading || !e.isPrimary || e.button !== 0) return;
-        pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: goal.yaw, pitch: goal.pitch, drag: false };
+        if (reading || e.button !== 0 || pointers.size >= 2) return;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 1) {
+            pressedId = e.target.dataset.memory;
+            dragged = false;
+            startTurn();
+        } else {
+            captureDrag();
+            gesture = { span: span(), distance: goal.distance };
+        }
     });
     listen(stage, 'pointermove', e => {
-        if (pointer?.id !== e.pointerId) return;
-        const x = e.clientX - pointer.x, y = e.clientY - pointer.y;
-        if (!pointer.drag && hypot(x, y) < 6) return;
-        if (!pointer.drag) stage.setPointerCapture(e.pointerId);
-        pointer.drag = true;
-        stage.classList.add('dream-dragging');
-        move({ yaw: pointer.yaw - x * .006, pitch: pointer.pitch + y * .006 });
+        const point = pointers.get(e.pointerId);
+        if (!point || reading) return;
+        point.x = e.clientX;
+        point.y = e.clientY;
+        if (pointers.size === 2) {
+            move({ distance: gesture.distance - Math.log2(span() / gesture.span) * initial.distance });
+            return;
+        }
+        const x = point.x - gesture.x, y = point.y - gesture.y;
+        if (!dragged) {
+            if (hypot(x, y) < 6) return;
+            captureDrag();
+        }
+        const turn = clamp(Math.PI / width, .0035, .009);
+        move({ yaw: gesture.yaw - x * turn, pitch: gesture.pitch + y * .004 });
     });
     const release = e => {
-        if (pointer?.id !== e.pointerId) return;
-        if (pointer.drag) holdClick = performance.now() + 260;
-        pointer = null;
+        if (!pointers.delete(e.pointerId)) return;
+        if (pointers.size) return startTurn();
+        gesture = null;
         stage.classList.remove('dream-dragging');
     };
-    listen(stage, 'pointerup', release);
-    listen(stage, 'pointercancel', release);
-    listen(stage, 'lostpointercapture', release);
+    listen(window, 'pointerup', release, { capture: true });
+    listen(window, 'pointercancel', release, { capture: true });
+    listen(stage, 'pointerleave', e => {
+        if (!stage.hasPointerCapture(e.pointerId)) release(e);
+    });
+    listen(stage, 'lostpointercapture', e => {
+        // Touch transfers implicit capture from the bubble to the stage when a drag starts.
+        if (e.target === stage) release(e);
+    });
     listen(stage, 'wheel', e => {
         if (reading) return;
         e.preventDefault();
-        move({ distance: goal.distance + Math.sign(e.deltaY) * .8 });
+        if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) move({ yaw: goal.yaw + e.deltaX * .004 });
+        else {
+            const pixels = e.deltaMode === 0 ? e.deltaY : e.deltaY * 32;
+            move({ distance: goal.distance + clamp(pixels * (e.ctrlKey ? .07 : .01), -2, 2) });
+        }
     }, { passive: false });
     listen(document, 'visibilitychange', () => document.hidden ? pause() : request());
     listen(quiet, 'change', request);
     listen(canvas, 'webglcontextlost', e => {
         e.preventDefault();
+        life.abort();
+        observer.disconnect();
         pause();
         onLoss();
     });
@@ -237,8 +383,14 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     size();
     return {
         inscription: gpu.lettering.choose,
-        copyCamera: () => ({ ...camera }),
-        restore(value) { reading = null; move(value); },
+        captionFor(id) { return gpu.lettering.choose(rows.get(id)?.caption); },
+        copyCamera: () => ({ ...goal, locatedId }),
+        restore({ locatedId: location, ...value }, focusId) {
+            reading = null;
+            move(value);
+            locatedId = location;
+            if (focusId) pendingFocus = { id: focusId, from: document.activeElement };
+        },
         aim,
         pulse() { pulse = 1; request(); },
         key(key) {
@@ -252,13 +404,13 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             else return false;
             return true;
         },
-        focusTarget(id) {
-            const button = buttons.find(item => item.dataset.memory === id && !item.hidden);
-            button?.focus({ preventScroll: true });
-            return !!button;
-        },
         add(batch, replace) {
-            if (replace) { cells.clear(); rows.clear(); gpu.lettering.reset(); }
+            candidates = null;
+            if (replace) {
+                cells.clear();
+                rows.clear();
+                gpu.lettering.reset();
+            }
             for (const source of batch) {
                 if (rows.has(source.id)) continue;
                 gpu.lettering.remember(source.id, source.caption);
@@ -267,9 +419,10 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
                 const key = xyz.join(',');
                 if (!cells.has(key)) cells.set(key, { center: xyz.map(n => (n + .5) * cellWidth), items: [] });
                 const row = { ...source, position: point, seed: .001 + hash(source.id, 1) * .998,
-                    alpha: 0, radius: .63 + .24 * Math.min(3.1, Math.log2(Math.max(1, source.count))) };
+                    alpha: 0, radius: 1 + .38 * Math.min(3.1, Math.log2(Math.max(1, source.count))) };
                 cells.get(key).items.push(row);
                 rows.set(row.id, row);
+                if (reading === row.id && width && height) aim(row.id, true);
             }
             request();
         },
@@ -284,6 +437,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         dispose() {
             life.abort();
             pause();
+            stage.classList.remove('dream-dragging');
             observer.disconnect();
             gpu.dispose();
             hits.replaceChildren();

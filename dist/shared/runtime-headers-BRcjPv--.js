@@ -1,0 +1,1 @@
+var t="9d2001dfe23b0054859c6c204685f7e031ecab439a6e2d8ab7021be009e19f70";function n(){const e=new URL(import.meta.url).pathname.match(/\/scripts\/extensions\/third-party\/([^/]+)\//);if(!e)throw new Error("无法确定小白盒安装目录");return{"X-LWB-Extension":decodeURIComponent(e[1]),"X-LWB-Runtime":t}}export{t as n,n as t};

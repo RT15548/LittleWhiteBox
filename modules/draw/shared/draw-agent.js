@@ -74,7 +74,6 @@ async function readAgentSettings(overrides = {}) {
 
 function assertCurrentPreset(rawSettings, normalizedSettings) {
     if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) return;
-    if (rawSettings.mainConfig) return;
     const requestedName = String(rawSettings.currentPresetName || '').trim();
     const rawPresets = rawSettings.presets;
     const hasRequestedPreset = rawPresets

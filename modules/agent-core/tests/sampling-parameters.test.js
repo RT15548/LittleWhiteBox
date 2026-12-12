@@ -113,7 +113,7 @@ test('main, delegate and presets persist independent sampling', () => {
     assert.equal(resolveActiveProviderConfig(config, { role: 'delegate' }).sampling.topP.value, 0.61);
     assert.equal(config.presets.A.sampling.topP.value, 0.42);
     config.presets.Main.sampling.topP.value = 0.7;
-    assert.equal(config.delegateConfig.sampling.topP.value, 0.61);
+    assert.equal(config.presets.Delegate.sampling.topP.value, 0.61);
     assert.equal(config.presets.A.sampling.topP.value, 0.42);
 });
 

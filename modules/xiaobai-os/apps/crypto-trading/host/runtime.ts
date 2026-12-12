@@ -1,10 +1,14 @@
 import type { XiaobaiOsAppActivationContext, XiaobaiOsAppRuntime } from '../../../types.js';
 import { available, liquidationPrice, pnl, project, returnOnEntryMargin } from '../../../domains/crypto-trading/ledger.js';
-import { amount, UNIT } from '../../../domains/crypto-trading/money.js';
+import { crossRuntime } from './cross-runtime.js';
+import { crossAccount, crossPositions, maintenance, marginFloor, ratio } from '../../../domains/crypto-trading/margin.js';
+import { cancelFor, closeOrder, touched, validateStops } from '../../../domains/crypto-trading/protection.js';
+import { amount, ceilDiv, max, mul, UNIT } from '../../../domains/crypto-trading/money.js';
 import { executeOrder, MakerQueue, validateOrder } from '../../../domains/crypto-trading/orders.js';
-import { RULES } from '../../../domains/crypto-trading/rules.js';
+import { CONTRACTS, RULES } from '../../../domains/crypto-trading/rules.js';
 import { isSymbol, SYMBOLS, symbolMap } from '../../../domains/crypto-trading/instruments.js';
-import type { Book, Event, Market, Order, Symbol, TradingData } from '../../../domains/crypto-trading/types.js';
+import type { Book, Event, Market, Marks, Order, Stops, Symbol, TradingData } from '../../../domains/crypto-trading/types.js';
+import type { Sample } from '../application/cross-recovery.js';
 import { applyRecoveryHistory, loadRecoveryHistory, markLiquidation, type RecoveryHistory, type RiskMark } from '../application/recovery.js';
 import type { TradingService } from '../application/service.js';
 import { COPY, errorText } from '../copy.js';
@@ -24,7 +28,8 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
     };
     const recoveryJobs: Partial<Record<Symbol, RecoveryJob>> = {}, historyRequests = new Set<Promise<void>>();
     let stopped = false;
-    type MatchedFill = { market: Market; symbol: Symbol; events: Event[]; before: Map<string, bigint>; marks: RiskMark[]; uncertain: boolean };
+    type ObservedMark = RiskMark & { sample: Sample };
+    type MatchedFill = { market: Market; symbol: Symbol; events: Event[]; before: Map<string, bigint>; marks: ObservedMark[]; uncertain: boolean };
     const unsettled = new Map<string, MatchedFill>();
     let fillRetry: ReturnType<typeof setTimeout> | undefined;
     const maker = new MakerQueue(), shadowBooks: Record<Market, Partial<Record<Symbol, Book>>> = { spot: {}, futures: {} };
@@ -35,9 +40,41 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
         if (data !== cachedData) { cachedData = data; cachedState = project(data); }
         return cachedState;
     }
+    const portfolio = crossRuntime(service, recovery, account, background, () => { emit(); idle(); }, (s, at, next) => {
+        completeThrough(s, { at, next, price: market.quotes.futures[s].mark });
+        matchingFrom.futures[s] = at; maker.reset('futures', s);
+    });
+    function marks(): Marks {
+        return symbolMap(s => amount(market.quotes.futures[s].mark));
+    }
+    // Gate delivers a frame synchronously. Share same-time rows, then detach the
+    // snapshots before later messages can change a queued mark or a fill retry.
+    const frameSamples = new Map<number, Sample>();
+    function captureSample(at: number): Sample {
+        const sample: Sample = frameSamples.get(at) ?? { at, marks: {}, next: {} };
+        for (const symbol of SYMBOLS) {
+            const quote = market.quotes.futures[symbol];
+            if (!quote.markAt || quote.markAt > at || at - quote.markAt > RULES.quoteLifetime) { continue; }
+            sample.marks[symbol] = amount(quote.mark);
+            sample.next[symbol] = quote.fundingAt;
+        }
+        if (!frameSamples.size) { queueMicrotask(() => frameSamples.clear()); }
+        frameSamples.set(at, sample);
+        return sample;
+    }
+    function poolReady(now = Date.now()) {
+        return !portfolio.busy() && crossPositions(account()).every(p => {
+            const q = market.quotes.futures[p.symbol];
+            return q.markAt && now - q.markAt <= RULES.quoteLifetime && !restoreNeeded[p.symbol]
+                && !unsettled.has('futures:' + p.symbol) && (!fundingDue[p.symbol] || now < fundingDue[p.symbol]);
+        });
+    }
     function checkpoint(events: Event[], symbol: Symbol, at: number, id: string): Event[] {
         if (events.some(e => e.kind === 'fill')) {
-            events.push({ kind: 'check', symbol, id: `${id}:mark`, at, price: market.quotes.futures[symbol].mark, nextFunding: fundingDue[symbol] });
+            for (const s of new Set([symbol, ...crossPositions(account()).map(p => p.symbol)])) {
+                if (s !== symbol && !poolReady()) { continue; }
+                events.push({ kind: 'check', symbol: s, id: id + ':mark:' + s, at, price: market.quotes.futures[s].mark, nextFunding: fundingDue[s] });
+            }
         }
         return events;
     }
@@ -86,21 +123,32 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
     }
     function view(): TradingView {
         const data = service.data(), state = account(), free = available(state), positions: Partial<Record<Symbol, PositionView>> = {};
+        const cross = crossPositions(state);
+        const pool = poolReady() ? crossAccount(state, marks()) : null;
         let equity: bigint | null = state.futuresUsdt;
         for (const symbol of SYMBOLS) {
             const p = state.positions[symbol]; if (!p) { continue; }
             const quote = market.quotes.futures[symbol], mark = amount(quote.mark);
             const unrealized = quote.markAt && mark > 0n ? pnl(p, mark) : null;
             equity = equity !== null && unrealized !== null ? equity + p.margin + unrealized : null;
-            positions[symbol] = { symbol, side: p.side, quantity: p.quantity.toString(), entry: (p.basis * UNIT / p.quantity).toString(),
-                margin: p.margin.toString(), basis: p.basis.toString(), leverage: p.leverage, pnl: unrealized?.toString() ?? null,
-                roe: unrealized === null ? null : returnOnEntryMargin(unrealized, p.basis, p.leverage)?.toString() ?? null, liquidation: liquidationPrice(p).toString() };
+            const shared = p.mode === 'cross';
+            const margin = shared && mark ? ceilDiv(mul(p.quantity, mark), BigInt(p.leverage)) : p.margin;
+            const estimate = shared ? pool && cross.length === 1 ? { ...p, margin: pool.equity - (unrealized ?? 0n) } : null : p;
+            positions[symbol] = { symbol, mode: p.mode, stops: p.stops, trigger: p.trigger, openedAt: p.openedAt,
+                removable: (!shared && mark ? max(0n, p.margin - marginFloor(p, mark, p.leverage)) : 0n).toString(),
+                ratio: shared ? pool && ratio(pool.equity - pool.frozen, pool.required)
+                    : unrealized === null ? null : ratio(p.margin + unrealized, maintenance(p, mark)),
+                side: p.side, quantity: p.quantity.toString(), entry: (p.basis * UNIT / p.quantity).toString(),
+                margin: margin.toString(), basis: p.basis.toString(), leverage: p.leverage, pnl: unrealized?.toString() ?? null,
+                roe: unrealized === null ? null : returnOnEntryMargin(unrealized, p.basis, p.leverage)?.toString() ?? null, liquidation: estimate ? liquidationPrice(estimate).toString() : null };
         }
         return { payments: payments.view(state), revision: data.events.length, ready: initialized && !loading, status: service.files.getFileState(),
             message: (unsettled.size ? COPY.fillPending : fault) || (loading ? COPY.loading : ''), recovery: structuredClone(recovery), wallet: service.economy.getPlayerBalance(),
             usdt: state.spotUsdt.toString(), assets: symbolMap(s => state.assets[s].toString()), futures: state.futuresUsdt.toString(),
             totalFutures: equity?.toString() ?? null, feeTotal: state.fees.toString(),
-            free: { usdt: free.usdt.toString(), assets: symbolMap(s => free.assets[s].toString()), futures: free.futures.toString(), closable: symbolMap(s => free.closable[s].toString()) },
+            cross: pool && { count: cross.length, free: max(0n, pool.free).toString(), equity: pool.equity.toString(),
+                ratio: ratio(pool.equity - pool.frozen, pool.required) },
+            free: { usdt: free.usdt.toString(), assets: symbolMap(s => free.assets[s].toString()), futures: (pool?.transferable ?? 0n).toString(), closable: symbolMap(s => free.closable[s].toString()) },
             positions, orders: state.orders.map(o => ({ ...o, remaining: o.remaining.toString() })),
             receipts: state.receipts.slice(-100).reverse(), quotes: structuredClone(market.quotes),
             books: structuredClone(market.books), specifications: structuredClone(market.specifications), chart: structuredClone(market.chart) };
@@ -185,7 +233,7 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
         }
         emit(); idle();
     }
-    async function settleMark(symbol: Symbol, mark: RiskMark) {
+    async function settleMark(symbol: Symbol, mark: ObservedMark) {
         if (stopped || !initialized) { return; }
         const batch = unsettled.get('futures:' + symbol);
         if (batch) { batch.marks.push(mark); return; }
@@ -198,11 +246,20 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
             return;
         }
         if (!p) { completeThrough(symbol, mark); return; }
+        if (p.mode === 'cross') {
+            const active = crossPositions(state);
+            const recover = active.some(pos => restoreNeeded[pos.symbol] || (fundingDue[pos.symbol] > 0 && at >= fundingDue[pos.symbol]))
+                || at - processedMark[symbol] > RULES.quoteLifetime;
+            if (active.some(pos => !mark.sample.marks[pos.symbol] || unsettled.has('futures:' + pos.symbol))) { return; }
+            await portfolio.observe(mark.sample, recover);
+            if (!portfolio.busy()) { completeThrough(symbol, mark); }
+            return;
+        }
         if (restoreNeeded[symbol] || needsHistory({ at: processedMark[symbol], next: fundingDue[symbol] }, mark)) {
             const created = newRecovery([mark]);
             recoveryJobs[symbol] = created; fetchRecovery(symbol, created); return;
         }
-        if (markLiquidation(symbol, p, mark) || at - (state.checks[symbol]?.at ?? 0) >= 60_000) {
+        if (markLiquidation(symbol, p, mark) || touched(p, amount(mark.price)) || at - (state.checks[symbol]?.at ?? 0) >= 60_000) {
             const history = { start: state.checks[symbol]?.at ?? 0, funding: [], bars: [] };
             const live = newRecovery([mark]);
             live.loaded = { target: mark, history };
@@ -219,6 +276,22 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
         if (amount(quote.mark) <= 0n || at - quote.markAt > RULES.quoteLifetime) { throw new Error('trade_stale'); }
         if (recoveryJobs[symbol] || status.failed || status.recovering || (restoreNeeded[symbol] && account().positions[symbol])
             || (account().positions[symbol] && fundingDue[symbol] > 0 && at >= fundingDue[symbol])) { throw new Error('trade_recovery'); }
+    }
+    async function exitTriggered(symbol: Symbol) {
+        const p = account().positions[symbol], spec = market.specifications.futures[symbol], book = shadowBooks.futures[symbol];
+        if (!p?.trigger || !spec || !book || stopped || recoveryJobs[symbol] || (p.mode === 'cross' && !poolReady())) { return; }
+        const now = Date.now(), q = market.quotes.futures[symbol];
+        if (!q.markAt || now - q.markAt > RULES.quoteLifetime || now - book.at > RULES.quoteLifetime || restoreNeeded[symbol]) { return; }
+        const price = (p.side === 'buy' ? book.bids : book.asks)[0]?.[0];
+        if (!price) { return; }
+        const id = 'trigger:' + symbol + ':' + p.openedAt + ':' + book.sequence;
+        const order = closeOrder(p, now, id, price, p.trigger);
+        const candidate = structuredClone(book);
+        const events = executeOrder(service.data(), order, candidate, spec);
+        if (!events.some(e => e.kind === 'fill')) { return; }
+        await service.commit(id, () => checkpoint(events, symbol, now, id));
+        if (shadowBooks.futures[symbol]?.sequence === book.sequence) { shadowBooks.futures[symbol] = candidate; }
+        emit(); idle();
     }
     // Only account access joins the market queue; CF requests never hold it.
     const payments = createPayments({ ...service,
@@ -238,6 +311,9 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
             }
             if (old?.sequence === book.sequence) { old.at = book.at; }
             else { shadowBooks[book.market][book.symbol] = structuredClone(book); }
+            if (book.market === 'futures' && account().positions[book.symbol]?.trigger) {
+                background(() => exitTriggered(book.symbol));
+            }
         }, changed: emit,
         trade(trade) {
             if (!initialized || !account().orders.some(o => o.market === trade.market && o.symbol === trade.symbol)) { return; }
@@ -250,7 +326,8 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
                 if (trade.at < matchingFrom[trade.market][trade.symbol]) { return; }
                 if (trade.market === 'futures') {
                     const status = recovery[trade.symbol], quote = market.quotes.futures[trade.symbol];
-                    if (!quote.markAt || Date.now() - quote.markAt > RULES.quoteLifetime || recoveryJobs[trade.symbol]
+                    if ((!poolReady() && account().orders.some(o => o.symbol === trade.symbol && o.market === 'futures' && (o.intent === 'open' || o.mode === 'cross')))
+                        || !quote.markAt || Date.now() - quote.markAt > RULES.quoteLifetime || recoveryJobs[trade.symbol]
                         || status.failed || status.recovering
                         || (account().positions[trade.symbol] && (restoreNeeded[trade.symbol]
                             || fundingDue[trade.symbol] > 0 && trade.at >= fundingDue[trade.symbol]))) { return; }
@@ -276,8 +353,12 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
             // Capture contemporaneous execution evidence before an async write or history request.
             const quotedAt = book?.eventAt ?? book?.at ?? 0;
             const fresh = book && now - book.at <= RULES.quoteLifetime && quotedAt <= at && at - quotedAt <= RULES.quoteLifetime;
-            const mark = { price, at, next, bid: fresh ? book.bids[0]?.[0] : undefined, ask: fresh ? book.asks[0]?.[0] : undefined };
-            background(() => settleMark(symbol, mark));
+            const mark = { price, at, next, sample: captureSample(at),
+                bid: fresh ? book.bids[0]?.[0] : undefined, ask: fresh ? book.asks[0]?.[0] : undefined };
+            background(async () => {
+                await settleMark(symbol, mark);
+                if (account().positions[symbol]?.trigger) { await exitTriggered(symbol); }
+            });
         },
         disconnected(which) {
             shadowBooks[which] = {}; maker.reset(which); emit();
@@ -307,7 +388,7 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
             if (Object.keys(state.positions).length || state.orders.length) { market.start(); }
         },
         async stopBackground() {
-            stopped = true;
+            stopped = true; portfolio.stop();
             clearTimeout(fillRetry); fillRetry = undefined;
             for (const s of SYMBOLS) { clearRecovery(s); restoreNeeded[s] = true; processedMark[s] = 0; fundingDue[s] = 0; }
             market.stop(); maker.reset(); shadowBooks.spot = {}; shadowBooks.futures = {};
@@ -345,16 +426,18 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
                     for (const s of SYMBOLS) {
                         const job = recoveryJobs[s]; if (job && !job.running) { job.retryAt = 0; fetchRecovery(s, job); }
                     }
-                    market.retry(); return view();
+                    portfolio.retry(); market.retry(); return view();
                 }
                 const id = String(payload.actionId ?? '');
                 if (!/^[a-zA-Z0-9:_-]{8,180}$/.test(id)) { throw new Error('trade_amount'); }
                 if (type === 'crypto-trading/exchange') { await service.exchange(id, Number(payload.coins), guard); }
                 else if (type === 'crypto-trading/transfer') {
-                    await service.transfer(id, String(payload.quantity), guard);
+                    if (amount(String(payload.quantity)) < 0n && !poolReady()) { throw new Error('trade_recovery'); }
+                    await service.transfer(id, String(payload.quantity), guard, marks());
                 } else if (type === 'crypto-trading/resume') {
                     const symbol = payload.symbol;
                     if (!isSymbol(symbol) || !recovery[symbol].missingHistory) { throw new Error('trade_recovery'); }
+                    if (account().positions[symbol]?.mode === 'cross') { await portfolio.resume(symbol, guard); return view(); }
                     const job = recoveryJobs[symbol]!, loaded = job.loaded!;
                     if (Date.now() - job.samples.at(-1)!.at > RULES.quoteLifetime) { throw new Error('trade_stale'); }
                     if (job.unconfirmed) { throw new Error('trade_unconfirmed'); }
@@ -367,6 +450,36 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
                     if (batch) { await retryFill(batch); }
                     await service.commit(id, data => project(data).orders.some(o => o.id === payload.orderId)
                         ? [{ kind: 'cancel', id, at: Date.now(), orderId: String(payload.orderId), reason: 'user' }] : [], guard);
+                } else if (type === 'crypto-trading/adjust' || type === 'crypto-trading/protect') {
+                    const symbol = payload.symbol;
+                    if (!isSymbol(symbol)) { throw new Error('trade_amount'); }
+                    await service.commit(id, data => {
+                        const state = project(data), p = state.positions[symbol], at = Date.now();
+                        assertFuturesReady(symbol, at);
+                        if (p?.mode === 'cross' && !poolReady(at)) { throw new Error('trade_recovery'); }
+                        if (!p || p.trigger || p.openedAt !== payload.openedAt) { throw new Error('trade_position'); }
+                        const prices = marks(), mark = prices[symbol]!;
+                        const check: Event = { kind: 'check', symbol, id: id + ':mark', price: String(mark), at, nextFunding: fundingDue[symbol] };
+                        if (type === 'crypto-trading/protect') {
+                            const stops = payload.stops as Stops;
+                            validateStops(stops, p.side, mark);
+                            return [{ kind: 'protect', id, at, symbol, stops }, check];
+                        }
+                        if (!poolReady(at)) { throw new Error('trade_recovery'); }
+                        const leverage = Number(payload.leverage), change = amount(String(payload.change));
+                        if (!Number.isInteger(leverage) || leverage < 1 || leverage > CONTRACTS[symbol].maxLeverage) { throw new Error('trade_leverage'); }
+                        if (leverage !== p.leverage && state.orders.some(o => o.market === 'futures' && o.symbol === symbol && o.intent === 'open')) {
+                            throw new Error('trade_pending_order');
+                        }
+                        const pool = crossAccount(state, prices);
+                        if (p.mode === 'isolated') {
+                            if (change > pool.transferable || (change < 0n || leverage < p.leverage) && p.margin + change < marginFloor(p, mark, leverage)) { throw new Error('trade_balance'); }
+                        } else {
+                            p.leverage = leverage;
+                            if (change || crossAccount(state, prices).free < 0n) { throw new Error('trade_balance'); }
+                        }
+                        return [{ kind: 'adjust', id, at, symbol, leverage, change: String(change) }, check];
+                    }, guard);
                 } else if (type === 'crypto-trading/order') {
                     const which = payload.market, symbol = payload.symbol;
                     if (!isSymbol(symbol) || (which !== 'spot' && which !== 'futures')) { throw new Error('trade_amount'); }
@@ -381,10 +494,28 @@ export function createTradingRuntime(service: TradingService): XiaobaiOsAppRunti
                         type: payload.type as Order['type'], price: String(payload.price), quantity: String(payload.quantity), leverage: Number(payload.leverage) };
                     if (order.type === 'market') { order.price = (order.side === 'buy' ? candidate.asks : candidate.bids)[0]?.[0] ?? '0'; }
                     await service.commit(id, data => {
-                        if (which === 'futures') { assertFuturesReady(symbol, Date.now()); }
-                        validateOrder(data, order, spec, candidate, Date.now());
+                        let prefix: Event[] = [];
+                        if (which === 'futures') {
+                            assertFuturesReady(symbol, Date.now());
+                            const state = project(data), p = state.positions[symbol];
+                            if (p?.trigger || (payload.openedAt !== undefined && payload.openedAt !== (p?.openedAt ?? null))) { throw new Error('trade_position'); }
+                            if (payload.mode !== 'isolated' && payload.mode !== 'cross') { throw new Error('trade_direction'); }
+                            order.mode = payload.mode;
+                            if ((order.mode === 'cross' || order.intent === 'open') && !poolReady()) { throw new Error('trade_recovery'); }
+                            if (order.intent === 'open' && payload.stops) {
+                                order.stops = payload.stops as Stops;
+                                validateStops(order.stops, order.side, amount(order.price));
+                            }
+                            if (payload.closeAll && order.intent === 'close' && order.type === 'market' && p) {
+                                if (order.quantity !== String(p.quantity)) { throw new Error('trade_position'); }
+                                prefix = cancelFor(state, id, at, o => o.symbol === symbol && o.intent === 'close');
+                                order.reason = 'closeAll';
+                            }
+                        }
+                        const current = prefix.length ? { ...data, events: [...data.events, ...prefix] } : data;
+                        validateOrder(current, order, spec, candidate, Date.now(), marks());
                         const budget = which === 'futures' && order.intent === 'open' && payload.marginBudget !== undefined ? amount(String(payload.marginBudget)) : undefined;
-                        const events = executeOrder(data, order, candidate, spec, budget);
+                        const events = [...prefix, ...executeOrder(current, order, candidate, spec, budget, marks())];
                         return which === 'futures' ? checkpoint(events, symbol, at, id) : events;
                     }, guard);
                     if (shadowBooks[which][symbol]?.sequence === candidate.sequence) { shadowBooks[which][symbol] = candidate; }

@@ -50,7 +50,7 @@ async function fixture(t) {
     const barrier = () => call('cancel', { actionId: 'barrier:' + createStorageId(), orderId: 'absent' });
     async function open(symbol = 'BTCUSDT', next) {
         mark(symbol, prices[symbol], next); depth(symbol); await barrier();
-        return call('order', { actionId: 'open:' + createStorageId(), symbol, market: 'futures', type: 'market',
+        return call('order', { actionId: 'open:' + createStorageId(), symbol, market: 'futures', mode: 'isolated', type: 'market',
             side: 'buy', intent: 'open', leverage: 5, price: u(prices[symbol]), quantity: u(symbol === 'BTCUSDT' ? '0.001' : '0.01') });
     }
     async function until(predicate) {
@@ -61,6 +61,172 @@ async function fixture(t) {
         now: () => now, advance: ms => { now += ms; }, state: () => project(service.data()) };
 }
 
+async function crossFixture(t) {
+    const f = await fixture(t);
+    await f.call('transfer', { actionId: 'margin:cross', quantity: u(70) });
+    async function open(symbol, quantity, extra = {}) {
+        f.mark(symbol); f.depth(symbol); await f.barrier();
+        return f.call('order', { actionId: 'cross:' + symbol, symbol, market: 'futures', mode: 'cross', type: 'market',
+            side: 'buy', intent: 'open', leverage: 20, quantity: u(quantity), ...extra });
+    }
+    return { ...f, open };
+}
+
+test('cross gains support another symbol but cannot be withdrawn; group liquidation spares isolated collateral', async t => {
+    const f = await crossFixture(t);
+    await f.open('LTCUSDT', '1', { mode: 'isolated' });
+    const first = await f.open('BTCUSDT', '0.01');
+    f.advance(1000); f.mark('BTCUSDT', '60000');
+    const win = await f.barrier();
+    assert.ok(BigInt(win.cross.free) > BigInt(first.cross.free));
+    await assert.rejects(f.call('transfer', { actionId: 'withdraw:gain', quantity: u(-75) }), /trade_balance/);
+    await f.open('ETHUSDT', '0.1');
+    f.advance(1000); f.mark('ETHUSDT', '1200');
+    const hedged = await f.barrier();
+    assert.equal(hedged.positions.BTCUSDT.liquidation, null);
+    assert.equal(hedged.positions.ETHUSDT.ratio, hedged.positions.BTCUSDT.ratio);
+    f.advance(1000); f.mark('BTCUSDT', '50000');
+    const end = await f.barrier();
+    assert.deepEqual(Object.keys(end.positions), ['LTCUSDT']);
+    assert.equal(end.futures, '0');
+    assert.equal(end.usdt, u(30));
+    assert.equal(f.service.data().events.filter(e => e.kind === 'clear').length, 1);
+    assert.equal(project(f.h.document().partitions[CRYPTO_PARTITION.key]).positions.LTCUSDT.margin, units('4'));
+});
+
+test('a delayed wallet save cannot mix earlier ETH marks with a later BTC drop', async t => {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01');
+    await f.open('ETHUSDT', '0.1');
+    const entered = gate(), release = gate();
+    const replace = f.h.storage.replace;
+    t.mock.method(f.h.storage, 'replace', async (name, candidate) => {
+        entered.resolve();
+        await release.promise;
+        return replace(name, candidate);
+    });
+    const saving = f.call('exchange', { actionId: 'wallet:during-marks', coins: -1 });
+    await entered.promise;
+    try {
+        f.advance(100); f.mark('ETHUSDT', '2000');
+        f.advance(100); f.mark('ETHUSDT', '3000');
+        f.advance(100); f.mark('BTCUSDT', '42000');
+    } finally { release.resolve(); }
+    await saving;
+    const end = await f.barrier();
+    assert.equal(end.cross.count, 2);
+    assert.equal(end.cross.equity, u('89.65'));
+    assert.equal(f.service.data().events.some(e => e.kind === 'clear'), false);
+});
+
+test('same-time prices in one Gate frame are valued together even when the losing leg arrives first', async t => {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01');
+    await f.open('ETHUSDT', '0.1');
+    f.advance(1000);
+    pushGate(f.socket('fx-ws.'), 'tickers', [
+        gateTickerRow('BTCUSDT', '42000', f.now()),
+        gateTickerRow('ETHUSDT', '3000', f.now()),
+    ]);
+    const end = await f.barrier();
+    assert.equal(end.cross.count, 2);
+    assert.equal(end.cross.equity, u('89.65'));
+});
+
+async function exhaustCrossPool(t, laterDeposit) {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01', { stops: { stopLoss: u(46000) } });
+    await f.open('ETHUSDT', '0.1', { stops: { stopLoss: u(1600) } });
+    f.hooks.history = async url => {
+        if (!url.pathname.endsWith('/candlesticks')) { return []; }
+        const btc = url.searchParams.get('contract').includes('BTC');
+        const open = btc ? '50000' : '2000';
+        return fullMarkMinutes(url).map(c => ({ ...c, o: open, h: open, l: btc ? '45500' : '1550', c: open }));
+    };
+    f.advance(150000);
+    if (laterDeposit) { await f.call('transfer', { actionId: 'deposit:after-stops', quantity: u(laterDeposit) }); }
+    f.mark(); f.mark('ETHUSDT');
+    const end = await f.until(v => !v.recovery.BTCUSDT.recovering);
+    assert.equal(end.recovery.BTCUSDT.failed, false);
+    assert.deepEqual(end.positions, {});
+    assert.equal(end.futures, u(laterDeposit));
+    const saved = project(f.h.document().partitions[CRYPTO_PARTITION.key]);
+    assert.equal(saved.receipts.filter(r => r.reason === 'stopLoss').length, 1);
+    assert.equal(saved.receipts.filter(r => r.kind === 'liquidate').length, 1);
+}
+
+test('offline stops that exhaust the cross pool settle once', t => exhaustCrossPool(t, 0));
+test('offline stops that exhaust the cross pool spare a later deposit', t => exhaustCrossPool(t, 20));
+
+test('an isolated live stop awaiting depth still liquidates on a later buffered mark before a rebound', async t => {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01', { mode: 'isolated', stops: { stopLoss: u(49000) } });
+    const entered = gate(), release = gate();
+    f.hooks.history = async () => { entered.resolve(); await release.promise; return []; };
+    f.advance(6000); f.mark(); await entered.promise;
+    try {
+        f.advance(1000); f.mark('BTCUSDT', '48800'); await f.barrier();
+        f.advance(1000); f.mark('BTCUSDT', '44000'); await f.barrier();
+        f.advance(1000); f.mark(); await f.barrier();
+    } finally { release.resolve(); }
+    const end = await f.until(v => !v.recovery.BTCUSDT.recovering);
+    assert.equal(end.recovery.BTCUSDT.failed, false);
+    assert.equal(end.positions.BTCUSDT, undefined);
+    assert.deepEqual(end.receipts.filter(r => r.kind === 'liquidate').map(r => r.price), [u(44000)]);
+    assert.equal(f.service.data().events.filter(e => e.kind === 'trigger').length, 1);
+});
+
+test('isolated adjustments conserve cash and partial close retains a single protective exit', async t => {
+    const f = await crossFixture(t);
+    const start = await f.open('BTCUSDT', '0.01', { mode: 'isolated', stops: { takeProfit: u(52000), stopLoss: u(49000) } });
+    const p = start.positions.BTCUSDT;
+    const params = { symbol: p.symbol, openedAt: p.openedAt };
+    for (const [change, leverage] of [[25, 10], [0, 20], [-20, 20]]) {
+        const result = await f.call('adjust', { ...params, actionId: 'adjust:' + change, change: u(change), leverage });
+        assert.equal(BigInt(result.futures) + BigInt(result.positions.BTCUSDT.margin), units('69.75'));
+    }
+    await f.call('order', { ...params, actionId: 'manual:half', market: 'futures', mode: 'isolated', type: 'market',
+        side: 'sell', intent: 'close', leverage: 20, quantity: u('0.005') });
+    f.advance(1000); f.depth('BTCUSDT', 'futures', '48901'); f.mark('BTCUSDT', '48900'); await f.barrier();
+    f.advance(1000); f.mark('BTCUSDT', '53000');
+    const end = await f.barrier();
+    assert.equal(end.positions.BTCUSDT, undefined);
+    assert.deepEqual(end.receipts.filter(r => r.reason).map(r => [r.reason, r.quantity]), [['stopLoss', u('0.005')]]);
+});
+
+test('offline cross valuation does not combine different intraminute lows or spend a later deposit', async t => {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01'); await f.open('ETHUSDT', '0.1');
+    let breach = false;
+    f.hooks.history = async url => {
+        if (!url.pathname.endsWith('/candlesticks')) { return []; }
+        const btc = url.searchParams.get('contract').includes('BTC');
+        const opening = btc ? '50000' : '2000';
+        return fullMarkMinutes(url).map(c => ({ ...c, h: opening, o: opening,
+            l: btc ? '40000' : '1500', c: btc && breach ? '42000' : opening }));
+    };
+    f.advance(150000); f.mark(); f.mark('ETHUSDT');
+    const safe = await f.until(v => v.cross?.count === 2 && !v.recovery.BTCUSDT.recovering);
+    assert.equal(safe.futures, u('69.65'));
+    breach = true; f.advance(150000);
+    await f.call('transfer', { actionId: 'deposit:late', quantity: u(20) });
+    f.mark(); f.mark('ETHUSDT');
+    const end = await f.until(v => !v.positions.BTCUSDT);
+    assert.equal(end.futures, u(20));
+    assert.equal(end.positions.ETHUSDT, undefined);
+});
+
+test('cross history resolves a double touch once at stop-loss and survives a later rebound', async t => {
+    const f = await crossFixture(t);
+    await f.open('BTCUSDT', '0.01', { stops: { takeProfit: u(51000), stopLoss: u(49000) } });
+    f.hooks.history = async url => url.pathname.endsWith('/candlesticks')
+        ? fullMarkMinutes(url).map(c => ({ ...c, h: '52000', l: '48000' })) : [];
+    f.advance(150000); f.mark('BTCUSDT', '52000');
+    const result = await f.until(v => !v.positions.BTCUSDT);
+    assert.deepEqual(result.receipts.filter(r => r.reason).map(r => [r.reason, r.price, r.offline]), [['stopLoss', u(49000), true]]);
+    assert.equal(f.state().orders.length, 0);
+});
+
 for (const side of ['buy', 'sell']) {
     test('100x ' + side + ': mark, return on margin, equity and partial-close receipts reconcile to the saved wallet', async t => {
         const f = await fixture(t);
@@ -68,7 +234,7 @@ for (const side of ['buy', 'sell']) {
         const long = side === 'buy', symbol = 'BTCUSDT', closeSide = long ? 'sell' : 'buy';
         const entry = 50000, exit = long ? 50500 : 49500;
         f.mark(symbol, String(entry)); f.depth(symbol, 'futures', String(long ? entry : entry + 1));
-        const order = (id, direction, intent, quantity) => f.call('order', { actionId: id, symbol, market: 'futures',
+        const order = (id, direction, intent, quantity) => f.call('order', { actionId: id, symbol, market: 'futures', mode: 'isolated',
             type: 'market', side: direction, intent, leverage: 100, price: u(entry), quantity: u(quantity),
             ...(intent === 'open' && { marginBudget: u(10) }) });
         const opened = await order('open:100x', side, 'open', '0.02');
@@ -342,7 +508,7 @@ for (const mode of ['rejected', 'unknown', 'accepted-without-reply']) {
 test('a pending maker open settles its captured risk mark before a later rebound or cancellation', async t => {
     const f = await fixture(t); await f.call('transfer', { actionId: 'margin:seed', quantity: u(60) });
     f.depth(); f.mark(); await f.barrier();
-    await f.call('order', { actionId: 'maker:open', symbol: 'BTCUSDT', market: 'futures', type: 'limit',
+    await f.call('order', { actionId: 'maker:open', symbol: 'BTCUSDT', market: 'futures', mode: 'isolated', type: 'limit',
         side: 'buy', intent: 'open', leverage: 5, price: u(49000), quantity: u('0.001') });
     f.h.state.mode = 'rejected'; f.advance(1);
     pushGate(f.socket('fx-ws.'), 'trades', [{ id: 501, contract: 'BTC_USDT', price: '49000', size: -10, create_time_ms: f.now() }]);

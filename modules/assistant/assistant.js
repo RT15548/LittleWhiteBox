@@ -1,5 +1,5 @@
 import { normalizeWebSettings } from '../agent-core/web/settings.js';
-import { isAgentApiRole } from '../agent-core/api-roles.js';
+import { isAgentApiRole, rolePreset } from '../agent-core/api-roles.js';
 import { TOOL_RESULT_PAGE_CHARS } from '../agent-core/runtime/tool-result-pages.js';
 import { tryParseJson } from '../../shared/common/json-candidate.js';
 import { getRequestHeaders } from "../../../../../../script.js";
@@ -272,7 +272,7 @@ function getAssistantSettings() {
 
 function buildRuntimeConfig() {
     const settings = getAssistantSettings();
-    const currentPreset = settings.mainConfig;
+    const currentPreset = rolePreset(settings);
     return {
         ...currentPreset,
         configVersion: CONFIG_VERSION,
@@ -280,10 +280,6 @@ function buildRuntimeConfig() {
         provider: currentPreset.provider || 'openai-compatible',
         workspaceFileName: settings.workspaceFileName || DEFAULT_WORKSPACE_FILE,
         currentPresetName: settings.currentPresetName,
-        mainConfig: currentPreset,
-        delegateConfig: settings.delegateConfig,
-        delegateConfigured: settings.delegateConfigured,
-        logisticsConfig: settings.logisticsConfig,
         compactionApi: settings.compactionApi,
         executionApis: settings.executionApis,
         logisticsPresetName: settings.logisticsPresetName,

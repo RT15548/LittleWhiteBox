@@ -3,7 +3,8 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 import { mergeAbortSignals } from '../../../shared/common/abort-utils.js';
 import { isGenerating } from '../../../shared/common/sillytavern-generation-state.js';
 import { waitForAfterAiReady } from '../../../core/after-ai-gate.js';
-import { captureReplyVersion, trackSwipeDeletion } from '../shared/reply-version.js';
+import { trackSwipeDeletion } from '../shared/reply-version.js';
+import { createReplyTasks } from './runtime/reply-tasks.js';
 import { createSettlementService } from './runtime/service.js';
 import { createHostAdapter, state3Context as getContext, inGroup, latestUserIndex, type ChatMessage } from './runtime/host.js';
 import { compileDefinition } from './definition/compile.js';
@@ -38,13 +39,12 @@ export function initState3() {
     let resultMessage: ChatMessage | undefined;
     let beforeResult: Success | undefined;
     let swipeRecovery: MutationObserver | undefined;
-    let pendingGeneration: { chat: ChatMessage[]; message?: ChatMessage; sameVersion?: () => boolean; waiting: boolean; replacement?: ChatMessage; length: number } | undefined;
     let lifecycle = new AbortController(), selectedMode = state3Selected();
     let newChat: { chat: ChatMessage[]; metadata: object } | undefined;
     let openingWork: { epoch: AbortController; promise: Promise<Result | undefined> } | undefined;
     let resultSequence = 0;
-    const adapter = createHostAdapter();
-    const topology = new MutationObserver(() => { if (adapter.rememberOrder()) {refresh();} });
+    const adapter = createHostAdapter({ confirmed: () => replies.confirmed() });
+    const topology = new MutationObserver(() => { if (adapter.rememberOrder()) {replies.checkIdle(); refresh();} });
     const chatElement = document.getElementById('chat');
     if (chatElement) {topology.observe(chatElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['mesid'] });}
     const extensionHost = { authorize: assertExtensionTrust, requestAuthorization: authorizeExtensions, context: getContext, passage: (index: number) => getContext().chat[index]?.mes || '' };
@@ -54,7 +54,12 @@ export function initState3() {
         observeBackgroundTask(handled, { source: import.meta.url, operation: 'state3' });
         return handled;
     };
-    function available() { lifecycle.signal.throwIfAborted(); if (!state3Selected()) {reject('not-enabled');} if (isGenerating() || openingWork?.epoch === lifecycle || !openingReady()) {reject('commit-busy');} }
+    function available(queued = false) {
+        lifecycle.signal.throwIfAborted();
+        if (!state3Selected()) {reject('not-enabled');}
+        if (queued && isGenerating()) {reject('context-busy');}
+        if (isGenerating() || openingWork?.epoch === lifecycle || !openingReady()) {reject('commit-busy');}
+    }
     const owned = <T extends RunOptions>(options?: T) => ({ ...options, signal: mergeAbortSignals(lifecycle.signal, options?.signal)! });
     async function syncProjection() {
         if (lifecycle.signal.aborted) {return;}
@@ -78,7 +83,9 @@ export function initState3() {
         let result: Result;
         try { result = await promise; }
         catch (error) { result = { ok: false, diagnostics: [diagnostic(error)] }; }
-        if (current()) {
+        if (epoch === lifecycle && target) {replies.complete(ctx.chat.indexOf(target), result);}
+        const interrupted = !result.ok && result.diagnostics[0]?.code === 'context-busy' && replies.executing;
+        if (current() && !interrupted) {
             lastResult = result; resultMessage = target; await syncProjection();
             if (!current()) {return result;}
             if (result.ok && result.receipt?.beforeUpdate) {beforeResult = result;}
@@ -94,12 +101,23 @@ export function initState3() {
     };
     const stopRulesSaved = onRulesSaved(rulesChanged);
     const reloadRules = createRuleRefresh({ current: currentCard, read: readCharacter, changed: rulesChanged });
-    const updater = createState3Updater({ service, adapter, available, changed: () => { refresh(); afterGeneration(); }, rewound: async () => {
+    const replies: ReturnType<typeof createReplyTasks> = createReplyTasks({
+        context: getContext,
+        enabled: () => state3Selected() && !inGroup(getContext()) && Boolean(getContext().chatMetadata[CHAT_KEY])
+            && readSettings().auto && adapter.bundle().definition.updates.includes('after'),
+        busy: () => updater.status().busy,
+        retryIndex: () => updater.status().retryIndex,
+        idle: signal => waitForAfterAiReady(String(getContext().chatId), signal),
+        run: (index, signal): Promise<Result> => retain(updater.update({ stage: 'after', index, signal, queued: true }), index),
+        refresh,
+        observe: work => observeBackgroundTask(report(work), { source: import.meta.url, operation: 'afterGeneration' }),
+    });
+    const updater = createState3Updater({ service, adapter, available, track: replies.track, sent: replies.sent, changed: () => { refresh(); replies.wake(); }, rewound: async () => {
         lastResult = undefined; resultMessage = undefined; beforeResult = undefined;
         await syncProjection(); refresh();
     } });
-    const before = createBeforeGeneration({ adapter, service, updater, retain, refresh, report, ready: openingReady });
-    const writable = () => { available(); if (before.status().busy) {reject('commit-busy');} };
+    const before = createBeforeGeneration({ adapter, service, updater, retain, refresh, report, ready: openingReady, drainReplies: replies.drain });
+    const writable = () => { available(); if (before.status().busy || replies.running) {reject('commit-busy');} };
     const api: State3Api = {
         stage(options) { writable(); return service.stage(owned(options)); },
         apply(input, options) { writable(); return retain(service.apply(input, owned(options)), options?.index); },
@@ -139,18 +157,18 @@ export function initState3() {
             const epoch = lifecycle, result = lastResult;
             const saved = await adapter.retrySave();
             if (epoch !== lifecycle || epoch.signal.aborted || lastResult !== result) {return saved;}
-            if (result?.ok) {
+            if (result?.ok && result.saved === false) {
                 lastResult = { ...result, saved: true }; delete lastResult.persistence;
                 if (beforeResult === result) {beforeResult = lastResult;}
             }
             refresh();
-            if (result?.ok && result.receipt?.beforeUpdate && resultMessage) {await before.resume(getContext().chat.indexOf(resultMessage));}
+            if (result?.ok && result.saved === false && result.receipt?.beforeUpdate && resultMessage) {await before.resume(getContext().chat.indexOf(resultMessage));}
             return saved;
         }, settings: readSettings, saveSettings,
-        update: () => retain(updater.update(owned({ stage: 'after' as const }))),
+        update: () => {if (replies.running) {reject('commit-busy');} return retain(updater.update(owned({ stage: 'after' as const })));},
         recomputeBefore: index => before.run(index), skipBefore: index => before.skip(index), undoBefore: index => before.undo(index),
         previewRequest: options => updater.previewRequest(owned(options)),
-        cancel: () => { pendingGeneration = undefined; before.cancel(); }, updateStatus: () => before.status(),
+        cancel: () => { replies.cancel(); before.cancel(); refresh(); }, updateStatus: () => before.status(),
         revokeExtensionTrust,
         extensionTrust: () => extensionTrust(adapter.bundle()),
         authorizeExtensions: options => authorizeExtensions(adapter.bundle(), owned(options).signal),
@@ -169,20 +187,20 @@ export function initState3() {
             await openCardWorkspace({ variables: true, version: '3.0', ...options });
         },
     };
-    page = createState3Page(api);
+    page = createState3Page(api, adapter.rollbackTargets);
     function refresh() {
         if (lifecycle.signal.aborted) {return;}
         if (!state3Selected() || inGroup(getContext())) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
         try {
-            const snapshot = adapter.capture();
-            if (!snapshot.history) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
+            const snapshot = adapter.view();
+            if (!snapshot) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
             const ctx = getContext(), definition = adapter.bundle().definition, updates = definition.updates;
             const userIndex = latestUserIndex(ctx.chat);
-            const beforeIndex = snapshot.history && updates.includes('before') && ctx.chat[userIndex]?.mes?.trim() ? userIndex : -1;
-            const results = snapshot.records.flatMap((record, index) => {
-                if (index !== beforeIndex && index !== snapshot.index) {return [];}
+            const beforeIndex = updates.includes('before') && ctx.chat[userIndex]?.mes?.trim() ? userIndex : -1;
+            const floors = beforeIndex >= 0 && beforeIndex !== snapshot.index ? [beforeIndex, snapshot.index] : [snapshot.index];
+            const results = floors.flatMap(index => {
                 const projected = recordResult(snapshot.state, snapshot.records, index), receipt = projected?.receipt;
-                return receipt && snapshot.history ? [{ index, result: (receipt.id === beforeResult?.receipt?.id && receipt.revision === beforeResult.receipt.revision ? beforeResult : projected) as Result,
+                return receipt ? [{ index, result: (receipt.id === beforeResult?.receipt?.id && receipt.revision === beforeResult.receipt.revision ? beforeResult : projected) as Result,
                     stage: ctx.chat[index]?.is_user ? 'before' as const : 'after' as const,
                     edited: Boolean(receipt.beforeUpdate && receipt.beforeUpdate.inputDigest !== digest(ctx.chat[index]?.mes)) }] : [];
             });
@@ -197,7 +215,26 @@ export function initState3() {
                 } else if (existing) {existing.result = lastResult;} else {results.push({ index: resultIndex, result: lastResult,
                     stage: ctx.chat[resultIndex]?.is_user ? 'before' : 'after', edited: false });}
             }
-            page?.mountControl(snapshot.index, results, { updates, beforeIndex, lastReceiptIndex: snapshot.lastReceiptIndex, definition });
+            const timelines = replies.views();
+            const latest = new Map(results.map(item => [item.index, item]));
+            for (const [index, task] of timelines) {
+                const receipt = snapshot.records[index].entries.at(-1);
+                if (task.revision !== undefined && task.revision !== receipt?.revision) {timelines.delete(index); continue;}
+                const item = latest.get(index);
+                if (item && task.edited) {item.edited = true;}
+                const feedback = task.unsaved ?? task.failure;
+                if (feedback && !item) {
+                    results.push({ index, result: feedback, stage: task.stage, edited: false });
+                }
+            }
+            page?.mountControl(snapshot.index, results, { updates, beforeIndex, definition, timelines,
+                historical: index => recordResult(snapshot.state, snapshot.records, index),
+                cancelTask(index) {
+                    replies.cancel(index);
+                    if (!replies.executing && updater.status().index === index) {before.cancel();}
+                    refresh();
+                },
+            });
         }
         catch (error) { if (!['chat-missing', 'character-missing'].includes(diagnostic(error).code)) {throw error;} }
     }
@@ -212,9 +249,7 @@ export function initState3() {
     function openingReady() {
         const ctx = getContext();
         if (inGroup(ctx) || !ctx.characters?.[ctx.characterId]?.data?.extensions?.[CARD_EXTENSION]) {return true;}
-        const snapshot = adapter.capture(0);
-        if (!snapshot.history) {return !adapter.bundle().definition.openings;}
-        return snapshot.history.openingMode === 'common' || Boolean(snapshot.records[0]?.entries.some(isOpeningReceipt));
+        return adapter.openingReady();
     }
     function initializeGreeting() {
         if (openingWork?.epoch === lifecycle) {return openingWork.promise;}
@@ -235,16 +270,15 @@ export function initState3() {
     function changed() {
         const ctx = getContext();
         if (newChat?.chat !== ctx.chat || newChat.metadata !== ctx.chatMetadata) {newChat = undefined;}
-        clearSwipeRecovery(); pendingGeneration = undefined; lifecycle.abort(); lifecycle = new AbortController();
+        clearSwipeRecovery(); replies.clear(); lifecycle.abort(); lifecycle = new AbortController();
         before.changed(); macros.clear(); lastResult = undefined; resultMessage = undefined; beforeResult = undefined; adapter.remember();
         page?.targetChanged(); refresh(); observeBackgroundTask(report(syncProjection()), { source: import.meta.url, operation: 'projection' });
     }
     function modeChanged() { if (state3Selected() !== selectedMode) { selectedMode = state3Selected(); changed(); } else {refresh();} }
-    function invalidateResult(keepBefore = false) {
+    function invalidateResult() {
         lifecycle.abort(); lifecycle = new AbortController();
-        if (!keepBefore || !lastResult?.ok || lastResult.saved !== false) {lastResult = undefined; resultMessage = undefined;}
-        // The before-generation owner handles generation cancellation/reuse.
-        if (!keepBefore) {before.cancel(); beforeResult = undefined;}
+        lastResult = undefined; resultMessage = undefined;
+        before.cancel(); beforeResult = undefined;
         page?.targetChanged();
     }
     function clearSwipeRecovery() { swipeRecovery?.disconnect(); swipeRecovery = undefined; }
@@ -269,10 +303,10 @@ export function initState3() {
         if (!state3Selected()) {return;}
         const change = adapter.selectionChange(kind, index);
         const ctx = getContext(), status = before.status();
-        const waitingHere = pendingGeneration && index !== undefined && (pendingGeneration.message ?? ctx.chat.at(-1)) === ctx.chat[index];
-        if (kind === 'swipe' && waitingHere) {pendingGeneration = undefined;}
+        replies.prune();
         const workIndex = status.index ?? status.retryIndex;
-        if (kind === 'delete' || change.previous.length || change.next.length || index === workIndex || index === 0 && openingWork || waitingHere) {
+        if (change.previous.length || change.next.length || index === workIndex || index === 0 && openingWork
+            || kind === 'delete' && !replies.executing) {
             invalidateResult();
         } else if (index !== undefined && resultMessage === ctx.chat[index]) {
             lastResult = undefined; resultMessage = undefined; page?.targetChanged();
@@ -303,11 +337,6 @@ export function initState3() {
     if (event_types.CHARACTER_DELETED) {events.on(event_types.CHARACTER_DELETED, ({ character }: { character: { avatar: string } }) => revokeExtensionTrust(character.avatar));}
     events.on(event_types.MESSAGE_DELETED, () => {
         clearSwipeRecovery();
-        const ctx = getContext(), generation = pendingGeneration;
-        // Regenerate deletes its old reply before receiving the replacement.
-        if (generation?.chat === ctx.chat && generation.replacement && ctx.chat.length === generation.length - 1 && !ctx.chat.includes(generation.replacement)) {
-            generation.replacement = undefined;
-        } else {pendingGeneration = undefined;}
         return report(restoreSelection('delete'));
     });
     events.on(event_types.MESSAGE_SWIPED, (index: number) => {
@@ -322,14 +351,14 @@ export function initState3() {
     });
     // The host emits MESSAGE_SWIPED after deleting the selected swipe; that event owns restoration.
     events.on(event_types.SETTINGS_UPDATED, modeChanged);
-    events.on(event_types.CHARACTER_MESSAGE_RENDERED, (index: number) => { refresh(); afterGeneration(Number(index)); });
+    events.on(event_types.CHARACTER_MESSAGE_RENDERED, (_index: number, source?: string) => { replies.probe(source); refresh(); });
     events.on(event_types.GENERATION_STARTED, async (type: string, _options: unknown, dryRun: boolean) => {
         if (dryRun) {return syncProjection();}
         if (!state3Selected() || !['normal', 'regenerate', 'swipe', 'continue', undefined, ''].includes(type)) {return;}
-        if (type === 'continue') {
-            const status = before.status(), last = getContext().chat.length - 1;
-            if (pendingGeneration || status.index === last || status.retryIndex === last) {return;}
-        }
+        const status = before.status(), last = getContext().chat.length - 1;
+        if (type === 'continue' && (status.index === last || status.retryIndex === last)) {return;}
+        replies.begin(type);
+        if (isGenerating()) {replies.checkIdle();}
         const epoch = lifecycle, initialization = initializeGreeting();
         if (initialization) {
             let initialized: Result | undefined;
@@ -344,47 +373,11 @@ export function initState3() {
                 const { code, ...details } = initialized.diagnostics[0]; reject(code, details);
             }
         }
-        invalidateResult(true); adapter.remember();
-        const chat = getContext().chat;
-        pendingGeneration = { chat, waiting: false, length: chat.length,
-            replacement: type === 'regenerate' && !chat.at(-1)?.is_user ? chat.at(-1) : undefined };
+        adapter.remember();
         return syncProjection();
     });
-    events.on(event_types.MESSAGE_RECEIVED, (index: number) => afterGeneration(Number(index)));
-    events.on(event_types.GENERATION_ENDED, () => afterGeneration());
-    function afterGeneration(index?: number) {
-        const generation = pendingGeneration, ctx = getContext();
-        if (!state3Selected() || !generation || ctx.chat !== generation.chat) {return;}
-        if (index !== undefined) {
-            const message = ctx.chat[index];
-            if (!message || message.is_user || message.is_system || !message.mes?.trim()) {return;}
-            if (!generation.message) {generation.message = message; generation.sameVersion = captureReplyVersion(message);}
-        }
-        // Completion can arrive before the reply notification. Keep the turn
-        // eligible; the later received/rendered event starts its single waiter.
-        if (!generation.message || generation.waiting) {return;}
-        generation.waiting = true;
-        const signal = lifecycle.signal, chatId = String(ctx.chatId);
-        observeBackgroundTask(report((async () => {
-            try {
-                if (!await waitForAfterAiReady(chatId, signal) || signal.aborted || pendingGeneration !== generation) {return;}
-                const current = getContext(), message = generation.message;
-                if (current.chat !== generation.chat || !message || !state3Selected()) {return;}
-                const messageId = current.chat.indexOf(message);
-                if (messageId < 0) {return;}
-                // Cancellation does not release an updater still awaiting persistence.
-                // Its changed callback resumes this turn once ownership is released.
-                if (updater.status().busy) {return;}
-                // Consume before awaiting the model, including failed requests.
-                pendingGeneration = undefined;
-                if (!generation.sameVersion!()) {return;}
-                if (current.chatMetadata[CHAT_KEY] && readSettings().auto && adapter.bundle().definition.updates.includes('after')) {
-                    await retain(updater.update(owned({ stage: 'after' as const, index: messageId })), messageId);
-                }
-                if (!signal.aborted) {adapter.remember(); refresh();}
-            } finally {generation.waiting = false;}
-        })()), { source: import.meta.url, operation: 'afterGeneration' });
-    }
+    events.on(event_types.MESSAGE_RECEIVED, (_index: number, source?: string) => replies.probe(source));
+    events.on(event_types.GENERATION_ENDED, () => { replies.probe(); replies.checkIdle(); });
     events.on(event_types.CHAT_CREATED, async () => {
         const ctx = getContext();
         if (inGroup(ctx) || !state3Selected() || ctx.chatMetadata?.[CHAT_KEY]) {return;}
@@ -397,7 +390,7 @@ export function initState3() {
         }
     });
     window.LWB_StateV3 = api;
-    runtime = { page, modeChanged, dispose() { stopRulesSaved(); lifecycle.abort(); clearSwipeRecovery(); topology.disconnect(); before.dispose(); macros.dispose(); events.cleanup(); page?.dispose(); delete window.LWB_StateV3; } };
+    runtime = { page, modeChanged, dispose() { stopRulesSaved(); lifecycle.abort(); replies.clear(); clearSwipeRecovery(); topology.disconnect(); before.dispose(); macros.dispose(); events.cleanup(); page?.dispose(); delete window.LWB_StateV3; } };
     refresh();
     if (state3Selected()) {observeBackgroundTask(report(syncProjection()), { source: import.meta.url, operation: 'projection' });}
 }

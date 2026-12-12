@@ -9,6 +9,7 @@ import { loadedSkillIds } from '../../shared/skill-tools.js';
 import { DELEGATE_RUN, PLAN_WRITE } from '../../shared/plan-contract.js';
 import { imageResultFiles } from '../../shared/image-tools.js';
 import { dropInvalidatedThinkingFromMessage } from '../../../agent-core/runtime/protocol.js';
+import { resolveModelFamily } from '../../../agent-core/reasoning-capabilities.js';
 import { estimateTokenCount, estimateConversationTokens, estimateMessageTokenCosts } from '../../../agent-core/runtime/context-tokens.js';
 import { projectModelHistory } from '../state/message-history.js';
 import { TOOL_RESULT_READ } from '../../../agent-core/runtime/tool-result-contract.js';
@@ -189,6 +190,10 @@ export function createHistoryCompactionController(deps) {
             if (used > limit) throw Object.assign(new Error(ACTIVITY_COPY.contextFull(used, limit)), { code: 'assistant_context_over_budget' });
         };
         const providerConfig = getActiveProviderConfig();
+        // DeepSeek Messages requires the whole tool turn even after a summary.
+        // Use the same projection for the tail budget and the saved checkpoint.
+        const keepThinking = providerConfig.provider === 'anthropic' && resolveModelFamily(providerConfig.model) === 'deepseek';
+        const afterSummary = messages => keepThinking ? messages : messages.map(dropInvalidatedThinkingFromMessage);
         const count = messages => estimateConversationTokens({ messages, tools, providerConfig });
         const userIndex = context.findLastIndex(message => message.role === 'user');
         const pinned = context[userIndex];
@@ -199,8 +204,8 @@ export function createHistoryCompactionController(deps) {
             // A summary can share the first user's wire message; only raw history spends the tail allowance.
             const raw = currentCheckpoint(state) ? toProviderMessages(context, { ...options, historySummary: '' }) : original;
             // Claude's signed thinking is sent until a checkpoint replaces the prefix.
-            const claude = ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider);
-            const replay = claude ? raw.map(dropInvalidatedThinkingFromMessage) : raw;
+            const claude = !keepThinking && ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider);
+            const replay = afterSummary(raw);
             const costs = mapMessageCosts(replay, estimateMessageTokenCosts(replay, tools, providerConfig));
             const sourceIndices = projectModelHistory(context, (_message, index) => index);
             const historyOffset = costs.length - Number(!!options.finalAnswerReminderText) - sourceIndices.length;
@@ -255,7 +260,7 @@ export function createHistoryCompactionController(deps) {
             const plan = taskPlanSnapshot(projectTaskPlan(prefix, previousPlan).steps, retained, { throughUser: hasCurrent });
             const checkpoint = { summary, ...(drawingHandoffs.length ? { drawingHandoffs } : {}), ...(plan ? { plan } : {}) };
             signal?.throwIfAborted();
-            const messages = retained.map(dropInvalidatedThinkingFromMessage);
+            const messages = afterSummary(retained);
             const next = await prepareRetained(messages, { ...options, historySummary: checkpointText(checkpoint), historyCheckpoint: checkpoint }, signal);
             const after = count(next);
             let record;

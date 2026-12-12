@@ -14,7 +14,10 @@ export interface ExtensionHost {
     passage(index: number): string;
     apply?(input: unknown, signal?: AbortSignal): Promise<Result>;
 }
-export interface ExtensionBasis extends ExtensionContext { target: { floor: number; swipeId: number }; signal?: AbortSignal; assertCurrent(): void }
+export interface ExtensionBasis extends ExtensionContext {
+    target: { floor: number; swipeId: number }; signal?: AbortSignal; assertCurrent(): void;
+    onScript?(phase: 'prepare' | 'committed'): void;
+}
 
 /** One run owns its external facts and trace. Nothing here writes history. */
 export function createExtensionRun(bundle: Bundle, basis: ExtensionBasis, host?: ExtensionHost, simulatedPrepared?: Json, validators?: Map<string, ValidateFunction>) {
@@ -68,12 +71,14 @@ export function createExtensionRun(bundle: Bundle, basis: ExtensionBasis, host?:
         async prepare(input: Json, stage?: UpdateStage, signal?: AbortSignal) {
             basis.signal?.throwIfAborted(); signal?.throwIfAborted(); basis.assertCurrent();
             if (!preparedOnce && activeScript(bundle, 'prepare')) {
+                basis.onScript?.('prepare');
                 prepared = await invoke('prepare', 'prepare', input, stage, signal); preparedOnce = true;
             }
             return prepared;
         },
         async committed(result: Success, stage?: UpdateStage, signal?: AbortSignal, apply?: (input: unknown) => Promise<Result>) {
             if (activeScript(bundle, 'committed')) {
+                basis.onScript?.('committed');
                 // The committed state supersedes the pre-commit snapshot.
                 basis.state = clone(result.state);
                 await invoke('committed', 'committed', JSON.parse(JSON.stringify({ state: result.state, changes: result.changes, actions: result.actions })), stage, signal, apply);

@@ -32,7 +32,7 @@ export async function gateTicker(symbol: Symbol, signal: AbortSignal) {
     const rows = await gateGet('tickers', { contract: gateName(symbol) }, signal) as Row[];
     const q = quote(rows[0]);
     if (q.symbol !== symbol) { throw new Error('trade_protocol'); }
-    return { ...q, at: clock(rows[0].cur_time) };
+    return { ...q, at: clock(rows[0].cur_time), mark: money(rows[0].mark_price), funding: money(rows[0].funding_rate) };
 }
 export async function gateContract(symbol: Symbol, signal?: AbortSignal) {
     const row = await gateGet('contracts/' + gateName(symbol), {}, signal) as Row;
@@ -40,6 +40,7 @@ export async function gateContract(symbol: Symbol, signal?: AbortSignal) {
     return row;
 }
 export function createGateMarket() {
+    const funding = new Map<Symbol, number>();
     const sizes = new Map<Symbol, bigint>();
     async function specification(symbol: Symbol, signal: AbortSignal): Promise<Specification> {
         const row = await gateContract(symbol, signal);
@@ -50,6 +51,7 @@ export function createGateMarket() {
         if (size <= 0n || tick <= 0n || maxQty <= 0n || marketMax <= 0n) { throw new Error('trade_protocol'); }
         signal.throwIfAborted();
         sizes.set(symbol, size);
+        if (row.funding_next_apply) { funding.set(symbol, clock(row.funding_next_apply) * 1000); }
         return { tick: tick.toString(), minPrice: tick.toString(), step: size.toString(), marketStep: size.toString(),
             minQty: (size * whole).toString(), marketMinQty: (size * whole).toString(), maxQty: maxQty.toString(),
             marketMaxQty: (marketMax < maxQty ? marketMax : maxQty).toString(), minNotional: '0' };
@@ -58,7 +60,7 @@ export function createGateMarket() {
         return rows.map(r => ({ time: clock(r.t) * 1000, open: Number(r.o), high: Number(r.h), low: Number(r.l), close: Number(r.c),
             volume: Number(decimal(mul(units(String(r.v)), size))) }));
     }
-    return { specification, endpoint: GATE_WS,
+    return { specification, nextFunding: (symbol: Symbol) => funding.get(symbol) ?? 0, endpoint: GATE_WS,
         open(ws: WebSocket) {
             for (const channel of ['futures.tickers', 'futures.trades']) { subscribe(ws, channel, SYMBOLS.map(gateName)); }
             for (const symbol of SYMBOLS) { subscribe(ws, 'futures.order_book', [gateName(symbol), '20', '0']); }

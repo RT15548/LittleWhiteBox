@@ -12,7 +12,7 @@ import { requestFloors, getMemoryToolProjection } from './generate/placement-hos
 // ═══════════════════════════════════════════════════════════════════════════
 
 import { getContext } from './data/memory-context.js';
-import { loadSharedAgentSettings, saveSharedAgentSettings } from '../agent-core/settings-repository.js';
+import { loadSharedAgentSettings, onSharedAgentSettingsSaved, saveSharedAgentSettings } from '../agent-core/settings-repository.js';
 import { pullModelsForProvider } from '../agent-core/model-list.js';
 import {
     event_types,
@@ -449,6 +449,7 @@ function getCurrentRecallRuntimeStat(chatId, statsList = getRecallRuntimeStats()
 
 let overlayCreated = false;
 let frameReady = false;
+let unsubscribeAgentSettings;
 let currentMesId = null;
 let pendingFrameMessages = [];
 let lastRecallLogText = "";
@@ -2320,6 +2321,8 @@ function showOverlay() {
 }
 
 function hideOverlay() {
+    unsubscribeAgentSettings?.();
+    unsubscribeAgentSettings = undefined;
     dreamView.close();
     stopOverlayViewport?.();
     stopOverlayViewport = null;
@@ -3337,11 +3340,15 @@ async function handleFrameMessage(event) {
     if (data.type === 'SUMMARY_AGENT_SETTINGS') {
         try {
             let result;
-            if (data.action === 'load') result = await loadSharedAgentSettings();
-            else if (data.action === 'save') result = await saveSharedAgentSettings(data.payload);
+            if (data.action === 'load') {
+                unsubscribeAgentSettings ??= onSharedAgentSettingsSaved((config, source) => {
+                    if (source !== iframe) postToFrame({ type: 'SUMMARY_AGENT_SETTINGS_CHANGED', config });
+                });
+                result = await loadSharedAgentSettings();
+            } else if (data.action === 'save') result = await saveSharedAgentSettings(data.payload, { source: iframe });
             else if (data.action === 'models') result = await pullModelsForProvider(data.payload);
             else throw new Error('Unknown Agent settings action');
-            postToFrame({ type: 'SUMMARY_AGENT_SETTINGS_RESULT', requestId: data.requestId, result });
+            if (iframe.isConnected) postToFrame({ type: 'SUMMARY_AGENT_SETTINGS_RESULT', requestId: data.requestId, result });
         } catch (error) {
             postToFrame({ type: 'SUMMARY_AGENT_SETTINGS_RESULT', requestId: data.requestId, error: error.message });
         }

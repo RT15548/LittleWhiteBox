@@ -17,7 +17,7 @@ const ready = { busy: false, phase: 'ready' } as ReturnType<State3Api['updateSta
 test('opening-only results offer no gameplay undo, while subsequent gameplay can be undone', async t => {
     const { document } = parseHTML('<html><body></body></html>');
     const previous = globalThis.document; globalThis.document = document; t.after(() => { globalThis.document = previous; });
-    const view = createResultDialog({} as State3Api), dialog = document.querySelector('dialog')!;
+    const view = createResultDialog({} as State3Api, () => true), dialog = document.querySelector('dialog')!;
     dialog.showModal = () => { dialog.open = true; }; t.after(() => view.dispose());
     const start = result(15); start.receipt!.source = OPENING_SOURCE;
     for (const changes of [[], start.changes]) {
@@ -33,7 +33,7 @@ test('opening-only results offer no gameplay undo, while subsequent gameplay can
 test('reusing the dialog across projected floors never carries opening identity into gameplay or empty results', t => {
     const { document } = parseHTML('<html><body></body></html>');
     const previous = globalThis.document; globalThis.document = document; t.after(() => { globalThis.document = previous; });
-    const view = createResultDialog({} as State3Api), dialog = document.querySelector('dialog')!;
+    const view = createResultDialog({} as State3Api, () => true), dialog = document.querySelector('dialog')!;
     dialog.showModal = () => { dialog.open = true; }; t.after(() => view.dispose());
     const opening = { ...result(10).receipt!, source: OPENING_SOURCE };
     const gameplay = { ...opening, id: 'gameplay', revision: 2, source: modelSource('after') };
@@ -67,7 +67,7 @@ test('player failures cannot replay host code; author retesting preserves the or
     settled.extensions={calls:[{kind:'committed',name:'committed',path:'variables/scripts/committed.js',input:{},error:'secret technical error'}]};
     let runs=0;
     const api={testExtension:async()=>{runs++;return {ok:true,output:null,extensions:{calls:[]}};}} as unknown as State3Api;
-    const view=createResultDialog(api), dialog=document.querySelector('dialog')!; dialog.showModal=()=>{dialog.open=true;}; t.after(()=>view.dispose());
+    const view=createResultDialog(api, () => true), dialog=document.querySelector('dialog')!; dialog.showModal=()=>{dialog.open=true;}; t.after(()=>view.dispose());
     view.sync([{index:0,stage:'after',result:settled}],0,ready); view.open(0);
     assert.equal(dialog.querySelector('pre'),null);
     assert.equal([...dialog.querySelectorAll('button')].some(button=>([EC.retest,EC.open,EC.repair] as string[]).includes(button.textContent!)),false);
@@ -93,7 +93,7 @@ test('U1: the shared result dialog retries only persistence and limits undo to t
         lastResult: () => current, undo: async ({ index }: { index: number }) => { undone.push(index); },
         cancel: () => { cancelled++; }, update: () => { throw new Error('Retry must not update'); },
     } as unknown as State3Api;
-    const view = createResultDialog(api), dialog = document.querySelector('dialog')!;
+    const view = createResultDialog(api, () => true), dialog = document.querySelector('dialog')!;
     dialog.showModal = () => { dialog.open = true; };
     dialog.close = () => { dialog.open = false; dialog.dispatchEvent(new Event('close')); };
     const expand = () => {
@@ -136,7 +136,7 @@ test('latest USER/AI result actions confirm rollback and reject stale dialog but
         undoBefore: async (index: number) => { beforeUndone.push(index); },
         recomputeBefore: async (index: number) => { recomputed.push(index); },
     } as unknown as State3Api;
-    const view = createResultDialog(api), dialog = document.querySelector('dialog')!;
+    const view = createResultDialog(api, () => globalThis.confirm()), dialog = document.querySelector('dialog')!;
     t.after(() => view.dispose());
     dialog.showModal = () => { dialog.open = true; };
     const find = (label: string) => [...dialog.querySelectorAll('button')].find(node => node.textContent === label);

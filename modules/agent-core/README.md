@@ -37,11 +37,11 @@ createPlanLedger({ plansTable });
 
 ## 预设与渠道
 
-主、分身、后勤各自持久化自己的 API 表单，命名预设库由三页共用。选预设把字段复制到当前草稿；保存表单与更新预设是独立操作。运行读取角色已保存的表单。单独功能的执行 API 选择直接控制显示的表单；多角色助手保留分页。v1–v5 保留旧独立配置，v6 将绑定的值拷回各角色，保留所有原有预设名称。
+主、分身、后勤只保存各自选中的预设名。切换立即保存选择，保存图标将完整内容写回该预设，所有引用它的角色共享更新。新建同时绑定当前角色，改名同步所有引用，在用预设禁止删除。识图权限只随保存成功的配置变化；新建和更新都在同一次保存中提交当前页面修改过的全局联网设置。v8 升级保留命名预设，按旧表单实际生效的内容绑定；与原名内容不一致时复用相同配置，找不到才另存。
 
 每套预设包含渠道、模型、URL、Key、采样、思考、工具模式及 Vertex 专属选项。切换渠道只修改 `provider`，其余字段保持原值。表单草稿留在当前页面，保存回执确认后生效。协议适配器只发送当前请求需要的参数，不回写预设。
 
-持久化格式 v3 不含 `modelConfigs`。读取旧设置时，`settings-migration.js` 在仓库入口按冻结的 v1 规则提取每个预设原来选中渠道的完整配置，Vertex 专属选项保留在同一预设的 `vertex` 字段；v1/v2 的模型列表鉴权统一转为当前默认，其余字段、预设名称和选择不变。旧数据不会进入日常表单和运行时读写，下一次保存只写当前格式。删除预设沿用原删除入口；移除 Vertex 时仅清理 `vertex` 字段与注册，不删除共享的 URL、Key、模型。
+当前持久化格式为 v8。读取旧设置时，`settings-migration.js` 在仓库入口按冻结的 v1 规则从 `modelConfigs` 提取预设选中渠道的完整配置，Vertex 专属选项保留在同一预设的 `vertex` 字段。v1/v2 的模型列表鉴权统一转为当前默认。下一次保存只写当前格式。移除 Vertex 时仅清理 `vertex` 字段与注册，保留共享的 URL、Key、模型。
 
 ## 模型协议与 SDK 升级
 
@@ -103,7 +103,9 @@ OpenAI 兼容适配器对同一规则识别为 Claude 的模型（含 `anthropic
 
 ## DeepSeek 思考与工具调用
 
-直连「OpenAI 兼容」在 DeepSeek 开启思考或跟随模型默认、且携带原生工具时，将 `required` 或指定函数的 `tool_choice` 转为 `auto`，诊断显示实际发送的选择，保留工具定义。同一条件下，回放保留已有的 `reasoning_content`，包括较早轮次及未调用工具的文字回复；不生成不存在的思考内容。跟随默认仍不发送 `thinking` / `reasoning_effort`，但不能当作关闭思考：[DeepSeek 当前协议](https://api-docs.deepseek.com/guides/thinking_mode)默认开启思考，要求工具请求回传推理内容，且不支持思考模式下强制工具调用。显式关闭思考、`auto`、`none`、其他模型及 Tagged JSON 的工具选择不受影响，不增加重试或改动功能自己的结果校验。
+DeepSeek 开启思考或跟随模型默认且请求携带工具时，变量等功能预置的工具调用用该条调用已有的说明文字作为调用意图。直连 OpenAI 兼容写入 `reasoning_content`，直连 [Anthropic Messages](https://api-docs.deepseek.com/api/create-message/) 在正文和 `tool_use` 前放置 `thinking` 块，不生成签名。只在发请求时转换；模型返回的原生思考块和签名原样回传。
+
+直连「OpenAI 兼容」和「Anthropic」在 DeepSeek 开启思考或跟随模型默认、且携带原生工具时，将强制调用或指定函数的 `tool_choice` 转为 `auto`，诊断显示实际发送的选择，保留工具定义。OpenAI 兼容回放保留已有的 `reasoning_content`，包括较早轮次及未调用工具的文字回复。小白助手压缩 DeepSeek Messages 历史时，保留的工具轮次按完整思考块计量和回传。跟随默认仍不发送思考控制参数：[DeepSeek 当前协议](https://api-docs.deepseek.com/guides/thinking_mode)默认开启思考，要求工具请求回传推理内容，且不支持思考模式下强制工具调用。显式关闭思考、`auto`、`none`、其他模型及 Tagged JSON 的工具选择不受影响，不增加重试或改动功能自己的结果校验。
 
 「酒馆 OpenAI 兼容」不套用上述放宽，保持调用方的工具要求。已核实的 SillyTavern 1.18.0 `openai` 转发路径不会透传 DeepSeek 的 `thinking` / `reasoning_effort`；托管诊断中的思考设置仅代表提交给酒馆的请求，不证明供应商实际启用。完整托管思考控制另行处理；只有确认宿主会转发参数后才能复用这项放宽。
 

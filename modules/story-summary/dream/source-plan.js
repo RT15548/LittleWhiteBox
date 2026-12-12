@@ -21,19 +21,14 @@ export function createDreamSourcePlan(admission, context, chunkMessage) {
             const draft = entries.get(excerpt);
             return draft && chat[excerpt.floor] === draft.message ? draft.bind() : null;
         };
-        const eventDrafts = admission.events.flatMap(card => [card.event, ...card.causal.map(item => item.event)]);
+        const eventDrafts = admission.events.map(card => card.event);
         const events = eventDrafts.length ? bindEvents(eventDrafts) : [];
-        const sourceOf = new Map(eventDrafts.map((draft, index) => [draft, events?.[index]]));
         const sources = [
-            ...admission.events.flatMap(card => {
-                const source = sourceOf.get(card.event);
+            ...admission.events.flatMap((card, index) => {
+                const source = events?.[index];
                 return source ? [{ kind: 'event', ...source,
                     evidence: card.excerpts.map(excerptSource).filter(Boolean),
                     anchors: card.anchors,
-                    causal: card.causal.flatMap(item => {
-                        const related = sourceOf.get(item.event);
-                        return related ? [{ ...related, direction: item.direction }] : [];
-                    }),
                 }] : [];
             }),
             ...admission.excerpts.map(excerptSource).filter(Boolean).map(source => ({ kind: 'message', ...source })),

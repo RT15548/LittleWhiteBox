@@ -5,38 +5,6 @@ import { updateChromeIcon } from './chrome-icons.js';
 import { COMPOSER_COPY } from './composer-copy.js';
 import { ASSISTANT_NARROW_QUERY, isAssistantMobileDevice } from '../../shared/window-layout.js';
 
-function appendSvgPath(svg, d) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', d);
-    svg.append(path);
-}
-
-function createSaveIcon(status = 'idle') {
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    if (status === 'saving') {
-        const spinner = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        spinner.setAttribute('class', 'xb-assistant-save-spinner');
-        spinner.setAttribute('d', 'M12 3a9 9 0 1 1-8.2 5.3');
-        svg.append(spinner);
-        return svg;
-    }
-    if (status === 'success') {
-        appendSvgPath(svg, 'M20 6 9 17l-5-5');
-        return svg;
-    }
-    if (status === 'error') {
-        appendSvgPath(svg, 'M18 6 6 18');
-        appendSvgPath(svg, 'M6 6l12 12');
-        return svg;
-    }
-    appendSvgPath(svg, 'M5 21h14a1 1 0 0 0 1-1V7.5L16.5 4H5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1Z');
-    appendSvgPath(svg, 'M8 21v-7h8v7');
-    appendSvgPath(svg, 'M8 4v5h7');
-    return svg;
-}
-
 export function resolveWorkspaceWidth(mainBody, requestedWidth) {
     const numericWidth = Number(requestedWidth);
     const desiredWidth = Number.isFinite(numericWidth) ? Math.round(numericWidth) : 520;
@@ -108,32 +76,6 @@ export function renderAppChrome(root, state, options = {}) {
 
     renderApiSummary(root, apiSummary);
 
-
-    const saveButton = root.querySelector('#xb-assistant-save');
-    const saveState = state.configSave.status;
-    saveButton.classList.add('xb-assistant-save-button');
-    saveButton.classList.toggle('is-saving', saveState === 'saving');
-    saveButton.classList.toggle('is-success', saveState === 'success');
-    saveButton.classList.toggle('is-error', saveState === 'error');
-    saveButton.disabled = state.isBusy || saveState === 'saving';
-    const normalizedSaveIconState = ['saving', 'success', 'error'].includes(saveState) ? saveState : 'idle';
-    if (saveButton.dataset.iconState !== normalizedSaveIconState) {
-        saveButton.replaceChildren(createSaveIcon(normalizedSaveIconState));
-        saveButton.dataset.iconState = normalizedSaveIconState;
-    }
-    if (saveState === 'saving') {
-        saveButton.title = '正在保存配置';
-        saveButton.setAttribute('aria-label', '正在保存配置');
-    } else if (saveState === 'success') {
-        saveButton.title = '配置已保存';
-        saveButton.setAttribute('aria-label', '配置已保存');
-    } else if (saveState === 'error') {
-        saveButton.title = state.configSave.error || '保存失败';
-        saveButton.setAttribute('aria-label', state.configSave.error || '保存失败');
-    } else {
-        saveButton.title = '保存配置';
-        saveButton.setAttribute('aria-label', '保存配置');
-    }
 
     const pullButton = root.querySelector('#xb-assistant-pull-models');
     pullButton.disabled = state.isBusy;

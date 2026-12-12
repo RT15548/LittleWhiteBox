@@ -21,6 +21,9 @@ import { CHAT_KEY } from '../definition/format.js';
 import { activeTools, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import type { createBeforeGeneration } from '../runtime/before-generation.js';
 import type { createState3Updater } from '../model/updater.js';
+import { checkOperands, needsModel } from '../model/tools.js';
+import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
+import { createUpdateRetries } from '../model/retry.js';
 import type { ChatMessage } from '../runtime/host.js';
 import type { Result } from '../types.js';
 import type { AgentChatInput } from '../../../agent-core/public-api.js';
@@ -56,7 +59,7 @@ async function harness() {
         toolCalls: [{ name: 'write', arguments: JSON.stringify({ state: [{ action: 'unequip', params: {} }] }) }] });
     const env = {
         getContext: ctx, latestUserIndex, digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, beforeProsePrompt, captureReplyVersion,
-        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT,
+        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, needsModel, checkOperands, TOOL_ARGUMENTS_INVALID,
         AbortController, setTimeout, structuredClone, Promise, isGenerating: () => generating, inGroup: () => false,
         document: { getElementById: () => ({ value: composer }) },
         state3Selected: () => selected, passageText: (text: string) => text, exposeVariableReads: () => () => {},
@@ -145,14 +148,13 @@ test('provider failures end before/after updates after one request with state un
     }
 });
 
-// Provider codes are not settlement codes; session setup and network failures
-// preserve their cause, publish nothing, dispose ownership, and buy no correction.
+// Provider codes are not settlement codes; only recognized transient failures
+// may spend retries. Never publish a failed request (duplicate charges / data loss).
 test('model boundary classifies arbitrary provider codes and session setup failures', async t => {
     const errors = [
         Object.assign(new Error('Connection error.'), { code: 'AGENT_REQUEST_FAILED' }),
         Object.assign(new Error('Invalid API key'), { code: 'invalid_api_key', status: 401 }),
-        Object.assign(new Error('quota exhausted'), { code: 'resource_exhausted', status: 429 }),
-        Object.assign(new Error('provider constraint'), { code: 'constraint', status: 503 }),
+        Object.assign(new Error('quota exhausted'), { code: 'insufficient_quota', status: 429 }),
         new Error('Failed to fetch'),
     ];
     for (const stage of ['before', 'after'] as const) {
@@ -186,8 +188,84 @@ test('model boundary classifies arbitrary provider codes and session setup failu
     }
 });
 
+// An unknown delivery outcome must never buy a second request (duplicate billing).
+test('lost acknowledgements stop automatic billing after a single send', async t => {
+    for (const error of [{ code: 'ECONNRESET' }, { code: 'ETIMEDOUT' }, { status: 408 }, { status: 503 }, { status: 504 }]) {
+        const h = await harness(); t.after(() => h.dispose());
+        h.append({ mes: 'Completed passage' });
+        h.answer(() => {throw { ...error, headers: { 'retry-after-ms': '1' } };});
+        const result = await h.updater.update({ index: 1 });
+        assert.equal(result.diagnostics[0]?.code, 'model-delivery-unknown');
+        assert.equal(h.requests.length, 1);
+        assert.equal(h.f.saved().records[1].entries.length, 0);
+    }
+});
+
+// Mixed failures share one budget. A valid empty write ends it immediately;
+// refusal, cancellation and a changed chat must stop billing (duplicate charges / stale data).
+test('model retries share a stage budget and stop on success, refusal limit, cancel or stale state', async t => {
+    const empty = { completion: 'complete', toolCalls: [] };
+    const unchanged = { completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] };
+    for (const mode of ['success', 'exhaust', 'refusal', 'cancel', 'stale']) {
+        const h = await harness(); t.after(() => h.dispose());
+        h.append({ mes: 'Completed passage' });
+        h.answer(() => {
+            if (mode === 'refusal') {throw { code: 'AGENT_RESPONSE_REFUSED', headers: { 'retry-after-ms': '1' } };}
+            if (h.requests.length === 1) {throw { status: 429, headers: { 'retry-after-ms': '30' } };}
+            if (h.requests.length === 2) {return empty;}
+            if (h.requests.length === 3) {throw { status: 429, headers: { 'retry-after-ms': '1' } };}
+            return mode === 'success' ? unchanged : empty;
+        });
+        const work = h.updater.update({ index: 1 });
+        if (mode === 'cancel' || mode === 'stale') {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(h.updater.status().progress?.attempt, 1);
+            if (mode === 'cancel') {h.updater.cancel();} else {h.f.switch();}
+        }
+        const result = await work;
+        assert.equal(result.ok, mode === 'success', mode);
+        assert.equal(h.requests.length, mode === 'refusal' ? 3 : mode === 'cancel' || mode === 'stale' ? 1 : 4, mode);
+        assert.equal(h.f.saved().records[1].entries.length, mode === 'success' ? 1 : 0);
+        assert.equal(h.disposedSessions(), 1);
+    }
+});
+
+// 无理由的白卷不能覆盖被拒绝的修改；有依据的空提交只结算一次。代价：漏算、重复付费或把临时理由写入存档。
+test('only an explained empty write can settle, including after a rejected edit', async t => {
+    const explanation = 'The injury was a memory.';
+    const invalid = { state: [{ op: 'inc', path: ['hero', 'missing'], delta: -5 }] };
+    const valid = { state: [], noChangeReason: explanation };
+    for (const stage of ['before', 'after'] as const) {
+        for (const attempts of [[valid], [invalid, { state: [] }, valid], [{ state: [], noChangeReason: '  ' }], [{ state: [], noChangeReason: 1 }], [invalid, { state: [] }]]) {
+            const h = await harness(); t.after(() => h.dispose());
+            h.append({ mes: 'Remembered an injury.', is_user: stage === 'before' });
+            h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write',
+                arguments: JSON.stringify(attempts[Math.min(h.requests.length, attempts.length) - 1]) }] }));
+            const result = await h.updater.update({ stage, index: 1 });
+            const success = attempts.at(-1) === valid;
+            assert.equal(result.ok, success);
+            assert.equal(h.requests.length, success ? attempts.length : 4);
+            assert.equal(h.f.saved().records[1].entries.length, success ? 1 : 0);
+            assert.equal(JSON.stringify(h.f.saved()).includes(explanation), false);
+        }
+    }
+});
+
+// A failed before write still gets a receipt. Cost: temporary model text leaking into chat history.
+test('malformed before writes save the failure without copying the model explanation', async t => {
+    const h = await harness(); t.after(() => h.dispose());
+    const reason = 'This explanation belongs to the live update only.';
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write',
+        arguments: JSON.stringify({ state: {}, noChangeReason: reason }) }] }));
+    await h.generate('normal', 'Recall the earlier injury.'); await h.drain();
+    const saved = h.f.saved();
+    assert.equal(saved.records[1].entries[0].beforeUpdate?.outcome, 'failed');
+    assert.equal(JSON.stringify(saved).includes(reason), false);
+    assert.equal(h.prose.length, 0);
+});
+
 // D9：JSON 解析与提交形状错误必须区分，纠正请求收到原始原因；代价：付费重试仍猜错协议。
-test('D9: malformed submissions preserve their cause in the sole correction request', async t => {
+test('D9: malformed submissions preserve their cause and stop after three corrections', async t => {
     for (const [argument, reason] of [['{broken', 'invalid-json'], ['{"state":{}}', 'invalid-shape']]) {
         const h = await harness(); t.after(() => h.dispose());
         h.append({mes:'Remove the charm.', is_user:true});
@@ -195,7 +273,7 @@ test('D9: malformed submissions preserve their cause in the sole correction requ
         const before = h.f.saved().state;
         const result = await h.updater.update({stage:'before',index:1});
         assert.equal(result.ok,false); assert.equal(result.diagnostics[0].reason,reason);
-        assert.equal(h.requests.length,2); assert.deepEqual(h.f.saved().state,before);
+        assert.equal(h.requests.length,4); assert.deepEqual(h.f.saved().state,before);
         const content=String(h.requests[1].messages.at(-1)!.content);
         const correction=JSON.parse(content.slice(content.indexOf('\n\n')+2));
         assert.equal(correction.errors[0].reason,reason);
@@ -216,7 +294,7 @@ function useFunction(h: Awaited<ReturnType<typeof harness>>) {
 
 // F7: both paid update phases send per-item facts on the sole correction request;
 // failed attempts write nothing, successful corrections execute only the returned batch.
-test('F7: before and after carry precise correction results and never request a third attempt', async t => {
+test('F7: before and after carry precise correction results and bound repeated invalid submissions', async t => {
     for (const stage of ['before', 'after'] as const) {
         for (const kind of ['direct-not-allowed', 'direct-other-stage', 'action-other-stage', 'derived-write'] as const) {
             const h = await harness(); t.after(() => h.dispose());
@@ -258,7 +336,7 @@ test('F7: before and after carry precise correction results and never request a 
         h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: JSON.stringify({ state: [{ path: ['hero', 'amulet'], value: false }] }) }] }));
         const saved = h.f.saved(), counts = h.f.counts();
         assert.equal((await h.updater.update({ stage, index: 1 })).ok, false);
-        assert.equal(h.requests.length, 2);
+        assert.equal(h.requests.length, 4);
         assert.deepEqual(h.f.saved(), saved); assert.deepEqual(h.f.counts(), counts);
         h.dispose();
     }
@@ -330,7 +408,7 @@ test('B12: failed, invalid and cancelled USER recalculations cannot resurrect ol
         assert.deepEqual(h.f.saved().state, initial, failure);
         if (failure === 'cancel') {
             h.before().cancel();
-            release({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] });
+            release({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] });
         }
         await recomputing;
         assert.deepEqual(h.f.saved().state, initial, failure);
@@ -345,13 +423,13 @@ test('B12: failed, invalid and cancelled USER recalculations cannot resurrect ol
 // retry commits once and releases resources (duplicate API charge / partial state).
 test('E3: automatic and repeated manual local retries use one model request and commit once', async t => {
     const previousWorker = globalThis.Worker; t.after(() => {globalThis.Worker = previousWorker;});
-    for (const failures of [1, 6]) {
+    for (const failures of [3, 12]) {
         const h = await harness(); t.after(() => h.dispose()); useFunction(h);
         const gate = localFailures(failures); globalThis.Worker = gate.Worker;
         const initial = h.f.saved(), notices = h.f.counts().notices;
         await h.generate('normal', 'Take off the amulet.'); await h.drain();
         assert.equal(h.requests.length, 1); assert.equal(h.disposedSessions(), 1);
-        if (failures > 1) {
+        if (failures > 3) {
             for (let retry = 0; retry < 3; retry++) {
                 assert.equal(h.updater.status().retryIndex, 1);
                 assert.deepEqual(h.f.saved().state, initial.state);
@@ -376,7 +454,7 @@ test('E5: regenerate reuses the original paid input after editing the same messa
     const previousWorker = globalThis.Worker; t.after(() => {globalThis.Worker = previousWorker;});
     for (const change of ['none', 'reload', 'edit', 'new-message']) {
         const h = await harness(); t.after(() => h.dispose()); useFunction(h);
-        const gate = localFailures(2); globalThis.Worker = gate.Worker;
+        const gate = localFailures(4); globalThis.Worker = gate.Worker;
         await h.generate('normal', 'Take off the amulet.'); await h.drain();
         assert.equal(h.requests.length, 1); assert.equal(h.prose.length, 0);
         assert.equal(h.updater.status().retryIndex, 1);
@@ -398,7 +476,7 @@ test('E4: pending local submissions are released on cancel, chat, state, rules a
     const previousWorker = globalThis.Worker; t.after(() => {globalThis.Worker = previousWorker;});
     for (const change of ['cancel', 'chat', 'state', 'rules', 'dispose']) {
         const h = await harness(); t.after(() => h.dispose()); useFunction(h);
-        const gate = localFailures(2); globalThis.Worker = gate.Worker;
+        const gate = localFailures(4); globalThis.Worker = gate.Worker;
         await h.generate('normal', 'Take off the amulet.'); await h.drain();
         assert.equal(h.updater.status().retryIndex, 1);
         if (change === 'cancel') {h.before().cancel();}
@@ -444,7 +522,7 @@ test('B4: deferred input waits for adoption; after gets before facts with only i
     await h.generate('regenerate'); await h.drain();
     assert.equal(h.captures[0], h.chat()[1].mes); assert.equal(h.requests.length, 1);
     h.append({ mes: 'The amulet is off.', name: 'Hero' });
-    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }));
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }));
     accepted(await h.updater.update({ stage: 'after', index: 2 }));
     const manuscript = mounted(h.requests[1], 'read_manuscript'), guide = mounted(h.requests[1], 'read_writing_guide');
     assert.equal(manuscript.beforeUpdate.outcome, 'applied'); assert.equal(guide.actions.length, 0);
@@ -489,7 +567,7 @@ test('B10: an empty before result clears prior prose context and survives reload
     const h = await harness(); t.after(() => h.dispose());
     await h.generate('normal', 'Take off the amulet.'); await h.drain();
     assert.ok(h.prose.at(-1)!.prompt);
-    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }));
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }));
     await h.generate('normal', 'Hello.'); await h.drain();
     const receipt = h.f.saved().records[2].entries[0];
     assert.equal(receipt.beforeUpdate!.outcome, 'applied');
@@ -511,7 +589,7 @@ test('B10: actions without net changes and empty submissions with rule changes b
         if (actionOnly) {bundle.definition.actions.find(action => action.id === 'unequip')!.effects = [{ path: ['hero', 'amulet'], value: { literal: true } }];}
         else {
             bundle.definition.rules[0].value = { literal: 120 };
-            h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }));
+            h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }));
         }
         h.f.setCard(bundle);
         await h.generate('normal', 'A player message.'); await h.drain();
@@ -552,7 +630,7 @@ test('B11: no-change before actions keep converted parameters across reload and 
     assert.deepEqual(JSON.parse(h.prose.at(-1)!.prompt.split('\n').slice(1).join('\n')), outcome);
     assert.equal(h.requests.length, 1);
     h.append({ mes: 'Both healing items were used.', name: 'Hero' });
-    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }));
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }));
     accepted(await h.updater.update({ stage: 'after', index: 2 }));
     assert.deepEqual(mounted(h.requests[1], 'read_manuscript').beforeUpdate, outcome);
     assert.deepEqual(h.f.saved().state, initial);
@@ -570,9 +648,9 @@ test('B6: auxiliary generation and cancellation do not publish; normal before ha
     h.answer(() => {started(); return new Promise(resolve => {release = resolve;});});
     const proseCount = h.prose.length;
     await h.generate('regenerate'); await requestStarted; h.before().cancel();
-    release({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }); await h.drain();
+    release({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }); await h.drain();
     assert.equal(h.f.saved().records[1].entries.length, 0); assert.equal(h.prose.length, proseCount);
-    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] }));
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] }));
     const saves = h.f.counts().saves;
     h.f.failSave(); await h.generate('regenerate'); await h.drain();
     assert.equal(h.prose.length, proseCount + 1); assert.equal(accepted(h.results.at(-1)!).saved, undefined);
@@ -585,7 +663,7 @@ test('B8: a newer player message takes over after the cancelled updater releases
     const h = await harness(); t.after(() => h.dispose());
     let release!: (value: unknown) => void, started!: () => void;
     const requestStarted = new Promise<void>(resolve => {started = resolve;});
-    const response = { completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[]}' }] };
+    const response = { completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No injury or equipment change."}' }] };
     h.answer(() => {started(); return new Promise(resolve => {release = resolve;});});
     await h.generate('normal', 'Old player action.'); await requestStarted;
     await h.generate('normal', 'New player action.');

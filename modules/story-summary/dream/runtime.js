@@ -11,6 +11,21 @@ function saveTarget(context) {
         ? { filename, characterName: character.name, avatar: character.avatar } : null;
 }
 
+// A retry may save only the newest continuation. Older pending writes are
+// needed only for a live message, a swipe, or its last confirmed fallback.
+function pruneSupersededWrites(records, chat) {
+    const stale = new Set(records.keys());
+    function keep(receipt) {
+        while (receipt && stale.delete(receipt.writeId)) receipt = records.get(receipt.writeId);
+    }
+    for (const message of chat) {
+        keep(message?.extra?.[DREAM_RECEIPT_KEY]);
+        for (const swipe of message?.swipe_info ?? []) keep(swipe?.extra?.[DREAM_RECEIPT_KEY]);
+        if (!stale.size) return;
+    }
+    for (const id of stale) records.delete(id);
+}
+
 export function createDreamRuntime({ getContext, getStream, bindEvents, onError, onConfirmed, observeSave = observeDreamHttpSave }) {
     let pending;
     let observer;
@@ -74,11 +89,19 @@ export function createDreamRuntime({ getContext, getStream, bindEvents, onError,
             if (!observer) {
                 try {
                     const records = unconfirmedInChat;
+                    const owner = context.chatId;
                     const stop = observeSave(target, () => records, ids => {
                         let changed = false;
                         for (const id of ids) if (records.delete(id)) changed = true;
+                        if (!changed) return;
+                        if (records.size) {
+                            const live = getContext();
+                            if (live?.chatId === owner && unconfirmed.get(live.chatMetadata) === records) {
+                                pruneSupersededWrites(records, live.chat);
+                            }
+                        }
                         if (!records.size && observer?.records === records) closeObserver();
-                        if (changed) onConfirmed?.(context.chatId);
+                        onConfirmed?.(owner);
                     });
                     observer = Object.assign(stop, { records });
                 } catch (error) {

@@ -48,7 +48,13 @@ Ordinary operations and action-level triggers finish first. Calculate edits then
 
 ## Model turns and testing
 
-The updater injects existing context, state, rules and the enabled stage's tool declarations. Each update allows five custom tool calls in total, counted across the correction. A response whose tool calls would exceed that total fails the update with `extension-limit` and runs none of them. Invalid tool arguments and tool execution errors return `{ok:false,error}` to the model and still count; other tool failures, such as code the player has not allowed, end the update. A successful write ends immediately. Write is submitted alone; a batch mixing it with other tools executes nothing. The initial failed submission permits one correction. Every tool result continues the same model conversation.
+The updater supplies context, starting state, rules and the enabled stage's tools. A stage with no direct write scope, action or custom tool runs locally with an empty operations array, including normal calculations and scripts.
+
+Custom tools can be called five times per stage across all retries. A batch exceeding this limit fails with `extension-limit` before running any of its tools. Tool results continue the same conversation. A custom tool and write in one batch execute neither. The four platform handoff receipts are already supplied; repeating them alone uses the correction budget, and repeating them alongside a single write leaves that write to be checked.
+
+Temporary request failures, transport fallbacks and rejected submissions share three additional model attempts, including at most two retries for explicit refusal. A valid before-stage action that still fails its precondition after correction is reported as rejected to the story.
+
+An empty write or a batch of direct edits that all leave values unchanged needs a nonblank top-level `noChangeReason`. This explanation belongs to the live result only. Scripts and the public API receive just the operations array. A corrected write replaces the entire rejected batch and follows the same card rules as the first write.
 
 `checkDraft` and `tryDefinition` ([signatures](<../SKILL.md#how-to-check-the-actual-draft>)) are pure trials. `preview(input,{prepared})` uses the chat's saved rules and changes no variables, history or `lastResult()`. Supply simulated preparation explicitly. Use the returned state for the next trial. These calls do not ask the host for data or run committed feedback.
 

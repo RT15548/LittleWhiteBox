@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { checkOperands, needsModel } from '../model/tools.js';
+import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
+import { createUpdateRetries } from '../model/retry.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -12,7 +15,6 @@ import { createExtensionRun } from '../extensions/runtime.js';
 import { activeTools, extensionPath, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import { inspectInput } from '../engine/input.js';
 import { buildUpdateTask } from '../model/prompts.js';
-import { writeExample } from '../model/tools.js';
 import { equipmentExample } from '../definition/example.js';
 import { createPublicAgentApi, type AgentChatInput, type AgentChatResult, type PublicAgentApi } from '../../../agent-core/public-api.js';
 import * as agentCore from '../../../agent-core/browser-entry.js';
@@ -288,25 +290,152 @@ async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[],
     const source=ts.transpileModule(readFileSync(new URL('../model/updater.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
     const factory=runInNewContext(source+'\ncreateState3Updater',{
         getContext:()=>ctx, latestUserIndex:()=>0, captureContext:async(_ctx:unknown,_target:unknown,task:AgentChatInput)=>{reservations.push(task);return {};}, exposeVariableReads:()=>()=>{}, passageText:(text:string)=>text,
-        compileDefinition,buildUpdateTask,writeExample,SUBMIT_TOOL:'write',readSettings:()=>({source:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
-        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,
+        compileDefinition,buildUpdateTask,SUBMIT_TOOL:'write',readSettings:()=>({source:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
+        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,createUpdateRetries, needsModel, checkOperands, TOOL_ARGUMENTS_INVALID,
         window:{xiaobaixAgent:api??{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
             toolResult:(call:{id:string},value:Json)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify(value)}),dispose(){}})}},
     });
-    const updater=factory({service:h.service,adapter:h.adapter,available(){}});
-    return {...h,tasks,reservations,updater};
+    const phases:string[]=[];
+    const updater=factory({service:h.service,adapter:h.adapter,available(){},track(_index:number,_stage:string,phase:string){phases.push(phase);}});
+    return {...h,tasks,reservations,updater,phases};
 }
 const response=(calls:{name:string;arguments:string;id?:string}[]):AgentChatResult=>({completion:'complete',truncated:false,text:'',toolCalls:calls,
     reply:{role:'assistant',content:'',tool_calls:calls.map((call,index)=>({id:call.id||String(index),type:'function',function:{name:call.name,arguments:call.arguments}}))},usage:{}} as AgentChatResult);
-const write=(input:unknown)=>({name:'write',arguments:JSON.stringify({state:input})});
+const write=(input:unknown[])=>({name:'write',arguments:JSON.stringify(input.length ? {state:input} : {state:[],noChangeReason:'The party rested without marching.'})});
 const tool={name:'inspect_party',id:'lookup',arguments:'{}'};
 
-function offlineApi(toolMode: string) {
+function offlineApi(toolMode: string, provider = 'openai-compatible', core = agentCore) {
     const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'fixture', presets: { fixture: {
-        provider: 'openai-compatible', model: 'fixture', apiKey: 'offline', baseUrl: 'https://offline.invalid', toolMode,
+        provider, model: 'fixture', apiKey: 'offline', baseUrl: 'https://offline.invalid', toolMode,
     } } });
-    return createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => agentCore }).api;
+    return createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => core }).api;
 }
+
+// Only the corrected batch may change the save. Guessing which earlier
+// edits to keep can corrupt the card's result or buy an unnecessary retry.
+test('corrections execute the complete replacement once, under the same card rules as a first write', async () => {
+    const cost = {op:'inc', path:['party','stamina'], delta:-1};
+    const wrong = {op:'remove', path:['party','typo']};
+    const mark = {op:'set', path:['party','roll'], value:1};
+    const fire = {action:'fire', params:{}};
+    const rest = {...cost, delta:0};
+    for (const [steps, stamina, roll] of [
+        [[write([cost, wrong]), write([mark])], 10, 1],
+        [[write([cost, wrong]), write([cost])], 9, 0],
+        [[write([cost, wrong]), write([fire])], 9, 1],
+        [[write([cost, fire])], 8, 1],
+        [[write([cost, wrong]), write([cost, fire])], 8, 1],
+        [[write([cost, wrong]), write([fire, cost])], 8, 1],
+        [[write([cost, wrong]), write([])], 10, 0],
+        [[write([rest]), {name:'write',arguments:JSON.stringify({state:[rest],noChangeReason:'rest'})}], 10, 0],
+        [[write([cost, {...mark,delta:2}]), write([mark])], 10, 1],
+        [[write([wrong]), write([{...cost,delta:-100}]), write([cost])], 9, 0],
+        [[write([{...fire,...cost}]),write([cost])],9,0],
+    ] as const) {
+        const h = await updaterHarness('after',steps.map(step => response([step])));
+        h.bundle.definition.access.push({path:mark.path, direct:true, stages:['after'], description:'Hit marker.'});
+        h.bundle.definition.actions.push({ id:'fire', title:'Fire', description:'Use one stamina and mark hit.', stages:['after'],
+            parameters:{type:'object',properties:{}}, conversions:[], requires:{literal:true}, effects:[
+                {path:cost.path,value:{op:'subtract',args:[{get:cost.path},{literal:1}]}}, {path:mark.path,value:{literal:1}},
+            ] });
+        h.setCard(h.bundle);
+        const result = accepted(await h.updater.update({stage:'after',index:0}));
+        assert.deepEqual(result.state, {party:{stamina,roll}});
+        assert.deepEqual(h.saved().state, result.state);
+        assert.equal(h.tasks.length,steps.length);
+        assert.deepEqual(h.counters,{prepare:1,after:1});
+        assert.equal(h.saved().records[0].entries.length,1);
+    }
+});
+
+// No decision to buy. Local-only stages must still run the scripts and save once.
+test('no model choices runs locally with scripts, no session or context capture', async () => {
+    const h = await updaterHarness('after', [], {openSession() {throw Error('unexpected request');}} as unknown as PublicAgentApi);
+    h.bundle.definition.access[0].direct = false;
+    h.bundle.definition.extensions!.tools!.inspect_party.enabled = false;
+    h.bundle.scripts!.calculate = '() => [{op:"inc",path:["party","stamina"],delta:-2}]';
+    h.setCard(h.bundle);
+    const result = accepted(await h.updater.update({stage:'after',index:0}));
+    assert.deepEqual(result.state, {party:{stamina:8,roll:0}});
+    assert.deepEqual(h.counters,{prepare:1,after:1});
+    assert.deepEqual(h.saved().state,result.state);
+    assert.equal(h.reservations.length,0);
+});
+
+// Both transports must carry the explanation without billing for a correction or changing the card script input.
+test('native and simplified writes accept explained empty batches and pass only operations to the card', async t => {
+    const args = write([]).arguments;
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        const payload = ++sends === 1 ? args : JSON.stringify({ input_json: args });
+        return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
+            tool_calls: [{ id: 'rest', type: 'function', function: { name: 'write', arguments: payload } }],
+        } }] });
+    });
+    for (const mode of ['native', 'native-simple']) {
+        const h = await updaterHarness('after', [], offlineApi(mode));
+        const result = accepted(await h.updater.update({ stage: 'after', index: 0 }));
+        const script = result.extensions!.calls.find((call: ExtensionTrace) => call.kind === 'calculate')!;
+        assert.deepEqual((script.input as { submission: unknown }).submission, []);
+        assert.equal(result.extensions!.modelRequests, 1);
+    }
+    assert.equal(sends, 2);
+});
+
+// Invalid envelopes and broken arguments must be correctable without an extra manual run.
+test('both wire modes correct malformed tools and count only actual dispatches', async t => {
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        const n = ++sends;
+        const args = write([{op:'inc',path:['party','stamina'],delta:-2}]).arguments;
+        const payload = n % 3 === 1 ? '{"state":[' : n % 3 === 2 ? JSON.stringify({state:[]})
+            : n === 3 ? args : JSON.stringify({input_json:args});
+        return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:'',
+            tool_calls:[{id:'w',type:'function',function:{name:'write',arguments:payload}}]}}]});
+    });
+    for (const mode of ['native','native-simple']) {
+        const h = await updaterHarness('after', [], offlineApi(mode));
+        const result = accepted(await h.updater.update({stage:'after',index:0}));
+        assert.deepEqual(result.state,{party:{stamina:8,roll:0}});
+        assert.equal(result.extensions!.modelRequests,3);
+        assert.deepEqual(h.counters,{prepare:1,after:1});
+    }
+    assert.equal(sends,6);
+});
+
+// Real adapter fallbacks must share the model budget, or four attempts can bill eight sends.
+test('host native tool fallback and empty replies share four sends', async () => {
+    let sends = 0;
+    const hostClient = {
+        buildHostChatCompletionGenerateRequest() {throw Error('unexpected inspection');},
+        streamHostChatCompletion() {throw Error('unexpected stream');},
+        async createHostChatCompletion(body: unknown, options: { onRequest(request: unknown): void }) {
+            options.onRequest({body});
+            if (++sends % 2) {throw new Error("Cannot read properties of null (reading 'function')");}
+            return {choices:[{finish_reason:'stop', message:{role:'assistant',content:''}}]};
+        },
+    };
+    const api = offlineApi('native', 'sillytavern-openai-compatible', {
+        ...agentCore, createAgentAdapter: config => agentCore.createAgentAdapter(config, {hostClient}),
+    });
+    const h = await updaterHarness('after', [], api);
+    const initial = h.saved(), result = await h.updater.update({ stage: 'after', index: 0 });
+    assert.equal(sends, 4); assert.equal(result.extensions.modelRequests, sends);
+    assert.equal(result.ok, false); assert.deepEqual(h.saved(), initial);
+});
+
+test('Responses compatibility, rate limiting and empty submissions share four sends', async t => {
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        sends++;
+        if (sends === 1) {return Response.json({ error: { message: 'busy' } }, { status: 429, headers: { 'retry-after-ms': '1' } });}
+        return Response.json({ id: 'fixture', object: 'response', status: 'completed', output: [] });
+    });
+    const h = await updaterHarness('after', [], offlineApi('native', 'openai-responses'));
+    const initial = h.saved(), result = await h.updater.update({ stage: 'after', index: 0 });
+    assert.equal(sends, 4); assert.equal(result.extensions.modelRequests, sends);
+    assert.equal(result.ok, false); assert.deepEqual(h.saved(), initial);
+});
 
 // The real card supplies the roll. Checking its result before preparation loses
 // a valid move; accepting an invalid result would corrupt the saved state.
@@ -333,8 +462,8 @@ test('simplified wire lets march prepare its own die and settlement checks the c
     assert.deepEqual(invalid.saved(),before); assert.deepEqual(invalid.counters,{prepare:1,after:0});
 });
 
-// Adding a wire example must not evict chat history from other users' presets.
-test('only a simplified preset reserves its card example when capturing chat', async () => {
+// Fabricated edits bias the model and waste context.
+test('all modes reserve the same real card inputs without invented edits', async () => {
     const reservations = [];
     const initial = fixture(); accepted(await initial.service.enable(equipmentExample()));
     for (const mode of ['native','tagged-json','native-simple']) {
@@ -342,7 +471,7 @@ test('only a simplified preset reserves its card example when capturing chat', a
         h.load(initial.saved());
         const preview = await h.updater.previewRequest({stage:'after',index:0});
         const [reservation] = h.reservations;
-        assert.equal(Boolean(reservation.simpleNative?.examples.write), mode === 'native-simple');
+        assert.equal(reservation.simpleNative?.examples, undefined);
         assert.equal(Boolean(preview.wireTools), mode === 'native-simple');
         reservations.push(JSON.stringify(reservation));
     }
@@ -355,6 +484,7 @@ test('X1/X2: both stages use same-session tools, one correction and one preparat
         const h=await updaterHarness(stage,replies);
         const result=accepted(await h.updater.update({stage,index:0}));
         assert.equal(h.tasks.length,3); assert.equal(result.extensions!.modelRequests,3);
+        assert.deepEqual(h.phases.filter(phase=>['prepare','committed'].includes(phase)),['prepare','committed']);
         assert.deepEqual(h.counters,{prepare:1,after:1});
         assert.equal(result.extensions!.calls.filter((call:ExtensionTrace)=>call.kind==='tool').length,1);
         assert.equal(h.tasks[1].messages.at(-1)!.role,'tool');
@@ -362,13 +492,21 @@ test('X1/X2: both stages use same-session tools, one correction and one preparat
     }
 });
 
-// Declared handoff tools must not become rejected submissions (lost updates / wasted correction).
-test('X1: a repeated handoff call receives its receipt without running card code, then write settles', async () => {
+// Duplicate reads must share the correction budget without running card code.
+test('X1: a repeated handoff call is corrected without running card code, then write settles', async () => {
     const repeat={name:'read_work_requirements',id:'again',arguments:'{}'};
     const h=await updaterHarness('before',[response([repeat]),response([write(march)])]);
     const result=accepted(await h.updater.update({stage:'before',index:0}));
     assert.equal(h.tasks.length,2); assert.equal(result.extensions!.calls.filter((call:ExtensionTrace)=>call.kind==='tool').length,0);
-    assert.deepEqual(JSON.parse(String(h.tasks[1].messages.at(-1)!.content)),handoffReceipt('read_work_requirements'));
+    assert.equal(h.phases.filter(phase => phase === 'correcting').length, 1);
+    const together = await updaterHarness('before', [response([repeat,write(march)])]);
+    accepted(await together.updater.update({stage:'before',index:0}));
+    assert.equal(together.tasks.length,1);
+    const loop = await updaterHarness('before', Array.from({length:5}, () => response([repeat])));
+    const initial = loop.saved();
+    assert.equal((await loop.updater.update({stage:'before',index:0})).ok,false);
+    assert.equal(loop.tasks.length,4);
+    assert.deepEqual(loop.saved(), initial);
 });
 test('X1: sixth tool call stops without publication and no-extension cards retain one request',async()=>{
     const h=await updaterHarness('before',Array.from({length:6},()=>response([tool])));

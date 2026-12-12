@@ -21,6 +21,7 @@ import {
     normalizeReasoningConfig,
 } from '../reasoning-config.js';
 import { stripToolProtocolMarker } from './tool-protocol-marker.js';
+import { deepSeekToolIntent } from './deepseek-tool-history.js';
 
 const PROMPT_CACHE_CONTROL = Object.freeze({ type: 'ephemeral' });
 const CACHEABLE_MESSAGE_BLOCKS = new Set(['text', 'image', 'tool_use', 'tool_result']);
@@ -223,7 +224,7 @@ function buildToolUseBlocksFromToolCalls(toolCalls = []) {
         .filter(Boolean);
 }
 
-export function buildAnthropicMessages(sourceMessages) {
+export function buildAnthropicMessages(sourceMessages, { deepSeekThinkingWithTools = false } = {}) {
     const messages = stripToolProtocolMarker(sourceMessages);
     const filtered = [];
     // Before replay v1, outgoing requests moved tool blocks and lacked is_error.
@@ -273,9 +274,12 @@ export function buildAnthropicMessages(sourceMessages) {
         }
 
         if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+            // Native turns (including signatures) were replayed above. Only
+            // caller-built calls need a DeepSeek Messages thinking block.
             filtered.push({
                 role: 'assistant',
                 content: [
+                    ...(deepSeekThinkingWithTools ? [{ type: 'thinking', thinking: deepSeekToolIntent(message.content) }] : []),
                     ...(message.content ? [{ type: 'text', text: message.content }] : []),
                     ...buildToolUseBlocksFromToolCalls(message.tool_calls),
                 ],
@@ -347,9 +351,9 @@ function resolveAnthropicRequestProtocol(config = {}, task = {}) {
         baseUrl: config.baseUrl,
         model: config.model,
     });
+    const forceTool = toolChoice?.type === 'any' || toolChoice?.type === 'tool';
     const reasoningDisabledForForcedTool = requestedReasoning.mode === 'on'
-        && capability.intensity.kind === 'budget'
-        && (toolChoice?.type === 'any' || toolChoice?.type === 'tool');
+        && capability.intensity.kind === 'budget' && forceTool;
     const maxTokens = task.maxTokens ?? normalizeMaxTokens(config.maxTokens);
     const effectiveReasoning = resolveTaskReasoning('anthropic', config, {
         ...requestedReasoning,
@@ -357,6 +361,8 @@ function resolveAnthropicRequestProtocol(config = {}, task = {}) {
     }, {
         maxTokens,
     });
+    const deepSeekThinkingWithTools = sourceTools.length > 0 && effectiveReasoning.mode !== 'off'
+        && resolveModelFamily(config.model) === 'deepseek';
     if (effectiveReasoning.mode === 'on' && capability.intensity.kind === 'budget') {
         const { budgetTokens } = effectiveReasoning;
         const { min } = capability.intensity;
@@ -372,7 +378,9 @@ function resolveAnthropicRequestProtocol(config = {}, task = {}) {
     return {
         capability,
         maxTokens,
-        toolChoice,
+        // DeepSeek defaults to thinking and rejects forced client tools in this mode.
+        toolChoice: deepSeekThinkingWithTools && forceTool ? { type: 'auto' } : toolChoice,
+        deepSeekThinkingWithTools,
         effectiveReasoning,
         reasoningDisabledForForcedTool,
     };
@@ -410,7 +418,7 @@ export class AnthropicAdapter {
         const body = {
             model: this.config.model,
             system,
-            messages: buildAnthropicMessages(task.messages),
+            messages: buildAnthropicMessages(task.messages, protocol),
             ...(tools.length ? {
                 tools,
                 tool_choice: protocol.toolChoice,
@@ -509,6 +517,7 @@ export class AnthropicAdapter {
         }
         const requestInspection = this.inspectRequest(task, { body, protocol });
         sent.requestInspection = requestInspection;
+        task.onModelDispatch?.();
         let response;
         const toolDraftMap = new Map();
 

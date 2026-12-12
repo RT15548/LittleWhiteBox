@@ -99,6 +99,31 @@ test('a vocabulary change starts an update against the existing corpus without r
     assert.equal(host.chunkReads, 1);
 });
 
+test('aliases use one weight per form and count each term once across chunks on the same floor', async t => {
+    const tokenizer = {
+        entities: new Map([['amber', 'Amber'], ['ember', 'Amber']]),
+        tokenizeForIndex: text => text.split(' '),
+    };
+    const index = new mod.LexicalCorpus(tokenizer);
+    const docs = [
+        { id: 'a', type: 'chunk', floor: 1, text: 'amber ember amber harbor' },
+        { id: 'b', type: 'chunk', floor: 1, text: 'amber harbor' },
+        { id: 'c', type: 'event', floor: null, text: 'ember' },
+    ];
+    await index.applyBatch([{ docs }], tokenizer, () => true);
+    const weight = t.mock.method(index, 'getIdf');
+    const hits = mod.searchLexicalIndex(index, ['amber', 'harbor', 'ember']);
+    assert.equal(weight.mock.callCount(), 3);
+    assert.deepEqual(hits.queryTerms, ['amber', 'harbor']);
+    assert.deepEqual(hits.eventIds, ['c']);
+    assert.equal(hits.termFloorHits.amber.length, 2);
+    assert.equal(hits.floorLexScores[0].hitTermsCount, 2);
+    await index.applyBatch([{ floor: 1 }], tokenizer, () => true);
+    assert.equal(index.documentCount, 1);
+    assert.deepEqual(index.search('amber', { exact: true }), []);
+    assert.deepEqual(mod.searchLexicalIndex(index, ['amber']).eventIds, ['c']);
+});
+
 test('joining an incremental writer keeps update mode before and after it takes the cache', async t => {
     const index = await mod.getLexicalIndex();
     const entered = deferred(), release = deferred();

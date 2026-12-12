@@ -3,6 +3,19 @@ import { CONTRACTS, contractLimit } from '../../domains/crypto-trading/rules.js'
 import type { Symbol } from '../../domains/crypto-trading/types.js';
 
 export const COPY = Object.freeze({
+    cross: '全仓', mode: '保证金模式', crossNote: '全仓仓位共用合约资金，盈亏互抵。强平时所有全仓仓位一起平仓。',
+    isolatedNote: '每个仓位独立承担盈亏，支持手动增减保证金。', modeLocked: '请先平仓并撤销该合约的开仓委托，再切换模式。',
+    adjust: '调整保证金', increase: '增加', decrease: '减少', maxAdd: '最多可增加', maxRemove: '最多可减少',
+    leverageTitle: '调整杠杆', leverageLocked: '调整杠杆前，请先撤销该合约的开仓委托。',
+    protect: '止盈止损', takeProfit: '止盈', stopLoss: '止损', clearStops: '取消止盈止损',
+    triggerNote: '标记价格触发后，按市价平掉剩余仓位。', closing: '触发平仓中', closeAll: '市价全平',
+    closeAllNote: '将撤销该仓位的平仓挂单，按当前盘口市价平仓。', updated: '已更新',
+    ratio: '保证金率', warning: '保证金率偏低', currentOnly: '只看当前合约', maxOpen: '可开', closable: '可平',
+    sizeUnit: '下单单位', fraction: '仓位比例', orderType: '委托类型', baseValue: '交易额', minimum: '最少下单', enterSize: '请输入下单数量',
+    enterPrice: '请输入有效价格', needTransfer: '合约余额不足，请先划转 USDT。', noClosable: '暂无可平仓位',
+    partial: '部分成交', resting: '已挂单', noFill: '盘口深度不足，未成交', depth: '盘口更新中', retry: '重试',
+    markWaiting: '标记价格更新中', orderWaiting: '正在获取合约规则', statusOffline: '离线结算', afterAdjust: '调整后保证金',
+    switchDirection: '请先平仓或撤销反向委托。', tradeRules: '永续按整张撮合。全仓共用合约资金，触线先撤开仓单，仍触线则全平。逐仓独立清算。',
     candle: { open: '开', high: '高', low: '低', close: '收', volume: '量' },
     chartRetry: '历史行情重试中',
     title: '币圈交易', markets: '行情', spot: '现货', futures: '合约', assets: '资产', buy: '买入', sell: '卖出',
@@ -23,7 +36,7 @@ export const COPY = Object.freeze({
     confirmOpen: '确认开仓', risk: '逐仓保证金可能全部亏完。断线保留委托和持仓，重连后自动核对。',
     confirmOrder: '确认委托', session: '断线保留委托，重连后继续撮合', filled: '已成交', remaining: '未成交',
     feePaid: '手续费', openFee: '开仓手续费', profit: '价差盈亏', net: '净盈亏',
-    liquidated: '强平结算', offline: '离线参考价结算', simulationClearing: '永续按整张撮合，逐仓整仓清算。清算费上限为剩余逐仓权益；资金费以结算前一分钟的标记收盘价计算。',
+    liquidated: '强平结算', offline: '离线参考价结算', simulationClearing: '清算费上限为对应模式的剩余权益；资金费以结算前一分钟的标记收盘价计算。',
     quoteUnavailable: '行情连接中', stale: '最新价延迟', waitingBook: '交易数据同步中', loading: '正在读取资产', saving: '正在保存',
     restoring: '正在核对离线持仓', uncertain: '保存结果待确认', failed: '操作未完成',
     recoveryRetry: '将自动重试。', settling: '持仓核对中', fillPending: '成交正在补记，请保持酒馆开启。',
@@ -53,6 +66,7 @@ export const COPY = Object.freeze({
 });
 export const riskTier = (symbol: Symbol) => `开仓上限 ${display(contractLimit(symbol), 0)} USDT；首档维持保证金率 ${Number(decimal(CONTRACTS[symbol].tiers[0].rate)) * 100}%。价格变动跨档时按对应档位核算风险。`;
 export const ERRORS: Readonly<Record<string, string>> = Object.freeze({
+    trade_stops: '请检查止盈和止损价格方向。', trade_pending_order: COPY.leverageLocked,
     trade_amount: '请检查价格、数量与最小步长。', trade_minimum: '交易额低于该市场的最小要求。',
     trade_balance: '可用余额不足。', trade_stale: '行情已过期，重连后再下单。', trade_position: '可平仓位已变化，请重新确认。',
     trade_margin_budget: '成交所需保证金已超过填写金额，请重新确认。',
@@ -75,11 +89,3 @@ export function errorText(error: unknown): string {
     const key = error instanceof Error ? error.message : String(error);
     return ERRORS[key] ?? COPY.failed;
 }
-export const APHORISMS = Object.freeze([
-    '小赌伤身，大赌灰飞烟灭。',
-    '你盯着别人的收益，别人盯着你的本金。',
-    '新手死于追高，老手死于抄底，高手死于合约。',
-    '当菜市场大妈都开始和你聊行情，离场的钟声已经响了。',
-    '你永远赚不到认知之外的钱。',
-    '看对了方向，交完手续费，白忙。',
-]);

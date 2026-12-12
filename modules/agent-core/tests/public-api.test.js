@@ -84,8 +84,8 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     const session = await h.api.openSession();
     assert.equal(h.settingsReads(), 1);
     assert.equal(h.coreLoads(), 0);
-    saved.mainConfig.model = 'changed-after-open';
-    saved.mainConfig.reasoning.output = 'show';
+    saved.presets.main.model = 'changed-after-open';
+    saved.presets.main.reasoning.output = 'show';
     await session.chat(input());
     await session.chat(input());
     assert.equal(h.settingsReads(), 1);
@@ -103,7 +103,7 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     assert.equal(h.configs[1].model, 'gemini-2.5-pro');
     assert.equal(h.coreLoads(), 1);
     const logistics = await h.api.openSession({ api: 'logistics' });
-    saved.logisticsConfig = saved.mainConfig;
+    saved.logisticsPresetName = saved.currentPresetName;
     await logistics.chat(input());
     assert.equal(h.configs[2].baseUrl, 'https://logistics.invalid');
     assert.equal(h.configs[2].apiKey, 'logistics-secret-fixture');
@@ -113,11 +113,11 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
 
 test('an unconfigured form never uses another API', async () => {
     for (const [role, key, code] of [
-        ['delegate', 'delegateConfig', 'AGENT_DELEGATE_NOT_CONFIGURED'],
-        ['logistics', 'logisticsConfig', 'AGENT_LOGISTICS_NOT_CONFIGURED'],
+        ['delegate', 'delegatePresetName', 'AGENT_DELEGATE_NOT_CONFIGURED'],
+        ['logistics', 'logisticsPresetName', 'AGENT_LOGISTICS_NOT_CONFIGURED'],
     ]) {
         const saved = settings();
-        saved[key] = null;
+        saved[key] = '';
         const h = harness({ settings: saved });
         await rejectsCode(h.api.openSession({ api: role }), code);
         await rejectsCode(h.api.previewWireTools(input(), { api: role }), code);
@@ -129,7 +129,7 @@ test('an unconfigured form never uses another API', async () => {
 
 test('inherited sendTemperature false suppresses temperature and caller model settings are rejected', async () => {
     const saved = settings();
-    saved.mainConfig.sendTemperature = false;
+    saved.presets.main.sendTemperature = false;
     const h = harness({ settings: saved });
     const session = await h.api.openSession();
     await session.chat(input());
@@ -401,7 +401,7 @@ test('session lifetime signals close sessions and request signal listeners are r
 
 test('public errors retain useful diagnostics/status but only expose code/message/status and scrub every configured key', async () => {
     const saved = settings();
-    saved.mainConfig.apiKey = 'selected-secret-fixture';
+    saved.presets.main.apiKey = 'selected-secret-fixture';
     const raw = Object.assign(new Error('Quota exceeded for selected-secret-fixture, delegate-secret-fixture, tavily-secret-fixture and exa-secret-fixture; request fixture-123'), {
         code: 'provider_quota', status: 429, cause: { config: saved }, config: saved, requestInspection: { config: saved },
     });
