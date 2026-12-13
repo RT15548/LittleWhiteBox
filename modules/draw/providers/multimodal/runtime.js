@@ -10,6 +10,8 @@ import { createDirectGeneration } from './direct-generation.js';
 import { createMultimodalChatRuntime } from './chat-runtime.js';
 import { planDirectInput } from './planning.js';
 import { directCharacterRoster } from './planning-input.js';
+import { captureReferenceSettings, holdReferenceSnapshot, withHeldReferences } from './reference-snapshot.js';
+import { prepareNovelReferenceBackend } from '../novelai/character-reference-backend.js';
 import { loadSharedDrawSettings } from '../../shared/draw-settings.js';
 import { getActiveParamsPreset, PROVIDERS } from './settings-model.js';
 import { getSettings, loadSettings } from './settings.js';
@@ -20,21 +22,41 @@ import { formatOpenAiImageMismatch } from './openai-image-errors.js';
 const client = createImageBackendJobsClient({ getHeaders: getRequestHeaders, getOwner: getCurrentUserHandle });
 
 export function createMultimodalPublicGeneration(provider, jobs = client, plan = planDirectInput, frontend = createMultimodalFrontendTransport(provider)) {
-    return createDirectGeneration(provider, { jobs, frontend, plan, snapshot: () => loadSettings(provider) });
+    const adapter = createDirectGeneration(provider, { jobs, frontend, plan, snapshot: () => loadSettings(provider),
+        prepareReferences: signal => prepareNovelReferenceBackend(getRequestHeaders, signal) });
+    return { ...adapter, async generate(request, settings, options = {}) {
+        options.signal?.throwIfAborted();
+        const shared = await loadSharedDrawSettings();
+        const presentCharacters = options.presentCharacters ?? directCharacterRoster(request, shared);
+        const captured = settings.characterReferences ? settings : captureReferenceSettings(provider, settings, shared, presentCharacters);
+        return withHeldReferences(captured, config => adapter.generate(request, config, { ...options, presentCharacters }));
+    } };
 }
 
-export async function captureMultimodalGeneration(execution, input, resolveScene = resolveDrawAgentProviderConfig) {
-    const { apiBaseUrl, apiKey, timeout, sendMode, imageApi, responsesModel, overrideSize, paramsPresets, selectedParamsPresetId, promptPresets, selectedPromptPresetId } = execution;
+export function captureMultimodalGeneration(execution, input, resolveScene = resolveDrawAgentProviderConfig, provider) {
+    // A style preset can be replaced while the scene connection is still loading.
+    return withHeldReferences(execution, settings => prepareSnapshot(settings, input, resolveScene, provider));
+}
+
+async function prepareSnapshot(execution, input, resolveScene, provider) {
+    const { apiBaseUrl, apiKey, timeout, sendMode, imageApi, responsesModel, overrideSize, promptPresets, selectedPromptPresetId } = execution;
+    const { styleReferenceEnabled, styleReferenceFiles, ...paramsPreset } = getActiveParamsPreset(execution);
     const [{ providerConfig: sceneConfig }, shared] = await Promise.all([resolveScene({ timeout }), loadSharedDrawSettings()]);
     const presentCharacters = directCharacterRoster(input, shared);
-    return { execution, sceneConfig, presentCharacters, fingerprint: {
-        characterRoster: sha256(stableSerialize(presentCharacters)),
+    const captured = captureReferenceSettings(provider, execution, shared, presentCharacters);
+    // Cache the actual portrait attached to each form, independently of local IDs.
+    const files = new Map(captured.characterReferences.map(({ id, ...portrait }) => [id, portrait]));
+    const roster = presentCharacters.map(({ libraryCharacterId, ...form }) => ({ ...form, ...files.get(libraryCharacterId) }));
+    const fingerprint = {
+        characterRoster: sha256(stableSerialize(roster)),
         imageConnection: sha256(stableSerialize({ apiBaseUrl, apiKey, sendMode, imageApi, responsesModel })),
         sceneConfig: sha256(stableSerialize(sceneConfig)),
         timeout, overrideSize,
-        paramsPreset: paramsPresets.find(preset => preset.id === selectedParamsPresetId),
+        paramsPreset,
+        ...(styleReferenceEnabled ? { styleReferences: sha256(stableSerialize(styleReferenceFiles)) } : {}),
         promptPreset: promptPresets.find(preset => preset.id === selectedPromptPresetId),
-    } };
+    };
+    return { execution: captured, sceneConfig, presentCharacters, fingerprint, dispose: holdReferenceSnapshot(captured) };
 }
 
 export const multimodalProviders = Object.fromEntries(Object.keys(PROVIDERS).map(provider => {
@@ -56,7 +78,7 @@ export const multimodalProviders = Object.fromEntries(Object.keys(PROVIDERS).map
                 overrideSize: input.overrideSize };
         },
         getGenerationSnapshot(input = {}) {
-            return captureMultimodalGeneration(getSettings(provider), input);
+            return captureMultimodalGeneration(getSettings(provider), input, resolveDrawAgentProviderConfig, provider);
         },
         async generateImage({ generationConfig = getSettings(provider), sceneConfig, presentCharacters, onPromptData, onQueueStateChange, signal, ...request } = {}) {
             let requested;

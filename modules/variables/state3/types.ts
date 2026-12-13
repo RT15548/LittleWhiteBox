@@ -97,6 +97,8 @@ export interface Snapshot {
     target: { floor: number; swipeId: number };
     /** The chat contains only its non-system, non-user greeting. */
     opening?: boolean;
+    /** Original greeting position, independent of the live swipe slot after deletion. */
+    openingIndex?: number;
 }
 export interface HostAdapter<S extends Snapshot = Snapshot> {
     bundle(): Bundle;

@@ -24,7 +24,7 @@
         "properties": {
           "clock": {
             "type": "object",
-            "description": "已审分钟数与截止分钟数。",
+            "description": "从午夜起经过的分钟数与截止分钟数。",
             "required": [
               "minute",
               "limit"
@@ -32,7 +32,7 @@
             "properties": {
               "minute": {
                 "type": "integer",
-                "description": "已审分钟，0 到 480。",
+                "description": "午夜为 0，早七点为 420，早八点为 480。",
                 "minimum": 0,
                 "maximum": 480
               },
@@ -478,6 +478,15 @@
       }
     }
   },
+  "openings": [
+    {},
+    {
+      "docket": {
+        "clock": { "minute": 420 },
+        "people": { "witness": { "trust": 3 } }
+      }
+    }
+  ],
   "access": [
     {
       "path": [
@@ -485,7 +494,7 @@
         "clock"
       ],
       "direct": false,
-      "description": "已审分钟数与截止分钟数。",
+      "description": "从午夜起经过的分钟数与截止分钟数。早八点（480 分钟）收卷。",
       "update": "只有玩家明确要求等待、推进时间或给出耗时才提交 advance；不为每次对话自动扣时间。"
     },
     {

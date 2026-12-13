@@ -2,17 +2,18 @@ import { createMemoryChatContextEstimator, memoryRegenerationNote } from './conv
 import { REVIEW_LIMITS } from './limits.js';
 import { requireMemory } from './errors.js';
 import { memoryRunError } from './run-feedback.js';
+import { MEMORY_CHAT_COPY } from './chat-copy.js';
 
 export const MEMORY_CHAT_PAGE_SIZE = 20;
 export const MEMORY_CHAT_TOOL_LIMIT = 20;
 export const MEMORY_CHAT_CONTEXT_DELAY_MS = 250;
-const contextPending = status => ({ status, used: null, limit: REVIEW_LIMITS.inputTokens, trigger: REVIEW_LIMITS.compactTokens });
+const contextPending = status => ({ status, used: null, limit: REVIEW_LIMITS.contextTokens, trigger: REVIEW_LIMITS.compactTokens });
 
 /** Page-lifetime conversation. Stored memory, automatic runs and UI mounting are not its history. */
 export function createMemoryChatController({ identity, chatId, scheduler, execute, status, previewAccess, summaryStyle = () => '', changed }) {
     let binding = null, generation = 0, serial = 0;
     let turns = [], history = [], beforeLast = [], draft = '', activeId = null, failure = '';
-    let pendingRun = null, pageOffset = 0;
+    let pendingRun = null, pageOffset = 0, previewConfig;
     let context = contextPending('loading'), estimateContext = createMemoryChatContextEstimator();
     let updateTimer = null, contextTimer = null;
     const emitted = new Map();
@@ -28,7 +29,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
         contextTimer = setTimeout(() => {
             contextTimer = null;
             if (epoch !== generation || binding !== identity() || activeId) return;
-            try { context = { ...estimateContext({ question: draft, history, ...previewAccess(), summaryStyle: summaryStyle() }), status: 'ready' }; }
+            try { context = { ...estimateContext({ question: draft, history, config: previewConfig, ...previewAccess(), summaryStyle: summaryStyle() }), status: 'ready' }; }
             catch (error) { context = { ...contextPending('unavailable'), error: memoryRunError(error) }; }
             notify();
         }, MEMORY_CHAT_CONTEXT_DELAY_MS);
@@ -66,7 +67,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
                 older: start > 0 ? pageOffset + MEMORY_CHAT_PAGE_SIZE : null,
                 newer: pageOffset > 0 ? Math.max(0, pageOffset - MEMORY_CHAT_PAGE_SIZE) : null },
             draft, activeId, activeStatus: activeId ? turns.at(-1)?.status : null,
-            busy: activeId !== null, automatic: current.automatic, ranges: current.ranges,
+            busy: activeId !== null, automatic: current.automatic, ranges: current.ranges, canMaintain: current.canMaintain,
             context: structuredClone(context), error: failure };
     }
     function query(request = {}) {
@@ -84,10 +85,18 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
         const previous = turns.at(-1);
         const question = regenerate ? previous?.question : request.text;
         requireMemory(typeof question === 'string' && question.trim(), 'invalid_arguments', '', 'text');
+        const shortcutId = regenerate ? previous?.shortcut : request.shortcut;
+        const shortcut = MEMORY_CHAT_COPY.shortcuts.find(item => item.id === shortcutId && item.question === question);
+        if (shortcutId) {
+            requireMemory(shortcut, 'invalid_arguments', '', 'shortcut');
+            const current = status();
+            requireMemory(current.canMaintain, current.persistence === 'unconfirmed' ? 'metadata_unconfirmed' : 'no_boundary');
+        }
         const epoch = generation;
         const inputHistory = regenerate ? [...beforeLast, memoryRegenerationNote(previous)] : history;
         beforeLast = inputHistory;
         const turn = { id: `${++serial}`, revision: 1, question: question.trim(), answer: '', status: 'queued',
+            ...(shortcut ? { shortcut: shortcut.id } : {}),
             phase: 'thinking', tools: [], toolCount: 0, saved: 0, staged: 0,
             ...(regenerate && previous ? { previousAnswer: previous.answer || previous.previousAnswer } : {}) };
         if (regenerate) turns[turns.length - 1] = turn;
@@ -104,7 +113,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
         const work = async (_task, signal, phase) => {
             if (!current()) return { status: 'cancelled', code: 'cancelled' };
             turn.status = 'running'; turn.revision++; notify(true);
-            return execute(task, { mode: 'chat', signal, question: turn.question, history: inputHistory,
+            return execute(task, { mode: 'chat', signal, question: turn.question, history: inputHistory, shortcut,
                 phase: (value, progress) => {
                     phase(value, progress);
                     if (!current()) return;
@@ -121,9 +130,11 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
                 } },
                 onStream: value => { if (current()) { receiveAnswer(value.text); update(); } },
                 onContext: value => { if (current()) { context = { ...value, status: 'ready' }; update(); } },
-                onCall: ({ call, result, tools = [] }) => {
+                onCall: ({ call, result, tools = [], plan, reviewed }) => {
                     if (!current() || call.kind === 'compaction') return;
                     receiveAnswer(result?.text);
+                    if (plan) turn.plan = plan;
+                    if (reviewed !== undefined) turn.reviewed = reviewed;
                     // Only presentation metadata crosses into the UI conversation.
                     // The execution protocol, arguments and results stay in history.
                     for (const tool of tools) turn.tools.push({ name: tool.name, status: tool.response?.status || tool.response?.state || 'completed' });
@@ -141,6 +152,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
             receiveAnswer(result.summary);
             turn.saved = result.saved ?? turn.saved;
             turn.staged = result.staged ?? (result.status === 'completed' ? 0 : turn.staged);
+            if (result.index?.status === 'pending') turn.indexPending = true;
             turn.runId = result.runId;
             turn.receipts = result.receipts || [];
             if (result.error || result.code && result.status !== 'cancelled') {
@@ -161,6 +173,10 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
     return {
         get identity() { synchronize(); return token(); },
         snapshot, query, liveSnapshot: () => snapshot({ delta: true }), reset,
+        setPreviewConfig(config) {
+            previewConfig = config;
+            if (!activeId) refreshContext();
+        },
         send: request => start(request),
         regenerate: request => start(request, true),
         draft(request) {

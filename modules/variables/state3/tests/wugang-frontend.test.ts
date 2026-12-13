@@ -96,6 +96,10 @@ test('mount, refresh and incidental interaction never submit, send, initialize o
     assert.equal(p.current().querySelectorAll('[data-exhibit]').length, 5);
     assert.equal(p.current().querySelectorAll('[data-person]').length, 5);
     assert.equal(p.element('[data-exhibit="EX-01"]').dataset.collected, 'false');
+    assert.equal(p.element('.clock time').textContent, '00:00');
+    assert.equal(p.element('.clock').dataset.sky, 'night');
+    assert.equal(p.element('.clock').dataset.closed, 'false');
+    assert.ok(p.element('.clock .harbour .lamp'));
     assert.deepEqual(p.element('.clock strong').textContent!.match(/\d+/g)!.map(Number), [initial().clock.minute, initial().clock.limit]);
     assert.equal(p.current().querySelectorAll('[data-lead], [data-claim]').length, 0);
     assertReadonly(p);
@@ -128,6 +132,8 @@ test('native JSON refresh renders current trust thresholds, lead titles and full
     p.controls.root = d;
     p.tick();
     assert.equal(p.element('.clock').dataset.urgency, 'low');
+    assert.equal(p.element('.clock time').textContent, '07:05');
+    assert.equal(p.element('.clock').dataset.sky, 'dawn');
     assert.deepEqual(p.element('.clock strong').textContent!.match(/\d+/g)!.map(Number), [d.clock.minute, d.clock.limit]);
     for (const [id, band] of [['suspect_a', 'cooperative'], ['suspect_b', 'cautious'], ['suspect_c', 'guarded']]) {
         assert.equal(p.element(`[data-person="${id}"]`).dataset.trustBand, band);
@@ -151,6 +157,9 @@ test('native JSON refresh renders current trust thresholds, lead titles and full
     d.verdict = { status: 'right_accuse', label: '证据成立', accused: 'suspect_a', evidenceUsed: ['EX-01'], reason: '签押与证言相互印证。' };
     p.tick();
     assert.equal(p.element('.clock').dataset.urgency, 'out');
+    assert.equal(p.element('.clock time').textContent, '08:00');
+    assert.equal(p.element('.clock').dataset.sky, 'day');
+    assert.equal(p.element('.clock').dataset.closed, 'true');
     assert.equal(p.element('[data-person="suspect_b"]').dataset.trustBand, 'cooperative');
     assert.equal(p.element('[data-status]').dataset.status, d.verdict.status);
     assert.equal(p.element('[data-status] h3').textContent, d.verdict.label);
@@ -162,12 +171,18 @@ test('native JSON refresh renders current trust thresholds, lead titles and full
 
 test('rewind/external restore removes old facts, while missing state clears and can recover the identical value', t => {
     const d = initial();
+    d.clock.minute = 420;
+    d.verdict = { status: 'no_accuse', label: '暂不指控', accused: null, evidenceUsed: [], reason: '证据不足' };
     d.claims.C1 = { id: 'C1', speaker: 'witness', topic: '晚间', stance: '', text: '只存在于旧证言' };
     d.leads['L-01'] = { id: 'L-01', title: '只存在于旧线索', opened: true };
     const p = panel(d);
     t.after(p.close);
+    assert.equal(p.element('.clock').dataset.closed, 'true');
+    assert.equal(p.element('.remaining').textContent, '已收卷');
     p.controls.root = initial();
     p.tick();
+    assert.equal(p.element('.clock').dataset.closed, 'false');
+    assert.equal(p.element('.clock').dataset.sky, 'night');
     assert.equal(p.current().querySelectorAll('[data-claim], [data-lead]').length, 0);
     const restored = p.current().textContent;
     for (const missing of ['', undefined, null]) {

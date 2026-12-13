@@ -129,6 +129,7 @@ export function initState3() {
         },
         undo(options) { writable(); return retain(service.undo(owned(options)), options?.index); },
         inspect: () => service.inspect(),
+        openingIndex: adapter.openingIndex,
         async enable(options) {
             lifecycle.signal.throwIfAborted();
             if (isGenerating()) {reject('commit-busy');}
@@ -347,9 +348,10 @@ export function initState3() {
     events.on(event_types.MESSAGE_EDITED, refresh);
     events.on(event_types.MESSAGE_SWIPE_DELETED, ({ messageId, swipeId }: { messageId: number; swipeId: number }) => {
         const message = getContext().chat[messageId];
-        if (state3Selected() && message) {trackSwipeDeletion(message, swipeId);}
+        if (!state3Selected() || !message) {return;}
+        trackSwipeDeletion(message, swipeId);
+        if (messageId === 0 && adapter.openingDeleted(swipeId)) {return report(restoreSelection('swipe', 0));}
     });
-    // The host emits MESSAGE_SWIPED after deleting the selected swipe; that event owns restoration.
     events.on(event_types.SETTINGS_UPDATED, modeChanged);
     events.on(event_types.CHARACTER_MESSAGE_RENDERED, (_index: number, source?: string) => { replies.probe(source); refresh(); });
     events.on(event_types.GENERATION_STARTED, async (type: string, _options: unknown, dryRun: boolean) => {

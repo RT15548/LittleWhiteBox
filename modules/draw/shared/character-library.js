@@ -16,7 +16,7 @@
 
 import { CHARACTER_LOCK_COPY as LOCK_COPY } from './character-lock-copy.js';
 import { applyLocalNamedTagEnabled, normalizeNamedTagList, stripNamedTagEnabled } from './named-tag-items.js';
-import novelCharacterReference from '../providers/novelai/character-reference-contract.cjs';
+import { characterReference, setCharacterReference } from './character-reference.js';
 import {
     applyLocalFormsEnabled,
     normalizeForms,
@@ -73,9 +73,9 @@ function defaultMakeId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function takeUniqueId(prefix, used, makeId = defaultMakeId) {
+function takeUniqueId(prefix, used, makeId = defaultMakeId, source) {
     for (let attempt = 0; attempt < 100; attempt += 1) {
-        const id = String(makeId(prefix));
+        const id = String(makeId(prefix, source, attempt));
         if (id && !used.has(id)) {
             used.add(id);
             return id;
@@ -113,7 +113,7 @@ function stripLocalEnabled(character) {
     const rest = { ...character };
     delete rest.enabled;
     delete rest.formDisabled;
-    delete rest.novelReferenceFile;
+    setCharacterReference(rest, null);
     return {
         ...rest,
         ...(Array.isArray(rest.outfits) ? { outfits: stripNamedTagEnabled(rest.outfits) } : {}),
@@ -128,7 +128,7 @@ export function normalizeCharacter(raw, { id } = {}) {
     const groupId = String(char.groupId || '').trim();
     const formName = String(char.formName || '').trim();
     const forms = normalizeForms(char.forms);
-    return {
+    const character = {
         id: String(id ?? char.id ?? ''),
         enabled: char.enabled !== false,
         name: String(char.name || ''),
@@ -147,8 +147,9 @@ export function normalizeCharacter(raw, { id } = {}) {
         ...(char.formDisabled === true && forms.length ? { formDisabled: true } : {}),
         ...(groupId ? { groupId } : {}),
         ...(char.locked === true ? { locked: true } : {}),
-        ...(novelCharacterReference.isCharacterReferenceFile(char.novelReferenceFile) ? { novelReferenceFile: char.novelReferenceFile } : {}),
     };
+    setCharacterReference(character, characterReference(char));
+    return character;
 }
 
 /** 宽松规范化：去空名、保留名、重名，名称截断，id 唯一化，数量封顶。 */
@@ -164,7 +165,7 @@ export function normalizeCharacterGroups(raw, { makeId } = {}) {
         const givenId = String(item.id ?? '').trim();
         const id = givenId && !usedIds.has(givenId)
             ? (usedIds.add(givenId), givenId)
-            : takeUniqueId('grp', usedIds, makeId);
+            : takeUniqueId('grp', usedIds, makeId, item);
         // enabled 只接受布尔值且只在为 false 时保留该键：没用到分组开关的旧数据保持字节级不变。
         // locked 同理：只接受布尔 true 并只在为 true 时保留该键。
         groups.push({
@@ -192,10 +193,10 @@ export function normalizeCharacterLibrary({ characters, groups } = {}, { makeId 
             const givenId = String(raw.id || '').trim();
             let id = givenId;
             if (!givenId) {
-                id = takeUniqueId('char', usedIds, makeId);
+                id = takeUniqueId('char', usedIds, makeId, raw);
                 repairs.idFilled += 1;
             } else if (usedIds.has(givenId)) {
-                id = takeUniqueId('char', usedIds, makeId);
+                id = takeUniqueId('char', usedIds, makeId, raw);
                 repairs.idDeduped += 1;
             } else {
                 usedIds.add(givenId);
@@ -551,7 +552,7 @@ export function duplicateCharacters(library, ids, { toGroupId, makeId } = {}) {
         };
         // 副本不继承上锁：用户复制出来通常就是要改。
         delete copy.locked;
-        delete copy.novelReferenceFile;
+        setCharacterReference(copy, null);
         // 形态各自换新 id（没有额外形态的角色不带该键，副本也不带）。
         if (Array.isArray(copy.forms)) copy.forms = withFreshFormIds(copy.forms, makeId || defaultMakeId);
         newIds.push(id);

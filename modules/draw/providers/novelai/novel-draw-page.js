@@ -1,6 +1,8 @@
 import { getVibeModelKey as getVibeModelKeyLocal, clampVibeInfoExtracted as clampVibeInfoLocal, vibeEncodingKey as vibeEncodingKeyLocal, normalizeVibeEncodings as sanitizeVibeEncodings, clampVibeStrength, resolvePresetVibes } from './vibe.js';
 import { isNovelV45Model } from './novel-model-capabilities.js';
-import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_FORMATS, CHARACTER_REFERENCE_SAVE_ACK_MS, characterReferenceUrl, prepareCharacterReferenceFile } from './character-reference-files.js';
+import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_SAVE_ACK_MS } from './character-reference-files.js';
+import { createCharacterReferenceEditor } from '../../shared/character-reference-editor.js';
+import { setCharacterReference } from '../../shared/character-reference.js';
 import { GALLERY_JPEG_COPY } from '../../shared/gallery-image-codec.js';
 import { DOMPurify } from '../../../../../../../../lib.js';
 import { createGalleryImageWindow } from '../../shared/gallery-image-window.js';
@@ -1662,82 +1664,38 @@ function editingCardOf(id) {
 }
 
 const referenceSaves = new Map();
-
-function renderCharacterReference(char) {
-    const file = char.novelReferenceFile;
-    const save = referenceSaves.get(char.id);
-    const disabled = save?.pending ? ' aria-disabled="true"' : '';
-    return `
-        <span class="form-label">${REF_COPY.label}</span>
-        <img ${file ? `src="${escapeHtml(characterReferenceUrl(file))}"` : 'hidden'} alt="${REF_COPY.label}">
-        <button type="button" class="btn btn-sm" data-action="pick-reference"${disabled}>${file ? REF_COPY.replace : REF_COPY.add}</button>
-        <button type="button" class="btn btn-sm" data-action="remove-reference"${disabled}${file ? '' : ' hidden'}>${REF_COPY.remove}</button>
-        <input type="file" class="nd-character-reference-input" accept="${CHARACTER_REFERENCE_FORMATS}" hidden>
-        <small class="form-hint">${REF_COPY.cost}</small>
-        <span class="status-text ${save?.pending ? '' : 'error'}" role="status">${escapeHtml(save?.text || '')}</span>`;
-}
-
-function refreshCharacterReference(id) {
-    const char = state.characterTags.find(item => item.id === id);
-    const row = editingCardOf(id)?.querySelector('.nd-character-reference');
-    if (!char || !row) return;
-    const file = char.novelReferenceFile;
-    const save = referenceSaves.get(id);
-    const pic = row.querySelector('img');
-    const pick = row.querySelector('[data-action="pick-reference"]');
-    const remove = row.querySelector('[data-action="remove-reference"]');
-    const status = row.querySelector('[role="status"]');
-    pic.hidden = !file;
-    if (file) pic.setAttribute('src', characterReferenceUrl(file));
-    else pic.removeAttribute('src');
-    pick.textContent = file ? REF_COPY.replace : REF_COPY.add;
-    for (const button of [pick, remove]) {
-        if (save?.pending) button.setAttribute('aria-disabled', 'true');
-        else button.removeAttribute('aria-disabled');
-    }
-    // Keep the current control mounted. If it ceases to apply, move only its own focus.
-    if (!file && document.activeElement === remove) pick.focus();
-    remove.hidden = !file;
-    status.textContent = save?.text || '';
-    status.classList.toggle('error', !save?.pending);
-}
-
-async function saveCharacterReference(id, file) {
-    if (referenceSaves.get(id)?.pending) return;
-    const requestId = `character-reference-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    referenceSaves.set(id, { requestId, pending: true, text: REF_COPY.saving });
-    refreshCharacterReference(id);
-    try {
-        // First save includes the draft in its payload before its receipt arrives.
+const mountCharacterReference = createCharacterReferenceEditor({
+    provider: 'novelai',
+    async prepare(id) {
         if (draftCharacters.has(id) || charSavePending?.newCharacterId === id) {
             const result = await charAutoSave?.saver.flush();
             if (draftCharacters.has(id)) throw new Error(result?.error || '请先填写角色名称');
         }
-        const bytes = file ? await prepareCharacterReferenceFile(file) : null;
-        referenceSaves.get(id).timer = setTimeout(() =>
-            receiveCharacterReferenceStatus({ requestId, characterId: id, state: 'error' }), CHARACTER_REFERENCE_SAVE_ACK_MS);
-        postToParent({ type: 'SAVE_CHARACTER_REFERENCE', characterId: id, requestId, bytes });
-    } catch (error) {
-        clearTimeout(referenceSaves.get(id)?.timer);
-        referenceSaves.set(id, { text: error.message });
-        refreshCharacterReference(id);
-    }
-}
+    },
+    save(change) {
+        return new Promise((resolve, reject) => {
+            const requestId = `character-reference-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+            const timer = setTimeout(() => receiveCharacterReferenceStatus({ requestId, state: 'error' }),
+                CHARACTER_REFERENCE_SAVE_ACK_MS);
+            referenceSaves.set(requestId, { resolve, reject, timer, id: change.characterId });
+            postToParent({ type: 'SAVE_CHARACTER_REFERENCE', requestId, ...change });
+        });
+    },
+});
 
 function receiveCharacterReferenceStatus(data) {
-    const { requestId, characterId: id, filename } = data;
-    const pending = referenceSaves.get(id);
-    if (pending?.requestId !== requestId) return;
+    const pending = referenceSaves.get(data.requestId);
+    if (!pending) return;
     clearTimeout(pending.timer);
-    if (data.state === 'success') {
-        referenceSaves.delete(id);
-        const char = state.characterTags.find(item => item.id === id);
-        if (char) {
-            if (filename) char.novelReferenceFile = filename;
-            else delete char.novelReferenceFile;
-        }
-    } else referenceSaves.set(id, { text: data.text || REF_COPY.saveFailed });
-    refreshCharacterReference(id);
+    referenceSaves.delete(data.requestId);
+    if (data.state !== 'success') {
+        pending.reject(new Error(data.text || REF_COPY.saveFailed));
+        return;
+    }
+    const char = state.characterTags.find(item => item.id === pending.id);
+    const reference = data.reference ?? null;
+    if (char) setCharacterReference(char, reference);
+    pending.resolve(reference);
 }
 
 // 发出保存并等宿主回执（STATUS，target: 'char-tags'）；失败或超时返回 false。
@@ -2232,7 +2190,7 @@ function renderCharList({ keepDraft = false } = {}) {
                 ${summary}
                 <div class="char-edit-form">
                     ${nameRowHtml}
-                    <div class="nd-character-reference">${renderCharacterReference(c)}</div>
+                    <div data-reference-editor></div>
                     ${aliasesHtml}
                     ${formsHtml}
                     ${renderCharacterEditorNote()}
@@ -2247,6 +2205,12 @@ function renderCharList({ keepDraft = false } = {}) {
     };
     const groupScroll = captureGroupScroll(list);
     list.innerHTML = DOMPurify.sanitize(renderGroupedCharacterSections(filteredChars, renderCard));
+    const referenceEditor = list.querySelector('[data-reference-editor]');
+    if (referenceEditor) {
+        const id = referenceEditor.closest('.char-card').dataset.id;
+        const character = state.characterTags.find(item => item.id === id);
+        if (character) referenceEditor.replaceWith(mountCharacterReference(document, character));
+    }
     restoreGroupScroll(list, groupScroll);
     groupHeights?.apply({ validGroupIds: groups.map(group => group.id) });
 
@@ -2334,12 +2298,7 @@ function revealEditorSection(section, id, trigger) {
 const insertSanitizedHtml = (target, html, position = 'beforeend') => target.insertAdjacentHTML(position, DOMPurify.sanitize(html));
 
 function handleCharAction(action, id, card, trigger, event) {
-    if (action === 'pick-reference') {
-        if (referenceSaves.get(id)?.pending) return;
-        card?.querySelector('.nd-character-reference-input')?.click();
-    } else if (action === 'remove-reference') {
-        observeBackgroundTask(saveCharacterReference(id, null), { source: import.meta.url, operation: 'removeCharacterReference' });
-    } else if (action === 'menu') {
+    if (action === 'menu') {
         if (trigger) getCardMenu()?.toggle(trigger);
     } else if (action === 'toggle-enabled') {
         const char = state.characterTags.find(c => c.id === id);
@@ -6076,13 +6035,6 @@ function initializePage() {
     
     // 角色编辑卡里的文本框（外貌 / 条目标签）随内容长高；折叠 / 展开、重绘、宽度变化后自动补量。
     installTextareaAutofit($('nd_char_list'));
-    $('nd_char_list').addEventListener('change', event => {
-        if (!event.target.matches('.nd-character-reference-input')) return;
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        const id = event.target.closest('.char-card')?.dataset.id;
-        if (file && id) observeBackgroundTask(saveCharacterReference(id, file), { source: import.meta.url, operation: 'uploadCharacterReference' });
-    });
     $('nd_char_list').addEventListener('click', e => {
         const groupBtn = e.target.closest('[data-group-action]');
         if (groupBtn) {

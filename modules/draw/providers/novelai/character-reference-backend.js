@@ -37,7 +37,7 @@ export async function hasPendingNovelReferenceWork(getHeaders) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.json();
         if (!Array.isArray(body[field])) throw new Error('无法读取后台画图任务');
-        if (body[field].some(task => task.provider === 'novelai' && active.includes(task.state))) return true;
+        if (body[field].some(task => ['novelai', 'openai', 'gemini'].includes(task.provider) && active.includes(task.state))) return true;
     }
     return false;
 }

@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeImageApi, normalizeImageApiContext, postImageApi, decodeImageResult } = require('../image-api.js');
+const { normalizeImageApi, normalizeImageApiContext, resolveImageRequest, postImageApi, decodeImageResult } = require('../image-api.js');
 const { protocols: { openai }, readOpenAiImageApi, readOpenAiImageOutputFormat, validateOpenAiImagePrompt, OPENAI_IMAGE_CODES } = require('../../../shared/multimodal-image-protocol.cjs');
 
 const SETTINGS = Object.freeze({
@@ -33,9 +33,10 @@ function normalize(context, items, helpers) {
     }));
 }
 
-async function execute({ context, item, signal }) {
+async function execute({ owner, context, item, signal }) {
+    const resolved = await resolveImageRequest(owner, item.request, signal);
     try {
-        const { url, ...request } = openai.request(context, item.request);
+        const { url, ...request } = openai.request(context, resolved);
         const { values, incomplete } = await postImageApi(url, { ...request, signal,
             onConnectionLost: () => Object.assign(new Error(), { code: OPENAI_IMAGE_CODES.connectionLost }),
             readResult: (response, readJson) => openai.readResult(response, context, item.request.payload, readJson),
@@ -44,7 +45,7 @@ async function execute({ context, item, signal }) {
         return await decodeImageResult(values, { providerName: 'OpenAI GPT Image', resultMode: item.request.resultMode, incomplete, signal });
     } catch (error) {
         const { formatOpenAiImageError } = await import('../../../providers/multimodal/openai-image-errors.js');
-        throw formatOpenAiImageError(error, item.request.referenceImages?.length);
+        throw formatOpenAiImageError(error, resolved.referenceImages?.length);
     }
 }
 

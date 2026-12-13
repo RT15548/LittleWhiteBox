@@ -5,7 +5,8 @@ import { resolvePresetVibes } from '../vibe.js';
 import { exportPreset, parsePresetData } from '../cloud-presets.js';
 import { detectPresentCharacters } from '../../../shared/present-characters.js';
 import { parseSubmittedScenePlan } from '../../../shared/scene-plan-contract.js';
-import { exportCharacters, normalizeCharacterLibrary, parseCharacterImport } from '../../../shared/character-library.js';
+import { duplicateCharacters, exportCharacters, normalizeCharacterLibrary, parseCharacterImport } from '../../../shared/character-library.js';
+import { referenceForProvider } from '../../../shared/character-reference.js';
 import projection from '../../../server/draw-runs/projection.js';
 import { continuityAfterTagEdit } from '../../../shared/character-continuity.js';
 import { mergeNovelDrawProviderSettingsIntoStorageRoot } from '../../../shared/draw-settings.js';
@@ -35,6 +36,11 @@ const selected = batch => batch.items.map(item => item.request.characterReferenc
 test('references follow actual cast per image and carried IDs, never prose mentions or renamed characters', () => {
     const batch = compile(tasks, recipe);
     assert.deepEqual(selected(batch), [first, second, null, null]);
+    const extra = first.replace('5011', '5013');
+    const withExtras = structuredClone(recipe);
+    withExtras.knownCharacters[0].characterReference.extraFiles = [extra];
+    assert.deepEqual(selected(compile(tasks, withExtras)), [first, second, null, null]);
+    assert.deepEqual(getPotentialNovelReferenceFiles(roster, withExtras), [first, second]);
     assert.deepEqual(getSelectedNovelReferenceFiles([tasks[0]], recipe), [first]);
     assert.deepEqual(getSelectedNovelReferenceFiles([tasks[2], tasks[3]], recipe), []);
     const metadata = batch.artifacts.map(projection.buildDisplayMetadata);
@@ -64,9 +70,20 @@ test('V4.5 only switches away from active Vibes for a single opted-in reference'
 // exports/imports. Cost: leaked private references or lost saved bindings.
 test('a private reference survives settings normalization without entering a character-library export or import', () => {
     assert.equal(library.characters[0].novelReferenceFile, first);
+    assert.deepEqual(library.characters[0].characterReference, { file: first, providers: ['novelai'] });
+    assert.equal(referenceForProvider(library.characters[0], 'openai'), undefined);
+    const optIn = normalizeCharacterLibrary({ characters: [{ ...library.characters[0],
+        characterReference: { file: first, providers: ['gemini', 'openai', 'openai', 'unknown'] } }] });
+    assert.equal(optIn.characters[0].novelReferenceFile, undefined);
+    assert.equal(referenceForProvider(optIn.characters[0], 'gemini'), first);
+    assert.equal(referenceForProvider(optIn.characters[0], 'openai'), first);
+    assert.deepEqual(selected(compile([tasks[0]], { ...recipe, knownCharacters: optIn.characters })), [null]);
+    assert.equal(duplicateCharacters(optIn, ['a']).library.characters[1].characterReference, undefined);
     const exported = exportCharacters(library);
     assert.equal(JSON.stringify(exported).includes(first), false);
     exported.characters[0].novelReferenceFile = first;
+    exported.characters[0].characterReference = optIn.characters[0].characterReference;
+    assert.equal(parseCharacterImport(exported).entries[0].character.characterReference, undefined);
     assert.equal(parseCharacterImport(exported).entries[0].character.novelReferenceFile, undefined);
 });
 

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { createMemoryContext } from '../maintenance/context.js';
 import { runMemoryAgent } from '../maintenance/runner.js';
 import { memoryRegenerationNote } from '../maintenance/conversation.js';
+import { summaryResult, summarySource } from '../../agent-core/tests/helpers/summary.js';
 
 // Preserve actual user intent and provider protocol when changing a prefix.
 const question = '不是 JSON。请解释上次失败，先别做全库维护。';
@@ -19,7 +20,7 @@ function harness() {
     const context = createMemoryContext({ config: { maxTokens: 1000 }, systemPrompt: 'domain', tools: [],
         limits: { inputTokens: 10000, compactTokens: 1100, summaryTokens: 500 },
         countTokens: async ({ messages }) => ({ tokens: messages.length * 100, source: 'test' }),
-        summarize: async request => { summaries.push(request); return { text: 'Prior requests and saved work, without stale record values.' }; },
+        summarize: async request => { summaries.push(request); return summaryResult('Prior requests and saved work, without stale record values.'); },
     });
     return { context, summaries };
 }
@@ -38,9 +39,9 @@ test('manual compaction summarizes whole prior user turns and preserves the curr
     assert.equal(result.messages.at(-1).content, question);
     assert.equal(result.messages.filter(message => message.content === question).length, 1);
     assert.deepEqual(result.messages.filter(message => message.role === 'user').map(message => message.content), ['question 4', question]);
-    const fragment = JSON.parse(h.summaries[0].messages[0].content).workFragment.text;
-    const archived = JSON.parse(fragment);
-    assert.equal(archived.every(turn => turn[0].role === 'user' && turn.at(-1).role === 'assistant'), true);
+    const archived = summarySource(h.summaries[0]).split(/^第 \d+ 段历史:\n/mu).filter(Boolean);
+    assert.deepEqual(archived.map(turn => [turn.split('\n')[0], turn.trim().split('\n').at(-1)]),
+        [0, 1, 2].map(index => [`user: question ${index}`, `assistant: answer ${index}`]));
     assertPaired(result.messages);
     assert.deepEqual(source, original);
 });
@@ -80,8 +81,8 @@ test('long current-turn tool work can compact without discarding or summarizing 
         ...Array.from({ length: 6 }, (_, i) => toolGroup(i)).flat()]);
     assert.equal(result.messages.find(message => message.role === 'user').content, question);
     assert.equal(result.messages.filter(message => message.role === 'user').length, 1);
-    const archived = JSON.parse(JSON.parse(h.summaries[0].messages[0].content).workFragment.text);
-    assert.equal(archived.flat().some(message => message.role === 'user'), false);
+    const archived = summarySource(h.summaries[0]);
+    assert.doesNotMatch(archived, /^user:/mu);
     assertPaired(result.messages);
 });
 
@@ -90,7 +91,7 @@ test('an oversized current question fails rather than deleting it or buying a us
     const context = createMemoryContext({ config: { maxTokens: 100 }, systemPrompt: '', tools: [],
         limits: { inputTokens: 100, compactTokens: 90, summaryTokens: 50 },
         countTokens: async ({ messages }) => ({ tokens: messages.reduce((sum, message) => sum + message.content.length, 0) }),
-        summarize: async () => { summaries++; return { text: 'should not happen' }; },
+        summarize: async () => { summaries++; return summaryResult('should not happen'); },
     });
     const source = [{ role: 'user', content: 'x'.repeat(200) }];
     await assert.rejects(context.compactChat(source), { code: 'input_limit' });
@@ -104,7 +105,7 @@ test('native continuation is rebuilt after chat compaction and receives a comple
         config: { provider: 'anthropic', model: 'offline', maxTokens: 1000 },
         limits: { turns: 10, inputTokens: 10000, compactTokens: 1100, summaryTokens: 500 },
         countTokens: async ({ messages }) => ({ tokens: messages.length * 100, source: 'test' }),
-        createSummaryAdapter: () => ({ chat: async request => { summaries.push(request); return { text: 'Retained work.' }; } }),
+        createSummaryAdapter: () => ({ chat: async request => { summaries.push(request); return summaryResult('Retained work.'); } }),
         readMaintenance: async () => ({ status: 'idle' }),
         adapter: { supportsSessionToolLoop: true, chat: async request => {
             requests.push({ ...request, messages: structuredClone(request.messages) });
@@ -131,7 +132,7 @@ test('native continuation is rebuilt after chat compaction and receives a comple
 test('chat compaction normally retains two answered turns separately from the current request', async () => {
     const context = createMemoryContext({ config: {}, systemPrompt: '', tools: [],
         limits: { inputTokens: 10000, compactTokens: 1300, summaryTokens: 500 },
-        countTokens: async ({ messages }) => ({ tokens: messages.length * 100 }), summarize: async () => ({ text: 'memory' }) });
+        countTokens: async ({ messages }) => ({ tokens: messages.length * 100 }), summarize: async () => summaryResult('memory') });
     const result = await context.compactChat([...previousTurns(), { role: 'user', content: question }]);
     assert.deepEqual(result.messages.filter(message => message.role === 'user').map(message => message.content), ['question 3', 'question 4', question]);
     assertPaired(result.messages);
@@ -151,7 +152,7 @@ test('oversized last answered turn is summarized instead of blocking the current
     const context = createMemoryContext({ config: {}, systemPrompt: '', tools: [],
         limits: { inputTokens: 10000, compactTokens: 9000, summaryTokens: 500 },
         countTokens: async ({ messages }) => ({ tokens: messages.reduce((sum, message) => sum + message.content.length, 0) }),
-        summarize: async () => { bought++; return { text: 'memory' }; } });
+        summarize: async () => { bought++; return summaryResult('memory'); } });
     const source = [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'x'.repeat(20000) }, { role: 'user', content: question }];
     const result = await context.compactChat(source);
     assert.deepEqual(result.messages.filter(message => message.role === 'user').map(message => message.content), [question]);
@@ -189,7 +190,7 @@ for (const status of ['failed', 'cancelled']) test(`a follow-up request compacts
         config: { provider: 'anthropic', model: 'offline', maxTokens: 1000 },
         limits: { inputTokens: 1800, compactTokens: 1100, summaryTokens: 500 },
         countTokens: async ({ messages }) => ({ tokens: messages.length * 100, source: 'test' }),
-        createSummaryAdapter: () => ({ chat: async request => { summaries.push(request); return { text: 'Saved work and remaining tasks.' }; } }),
+        createSummaryAdapter: () => ({ chat: async request => { summaries.push(request); return summaryResult('Saved work and remaining tasks.'); } }),
         adapter: { chat: async request => { requests.push(structuredClone(request.messages)); return { text: 'Explanation.' }; } },
     });
     assert.equal(result.status, 'completed');

@@ -183,3 +183,31 @@ textarea.input[data-autofit] { min-height: 0; overflow-y: hidden; }
 .inline-name::placeholder { font-weight: 400; color: var(--text-muted); }
 .inline-name:hover { border-color: var(--border); }
 .inline-name:focus { outline: none; border-color: var(--border-focus); background: var(--bg-input); }
+/* Shared character photo controls in the NovelAI and natural-language editors. */
+.nd-character-reference, .nd-reference-strip, .nd-reference-actions, .character-reference-choices, .character-reference-choices label {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.nd-character-reference { margin-block: 8px; }
+.nd-reference-thumb, .nd-reference-strip .nd-reference-add {
+    position: relative;
+    width: clamp(54px, 14vw, 72px);
+    aspect-ratio: 4 / 5;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+    overflow: hidden;
+    cursor: pointer;
+}
+.nd-reference-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.nd-reference-thumb span { position: absolute; inset: auto 0 0; color: white; background: #101218bf; font-size: 12px; line-height: 20px; }
+.nd-reference-thumb[aria-pressed="true"] { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.nd-reference-strip .nd-reference-add { border-style: dashed; font-size: 20px; color: var(--text-secondary); }
+.nd-reference-thumb:hover, .nd-reference-strip .nd-reference-add:hover { border-color: var(--border-focus); }
+.nd-character-reference .status-text:empty, .nd-character-reference [hidden] { display: none; }
+.character-reference-choices { flex-basis: 100%; gap: 6px 14px; }
+.character-reference-choices label { cursor: pointer; gap: 5px; font-size: 13px; }
+.character-reference-choices input[type="checkbox"] { margin: 0; width: auto; }

@@ -281,7 +281,7 @@ function normalizeCharacter(value, path, presentCharacters, centerMode, resolved
     if (!canonicalName && !appear) failSchema(`${path}.appear`, '未知角色必须填写外貌', value.appear);
     const center = normalizeCenter(value.center, `${path}.center`, centerMode);
     // Keep the exact match for this depicted person. A canonical name can also
-    // be someone else's alias. These bindings belong to the plan, not the gallery.
+    // be someone else's alias. Multimodal gallery records retain the ID for redraws.
     resolvedForms.push(known ? {
         name: known.name, type: known.type, appearance: known.appearance,
         danbooruTag: known.danbooruTag, negativeTags: known.negativeTags,

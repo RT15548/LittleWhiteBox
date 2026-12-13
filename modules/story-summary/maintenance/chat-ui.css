@@ -38,6 +38,8 @@ body:has(.memory-chat-dialog[open]) { overflow: hidden; }
 .memory-chat-turn { display: flex; flex-direction: column; align-items: flex-start; gap: 17px; margin-bottom: 28px; }
 .memory-chat-question { align-self: flex-end; max-width: 88%; padding: 10px 14px; border-radius: 15px 15px 4px 15px; background: var(--bg2); }
 .memory-chat-question p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; margin: 0; }
+.memory-chat-question summary { cursor: pointer; }
+.memory-chat-question details p { margin-top: 8px; }
 .memory-chat-speaker { display: block; color: var(--txt2); font-size: 11px; margin-bottom: 5px; }
 .memory-chat-reply { width: 100%; min-width: 0; padding: 0 4px; }
 .memory-chat-answer { font-size: 14px; overflow-wrap: anywhere; }
@@ -49,6 +51,7 @@ body:has(.memory-chat-dialog[open]) { overflow: hidden; }
 .memory-chat-turn-error { font-size: 12px; color: var(--chat-accent); white-space: pre-wrap; overflow-wrap: anywhere; border-left: 2px solid var(--chat-accent); padding: 6px 10px; margin: 8px 0; }
 .memory-chat-process { margin: 8px 0 10px; font-size: 12px; overflow: hidden; }
 .memory-chat-process > summary { cursor: pointer; padding: 9px 12px; min-height: 38px; color: var(--txt2); }
+.memory-chat-plan { margin: 0 12px 8px; padding: 0 0 8px 18px; overflow-wrap: anywhere; }
 .memory-chat-tools { list-style: none; margin: 0; padding: 0 12px 10px; }
 .memory-chat-tools > li { padding: 8px 0; border-top: 1px solid var(--bdr); }
 .memory-chat-tool-heading { display: flex; justify-content: space-between; gap: 10px; }
@@ -59,8 +62,12 @@ body:has(.memory-chat-dialog[open]) { overflow: hidden; }
 .memory-chat-pages button { font-size: 12px !important; padding-inline: 10px; }
 .memory-chat-answer.is-streaming { white-space: pre-wrap; }
 .memory-chat-latest { position: absolute; right: 20px; bottom: calc(var(--memory-chat-composer-height, 80px) + 10px); padding: 7px 12px; min-height: 38px; border: 1px solid var(--bdr); border-radius: 20px; background: var(--bg); color: var(--txt2) !important; box-shadow: 0 4px 14px #0002; font-size: 12px !important; }
-.memory-chat-composer { grid-area: composer; display: flex; align-items: flex-end; gap: 9px; padding: 10px 12px; margin: 0 24px max(20px, env(safe-area-inset-bottom)); border: 1px solid var(--bdr); border-radius: 16px; background: var(--bg); }
-.memory-chat-composer textarea { display: block; flex: 1; min-width: 0; height: 44px; min-height: 44px; max-height: 132px; padding: 10px 4px; border: 0; border-radius: 0; background: transparent; resize: none; overflow-y: auto; line-height: 22px; font-size: 14px; scrollbar-width: thin; }
+.memory-chat-composer { grid-area: composer; display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: end; gap: 9px; padding: 10px 12px; margin: 0 24px max(20px, env(safe-area-inset-bottom)); border: 1px solid var(--bdr); border-radius: 16px; background: var(--bg); }
+.memory-chat-shortcuts { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.memory-chat-shortcuts > span { color: var(--txt2); margin-right: 4px; }
+.memory-chat-composer .memory-chat-shortcut { min-width: 44px; min-height: 36px; padding: 5px 12px; border: 1px solid var(--bdr); border-radius: 20px; background: var(--bg2); font-size: 13px; }
+.memory-chat-shortcut:hover { border-color: var(--chat-accent); }
+.memory-chat-composer textarea { display: block; width: 100%; min-width: 0; height: 44px; min-height: 44px; max-height: 132px; padding: 10px 4px; border: 0; border-radius: 0; background: transparent; resize: none; overflow-y: auto; line-height: 22px; font-size: 14px; scrollbar-width: thin; }
 .memory-chat-composer textarea::placeholder { color: var(--txt3); }
 .memory-chat-composer .memory-chat-icon-button:last-child { background: var(--txt); border-radius: 50%; color: var(--bg) !important; }
 .memory-chat-composer .is-stop svg { fill: currentColor; stroke: none; }

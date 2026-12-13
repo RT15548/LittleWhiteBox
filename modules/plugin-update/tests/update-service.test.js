@@ -63,6 +63,33 @@ test('an up-to-date local repository resolves to current', async () => {
     assert.equal(result.status, PLUGIN_UPDATE_STATUS.CURRENT);
 });
 
+test('release notes follow the installed repository and the version on main, including the publication gap', async () => {
+    const source = { remoteUrl: 'https://github.com/RT15548/LittleWhiteBox.git', currentBranchName: 'main' };
+    const api = 'https://api.github.com/repos/RT15548/LittleWhiteBox';
+    const body = '### 🎨 画图\n\n- 新增画风参考图。';
+    let published = false;
+    const service = createService(async (url, options) => {
+        if (url === api + '/contents/manifest.json?ref=main') {
+            assert.deepEqual(options.headers, { Accept: 'application/vnd.github.raw+json' });
+            return jsonResponse({ version: '3.4.2' });
+        }
+        assert.equal(url, api + '/releases/tags/v3.4.2');
+        return published ? jsonResponse({ body }) : jsonResponse(null, { status: 404 });
+    });
+
+    assert.deepEqual(await service.releaseNotes(source, '3.4.1'), { version: '3.4.2', body: '' });
+    published = true;
+    assert.deepEqual(await service.releaseNotes(source, '3.4.1'), { version: '3.4.2', body });
+    assert.equal(await service.releaseNotes(source, '3.4.2'), null);
+});
+
+test('a different branch or an unsupported remote never shows the official release notes', async () => {
+    const service = createService(() => assert.fail('unexpected network request'));
+    const source = { remoteUrl: 'https://github.com/RT15548/LittleWhiteBox', currentBranchName: 'dev' };
+    assert.equal(await service.releaseNotes(source, '3.4.1'), null);
+    assert.equal(await service.releaseNotes({ remoteUrl: 'local', currentBranchName: 'main' }, '3.4.1'), null);
+});
+
 test('installation uses the native update protocol and reports a pulled revision', async () => {
     let request = null;
     const service = createService(async (path, options) => {

@@ -427,6 +427,7 @@ function installDrawFacade() {
         const providerConfig = cloneDrawGenerationValue(providerSnapshot.fingerprint || null);
         const generationConfig = providerSnapshot.execution || null;
         return {
+            dispose: providerSnapshot.dispose,
             fingerprint: {
                 version: 1,
                 provider,
@@ -434,12 +435,15 @@ function installDrawFacade() {
                 providerConfig,
             },
             async execute({ signal, onQueueStateChange, onPromptData } = {}) {
-                if (Object.hasOwn(multimodalProviders, provider) && providerFacade?.isEnabled()) {
-                    return providerFacade.generateImage({ prompt: promptData.tags, positivePrefix: promptData.positivePrefix,
-                        negativePrompt: promptData.negativePrompt, characterPrompts: promptData.characterPrompts,
-                        params: promptData.params, referenceImages: promptData.referenceImages, overrideSize: promptData.overrideSize,
-                        generationConfig, sceneConfig: providerSnapshot.sceneConfig, presentCharacters: providerSnapshot.presentCharacters,
-                        signal, onQueueStateChange, onPromptData });
+                if (Object.hasOwn(multimodalProviders, provider)) {
+                    try {
+                        if (!providerFacade?.isEnabled()) throw new Error('未启用画图后端');
+                        return await providerFacade.generateImage({ prompt: promptData.tags, positivePrefix: promptData.positivePrefix,
+                            negativePrompt: promptData.negativePrompt, characterPrompts: promptData.characterPrompts,
+                            params: promptData.params, referenceImages: promptData.referenceImages, overrideSize: promptData.overrideSize,
+                            generationConfig, sceneConfig: providerSnapshot.sceneConfig, presentCharacters: providerSnapshot.presentCharacters,
+                            signal, onQueueStateChange, onPromptData });
+                    } finally { providerSnapshot.dispose?.(); }
                 }
                 onPromptData?.(promptData);
                 if (provider === 'novelai') {

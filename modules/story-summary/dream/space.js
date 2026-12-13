@@ -22,9 +22,9 @@ function eyePosition({ yaw, pitch, distance, dx, dy, dz }) {
 }
 // Azimuth, elevation and radius measured from the observer, including the rear hemisphere.
 const lead = [
-    [-.36,.46,6.9], [.42,.56,8.6], [.04,.77,12], [-.65,.51,18], [.61,.10,22],
+    [-.42,.36,6.9], [.45,.64,8.6], [.04,.90,12], [-.65,.51,18], [.61,.10,22],
     [1.02,.72,14], [-1.27,.28,10], [.11,1.28,12], [-.95,1.23,16], [1.61,.52,9],
-    [-1.92,.40,8], [2.47,.48,8], [-2.52,.68,11], [3.02,.35,6.5],
+    [-1.92,.40,8], [2.47,.48,8], [-2.52,.68,11], [3.02,.35,11],
     [-.12,.36,34], [.15,.15,42], [-.38,.09,54], [.39,.5,65],
 ];
 const cellWidth = 10;
@@ -117,6 +117,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     function gather(b) {
         const found = [];
         const off = quiet.matches ? 0 : 1;
+        const readable = Math.min(66, width * .17, height * .17);
         function consider(row) {
             const t = time + row.seed * 19;
             const [x, y, z] = row.position;
@@ -127,16 +128,21 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             const near = selected ? 1 : smooth(1.65, 3.1, screen.z / row.radius);
             if (!near) return;
             const located = locatedId === row.id;
-            // A distant history target must still fill its minimum tap area.
-            const worldRadius = located ? Math.max(row.radius, 24 * screen.z / length) : row.radius;
-            const radius = length * worldRadius / screen.z;
+            // Keep nearby memories legible on small screens. Ease back to the
+            // physical projection for distant bubbles and the reading camera.
+            const projected = length * row.radius / screen.z;
+            const gaze = 1 - smooth(.17, .46, hypot(screen.x / width - .5, screen.y / height - .45));
+            const nearField = 1 - smooth(15, 22, screen.z);
+            const boost = Math.max(0, readable - projected) * nearField * gaze * (1 - dim);
+            const radius = Math.max(located ? 24 : 0, projected + boost);
+            const worldRadius = radius * screen.z / length;
             if (screen.x < -radius * 1.3 || screen.x > width + radius * 1.3
                 || screen.y < -radius * 1.3 || screen.y > height + radius * 1.3) return;
             const priority = selected || located;
             if (radius < 2.3 && !priority) return;
             const rank = priority ? Infinity : radius * (row.marked ? 1.3 : 1);
             const light = near * (1 - dim * .82) * (row.marked ? 1 + pulse * .5 : 1);
-            found.push({ row, point, screen, radius, worldRadius, rank, cell: -1, alpha: 0,
+            found.push({ row, point, screen, radius, worldRadius, rank, gaze, cell: -1, alpha: 0,
                 light: selected ? 1 : located ? 1.6 : light });
         }
         // Drift is slow. Between stationary scans, keep a margin around the draw cutoff.
@@ -195,19 +201,18 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             if (button.style.width !== size + 'px') button.style.width = button.style.height = size + 'px';
             button.style.zIndex = row.id === locatedId ? 1001 : Math.max(1, 1000 - Math.round(screen.z * 10));
             button.style.transform = `translate(${Math.round(screen.x - size / 2)}px,${Math.round(screen.y - size / 2)}px)`;
-            const gaze = 1 - smooth(.1, .92, hypot(screen.x - width / 2, screen.y - height * .45) / (Math.min(width, height) * .53));
             const highlighted = reading || button === document.activeElement || button.matches(':hover');
             // Keep the inscription clear of the frame and of bubbles between it and the eye.
             const edge = Math.min(screen.x, width - screen.x) - radius * .72;
-            const vertical = Math.min(screen.y, height - screen.y) - radius * .24;
+            const vertical = Math.min(screen.y, height - screen.y) - radius * .38;
             let clear = 1;
             for (const front of foreground) {
                 const x = Math.max(0, Math.abs(front.screen.x - screen.x) - radius * .72);
-                const y = Math.max(0, Math.abs(front.screen.y - screen.y) - radius * .24);
+                const y = Math.max(0, Math.abs(front.screen.y - screen.y) - radius * .38);
                 clear *= smooth(.8, 1.1, hypot(x, y) / front.radius);
             }
             foreground.push(item);
-            const desired = highlighted ? 1 : (.62 + gaze * .38) * clear;
+            const desired = highlighted ? 1 : smooth(.32, .86, item.gaze) * clear;
             row.alpha += (desired - row.alpha) * motion;
             item.alpha = row.alpha * smooth(DREAM_MIN_FONT_PX, DREAM_MIN_FONT_PX + 2, fontPixels)
                 * smooth(0, 16, Math.min(edge, vertical));

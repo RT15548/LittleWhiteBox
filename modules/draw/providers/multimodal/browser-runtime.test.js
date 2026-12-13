@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Buffer } from 'node:buffer';
 import { fixture } from '../../shared/tests/helpers/draw-journey.js';
 import { decodeFixtureImage } from '../../shared/tests/helpers/image-decoder.js';
 import { parseSubmittedScenePlan } from '../../shared/scene-plan-contract.js';
@@ -8,6 +9,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQU
 const webp = 'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA';
 const finalPrompt = raw => `An adapted illustration of ${raw}.`;
 const registration = {
+    'runtime-headers.js': 'export const serverRuntimeHeaders=()=>({"X-LWB-Extension":"LittleWhiteBox","X-LWB-Runtime":"fixture"});',
     'script.js': 'export const getRequestHeaders=()=>({});export const syncMesToSwipe=()=>true;export const messageFormatting=text=>text;export const saveChatDebounced=()=>globalThis.__drawJourneyReview.ctx.saveChat();',
     'server-storage.js': 'export const NovelDrawStorage={getStrict:async()=>null};',
     'draw-agent.js': 'export const resolveDrawAgentProviderConfig=async()=>{throw new Error("unexpected live planner resolution")};',
@@ -118,6 +120,80 @@ for (const sendMode of ['frontend', 'backend']) {
 }
 
 for (const provider of ['gemini', 'openai']) {
+    test(`${provider}: saving edited card text uses current portrait groups and enabled styles without generating`, async () => {
+        const file = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+        const shared = { characterTags: [
+            { id: 'a', name: 'Alice', characterReference: { file, extraFiles: [file.replace('5011', '5012')], providers: [provider] } },
+            { id: 'b', name: 'Bea', characterReference: { file: file.replace('5011', '5013'), providers: [provider] } },
+        ] };
+        const h = await setup(['[image:edited-slot]'], {
+            'server-storage.js': `export const NovelDrawStorage={getStrict:async()=>(${JSON.stringify(shared)})};`,
+        });
+        const { api, host } = h;
+        const runtime = api.multimodalProviders[provider];
+        const settings = api.createDefaultSettings(provider);
+        const preset = settings.paramsPresets[0];
+        preset.styleReferenceFiles = [file.replace('novel-character', 'style')];
+        settings.promptPresets[0].characterReferenceGuide = 'Use eye color only.';
+        settings.promptPresets[0].styleReferenceGuide = 'Match linework.';
+        host.defaultSettings = () => settings;
+        try {
+            await runtime.init();
+            await api.storePreview({ imgId: 'edited-image', slotId: 'edited-slot', messageId: 0,
+                chatId: h.ctx.chatId, tags: 'portrait', status: 'failed', characterPrompts: [
+                    { name: 'Alice', libraryCharacterId: 'a', prompt: 'reading' },
+                    { name: 'Bea', prompt: 'waving' },
+                ] });
+            await api.setSlotSelection('edited-slot', 'edited-image');
+            h.start();
+            await h.pump(8);
+            const card = h.body(0).querySelector('.xb-nd-img');
+            const save = async () => {
+                await api.readCardTagEditor(card);
+                card.querySelector('.xb-nd-edit textarea').value = 'At the window.';
+                card.querySelector('[data-action="save-tags"]').click();
+                await h.settle();
+                return (await api.getPreview('edited-image')).positive;
+            };
+            const text = 'At the window.\n\nAlice\n\nreading\n\nBea\n\nwaving\n\nImages 1–2 show the same person, Alice.\nImage 3: character reference for Bea.';
+            assert.equal(await save(), text + '\n\nUse eye color only.');
+            preset.styleReferenceEnabled = true;
+            assert.equal(await save(), text + '\n\nImage 4: artistic style reference.\n\nUse eye color only.\n\nMatch linework.');
+            assert.equal(host.plannerInputs.length, 0);
+            assert.equal(host.imageRequests.length, 0);
+        } finally { runtime.cleanup(); h.stop(); }
+    });
+
+    test(`${provider}: style-only public, text and automatic floor requests prepare backend files`, async () => {
+        const h = await setup(['A quiet field.'], {
+            'draw-run-browser.js': `export async function submitProviderDrawRun(options) {
+                await options.preparePlanner({maxPlanImages: 1});
+                globalThis.__drawJourneyReview.recipe = options.createGenerationRecipe();
+                return {status: 'accepted'};
+            }`,
+        });
+        const { host, api } = h;
+        const runtime = api.multimodalProviders[provider];
+        const sample = 'lwb-style-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+        host.defaultSettings = id => {
+            const settings = api.createDefaultSettings(id);
+            Object.assign(settings.paramsPresets[0], { styleReferenceEnabled: true, styleReferenceFiles: [sample] });
+            return settings;
+        };
+        host.floorTasks = [{ scene: 'Grassy hills', placement: { mode: 'tail' } }];
+        let prepared = 0;
+        globalThis.fetch = async () => { prepared++; return Response.json({ ok: true }); };
+        try {
+            await runtime.init();
+            await runtime.publicGeneration.generate({ prompt: 'Quiet field' }, { ...host.defaultSettings(provider), apiKey: 'offline', sendMode: 'backend' });
+            await runtime.facade.generateImagesFromText({ source: 'ebook', text: 'Grass.' });
+            await runtime.facade.generateAndInsertImages({ messageId: 0, automatic: true });
+            assert.equal(prepared, 3);
+            assert.deepEqual(host.recipe.styleReferenceFiles, [sample]);
+            assert.equal(host.imageRequests.length, 2);
+            for (const request of host.imageRequests) assert.deepEqual(request.items[0].request.styleReferenceFiles, [sample]);
+        } finally { runtime.cleanup(); h.stop(); }
+    });
     test(`${provider}: browser text drawing saves both delivered pictures and real HTTP failures`, async () => {
         const { host, api, stop } = await setup(['text']);
         const runtime = api.multimodalProviders[provider];
@@ -195,7 +271,13 @@ for (const provider of ['gemini', 'openai']) for (const sendMode of ['frontend',
     test(`${provider} ${sendMode}: author text survives direct, floor and repeated redraw with the same gallery request`, async () => {
         const style = '90s film snapshot.authentic grain，平涂上色，干净无噪点';
         const scene = 'Morning light in an orphanage doorway.';
-        const shared = { characterTags: [{ id: 'robin', name: 'Robin', aliases: ['Rob'], enabled: true,
+        let currentStyle;
+        let extra;
+        const file = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+        const shared = { characterTags: [
+            { id: 'mia', name: 'Mia', aliases: ['Robin'], characterReference: { file: file.replace('5011', '5012'), providers: [provider] } },
+            { id: 'robin', name: 'Robin', aliases: ['Rob'], enabled: true,
+            characterReference: { file, providers: [provider] },
             type: 'boy', appearance: 'chestnut hair，dark brown eyes', outfits: [{ name: 'coat', tags: 'unused coat' }] }] };
         const h = await setup(['Rob adjusts a collar in the doorway.'], {
             'planning.js': null,
@@ -204,7 +286,8 @@ for (const provider of ['gemini', 'openai']) for (const sendMode of ['frontend',
                 export async function generateAndParseScenePlan(options) {
                     const host=globalThis.__drawJourneyReview;
                     host.plannerInputs.push(options);
-                    return host.parsePlan({toolCalls:[{name:'submit_scene_plan',arguments:{images:[{insert_after:1,scene:${JSON.stringify(scene)},characters:[{name:'Rob',appear:'blond hair',costume:'school blazer',action:'straightening a collar'}]}]}}]},options).tasks;
+                    const name=host.plannerInputs.length>2?'Robin':'Rob';
+                    return host.parsePlan({toolCalls:[{name:'submit_scene_plan',arguments:{images:[{insert_after:1,scene:${JSON.stringify(scene)},characters:[{name,appear:'blond hair',costume:'school blazer',action:'straightening a collar'}]}]}}]},options).tasks;
                 }`,
         });
         const { api, host } = h;
@@ -213,35 +296,73 @@ for (const provider of ['gemini', 'openai']) for (const sendMode of ['frontend',
         host.defaultSettings = id => {
             const settings = api.createDefaultSettings(id);
             settings.paramsPresets[0].positivePrefix = style;
+            if (currentStyle) Object.assign(settings.paramsPresets[0], { styleReferenceEnabled: true, styleReferenceFiles: [currentStyle] });
             return settings;
         };
         const sent = [];
-        if (sendMode === 'frontend') globalThis.fetch = async (_url, options) => {
-            const payload = JSON.parse(options.body);
-            sent.push(provider === 'gemini' ? payload.contents[0].parts[0].text : payload.prompt);
+        let activeFile = file;
+        let prepared = 0;
+        globalThis.fetch = async (url, options) => {
+            if (sendMode === 'backend') {
+                prepared++;
+                return Response.json({ ok: true });
+            }
+            if ([activeFile, extra, currentStyle].some(name => url === '/user/files/' + name)) return new Response(Uint8Array.from(atob(png), v => v.charCodeAt(0)));
+            if (provider === 'gemini') {
+                const parts = JSON.parse(options.body).contents[0].parts;
+                assert.deepEqual(parts[1].inlineData, { mimeType: 'image/png', data: png });
+                assert.equal(parts.length, currentStyle ? 4 : 2);
+                sent.push(parts[0].text);
+            } else {
+                assert.match(url.href, /images\/edits$/);
+                assert.equal(options.body.getAll('image[]').length, currentStyle ? 3 : 1);
+                sent.push(options.body.get('prompt'));
+            }
             return Response.json(provider === 'gemini' ? { candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: png } }] } }] }
                 : { data: [{ b64_json: png }] });
         };
-        else host.onSubmit = job => sent.push(...job.items.map(({ request: { payload } }) => provider === 'gemini' ? payload.contents[0].parts[0].text : payload.prompt));
+        host.onSubmit = job => {
+            assert.deepEqual(job.items[0].request.characterReferenceFiles, extra ? [activeFile, extra] : [activeFile]);
+            assert.deepEqual(job.items[0].request.styleReferenceFiles, currentStyle ? [currentStyle] : undefined);
+            sent.push(...job.items.map(({ request: { payload } }) => provider === 'gemini' ? payload.contents[0].parts[0].text : payload.prompt));
+        };
         const runtime = api.multimodalProviders[provider];
         try {
             await runtime.init();
-            await runtime.publicGeneration.generate({ prompt: 'Rob adjusts a collar.' }, { ...host.defaultSettings(provider), apiKey: 'offline', sendMode });
-            const floor = await runtime.facade.generateImagesFromText({ source: 'tavern', text: 'Rob adjusts a collar.', messageId: 0 });
+            const canvas = provider === 'gemini' ? '9:16' : '1024x1536';
+            const paramsOverride = provider === 'gemini' ? { aspectRatio: canvas } : { size: canvas };
+            await runtime.publicGeneration.generate({ prompt: 'Rob adjusts a collar.', overrideSize: canvas }, { ...host.defaultSettings(provider), apiKey: 'offline', sendMode });
+            const floor = await runtime.facade.generateImagesFromText({ source: 'tavern', text: 'Rob adjusts a collar.', messageId: 0, paramsOverride });
             let { preview } = await api.getDisplayPreviewForSlot(floor.images[0].slotId);
             assert.equal(preview.positive, sent.at(-1));
             // Redraw twice from saved scene and character input, never from positive.
             for (let repeat = 0; repeat < 2; repeat++) {
+                assert.equal(preview.characterPrompts[0].libraryCharacterId, 'robin');
+                activeFile = file.replace('5011', String(5013 + repeat));
+                currentStyle = activeFile.replace('novel-character', 'style');
+                api.getSharedDrawSettings().characterTags[1].characterReference.file = activeFile;
+                extra = file.replace('5011', String(5023 + repeat));
+                api.getSharedDrawSettings().characterTags[1].characterReference.extraFiles = [extra];
                 const slotId = floor.images[0].slotId;
                 if (!h.messages[0].mes.includes(`[image:${slotId}]`)) h.messages[0].mes += ` [image:${slotId}]`;
-                await api.generatePreparedChatImages(provider, { ctx: h.ctx, message: h.messages[0], messageId: 0,
+                await api.generatePreparedChatImages(provider, { ctx: h.ctx, message: h.messages[0], messageId: 0, paramsOverride,
                     sourceText: h.messages[0].mes, tasks: [{ scene: preview.tags, characterPrompts: preview.characterPrompts,
                         placement: { mode: 'existing', slotId } }] });
                 ({ preview } = await api.getDisplayPreviewForSlot(slotId));
                 assert.equal(preview.positive, sent.at(-1));
             }
+            assert.deepEqual(sent.map(prompt => prompt.split('Image 3: artistic style reference.').length - 1), [0, 0, 1, 1]);
             assert.equal(sent.length, 4);
-            for (const prompt of sent) {
+            assert.equal(prepared, sendMode === 'backend' ? 4 : 0);
+            assert.equal(host.plannerInputs.length, 4);
+            for (const options of host.plannerInputs) {
+                assert.ok(options.modelGuide.includes(`"canvas":"${canvas}"`));
+                assert.ok(options.modelGuide.includes('"characterIdentityReferences":["Robin"]'));
+                assert.ok(!JSON.stringify(options).includes(file));
+            }
+            for (const [index, prompt] of sent.entries()) {
+                const label = index < 2 ? 'Image 1: character reference for Robin.' : 'Images 1–2 show the same person, Robin.';
+                assert.equal(prompt.split(label).length - 1, 1);
                 for (const text of [style, 'chestnut hair，dark brown eyes', 'school blazer', 'straightening a collar']) assert.equal(prompt.split(text).length - 1, 1);
                 for (const text of ['blond hair', 'unused coat']) assert.equal(prompt.includes(text), false);
             }
@@ -497,6 +618,259 @@ test('shared cache and active requests are separated by the scene snapshot; fing
             ['An adapted illustration of stone bridge. model-A', 'An adapted illustration of stone bridge. model-B']);
         assert.ok(h.host.imageRequests.every(job => job.context.key === imageSettings.apiKey));
     } finally { planGate.resolve(); h.stop(); }
+});
+
+for (const origin of ['localhost', 'LAN HTTP']) test(`${origin}: the last completed save wins across tabs, including overlapping uploads`, async t => {
+    if (origin === 'LAN HTTP') {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+        t.after(() => Object.defineProperty(globalThis, 'navigator', previous));
+    }
+    const file = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+    let root = { settings: { characterTags: [{ name: 'Alice', novelReferenceFile: file }] } };
+    const local = new Map();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: key => local.get(key), setItem: (key, value) => local.set(key, value),
+    } });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+        else delete globalThis.localStorage;
+    });
+    const open = () => setup(['Alice'], {
+        'server-storage.js': null,
+        'utils.js': 'export const debounce=fn=>fn,uuidv4=()=>crypto.randomUUID(),saveBase64AsFile=async()=>"";',
+    }, ['character-reference-save.js']);
+    const first = await open();
+    const second = await open();
+    let heldUpload, reads = 0;
+    try {
+        globalThis.fetch = async (url, options) => {
+            if (url === '/user/files/LittleWhiteBox_NovelDraw.json') {
+                reads++;
+                return Response.json(root);
+            }
+            assert.equal(url, '/api/files/upload');
+            const held = heldUpload;
+            heldUpload = null;
+            if (held) {
+                held.started.resolve();
+                await held.finished.promise;
+            }
+            root = JSON.parse(Buffer.from(JSON.parse(options.body).data, 'base64').toString('utf8'));
+            return Response.json({});
+        };
+        const [a, b] = await Promise.all([first.api.loadSharedDrawSettings(), second.api.loadSharedDrawSettings()]);
+        const characterId = a.characterTags[0].id;
+        assert.ok(characterId);
+        assert.equal(b.characterTags[0].id, characterId);
+        const toggle = (tab, provider, enabled) => tab.api.saveCharacterReference('gemini',
+            { characterId, toggle: { provider, enabled } }, 'review-user', () => ({}));
+        await toggle(first, 'novelai', false);
+        assert.equal(reads, 2, 'saving from a current page uses the cached settings');
+        assert.equal(root.settings.characterTags[0].id, characterId);
+        await toggle(second, 'gemini', true);
+        assert.deepEqual(root.settings.characterTags[0].characterReference.providers, ['gemini']);
+        assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+        assert.equal(reads, 3);
+        assert.deepEqual((await first.api.loadSharedDrawSettings()).characterTags[0].characterReference.providers, ['gemini']);
+        const held = { started: Promise.withResolvers(), finished: Promise.withResolvers() };
+        heldUpload = held;
+        const slowSave = toggle(first, 'novelai', false);
+        try {
+            await held.started.promise;
+            await toggle(second, 'novelai', true);
+            assert.equal(root.settings.characterTags[0].novelReferenceFile, file);
+        } finally {
+            held.finished.resolve();
+            await slowSave;
+        }
+        assert.deepEqual(root.settings.characterTags[0].characterReference.providers, ['gemini']);
+        assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+        // Keep delayed file cleanup outside this settings-only server fixture.
+        t.mock.timers.enable({ apis: ['setTimeout'] });
+        await first.api.saveCharacterReference('gemini', { characterId, targetFile: file, bytes: null }, 'review-user', () => ({}));
+        assert.equal(await second.api.updateSharedDrawSettingsPersistent(settings => { settings.timeout = 90000; }), true);
+        assert.equal(root.settings.timeout, 90000);
+        assert.equal(root.settings.characterTags[0].characterReference, undefined);
+        assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+    } finally { second.stop(); first.stop(); }
+});
+
+test('preset saves reuse the page cache and cleanup retains disabled styles in either provider', async t => {
+    const files = new Map(), deleted = [], requests = [];
+    const stored = {};
+    Object.defineProperties(stored, {
+        getItem: { value: key => stored[key] },
+        setItem: { value: (key, value) => { stored[key] = value; } },
+        removeItem: { value: key => { delete stored[key]; } },
+    });
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: stored });
+    t.after(() => {
+        if (original) Object.defineProperty(globalThis, 'localStorage', original);
+        else delete globalThis.localStorage;
+    });
+    const a = await setup(['Field'], { 'settings.js': null },
+        ['../providers/multimodal/settings.js', '../providers/novelai/character-reference-lifecycle.js']);
+    const style = 'lwb-style-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+    const other = style.replace('5011', '5012');
+    const orphan = style.replace('5011', '5013');
+    try {
+        globalThis.fetch = async (url, options) => {
+            requests.push(options.method || 'GET');
+            if (url === '/api/files/upload') {
+                await a.settle(2);
+                const { name, data } = JSON.parse(options.body);
+                files.set('/user/files/' + name, JSON.parse(Buffer.from(data, 'base64').toString('utf8')));
+                return Response.json({});
+            }
+            if (url === '/api/files/delete') {
+                deleted.push(JSON.parse(options.body).path.split('/').at(-1));
+                return Response.json({});
+            }
+            return files.has(url) ? Response.json(files.get(url)) : new Response(null, { status: 404 });
+        };
+        await a.api.loadSharedDrawSettings();
+        await a.settle();
+        await a.api.loadSettings('openai');
+        await a.api.loadSettings('openai');
+        await Promise.all([
+            a.api.updateSettingsPersistent('openai', draft => { draft.paramsPresets[0].styleReferenceFiles = [style]; }),
+            a.api.updateSettingsPersistent('openai', draft => { draft.mode = 'auto'; }),
+        ]);
+        const fresh = await a.api.loadSettings('openai');
+        assert.deepEqual(requests, ['GET', 'POST', 'POST']);
+        assert.equal(fresh.mode, 'auto');
+        assert.deepEqual(fresh.paramsPresets[0].styleReferenceFiles, [style]);
+        assert.equal(fresh.paramsPresets[0].styleReferenceEnabled, false);
+        await a.api.updateSettingsPersistent('gemini', draft => { draft.paramsPresets[0].styleReferenceFiles = [other]; });
+        t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+        a.api.queueNovelReferenceCleanup('review-user', [style, other, orphan]);
+        t.mock.timers.tick(12001);
+        await a.settle();
+        assert.deepEqual(deleted, [orphan]);
+    } finally { a.stop(); }
+});
+
+test('only enabled roles and providers enter the snapshot, with a private fingerprint for image replacements', async () => {
+    const file = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+    const characterReference = { file, providers: ['gemini'] };
+    const shared = { characterTags: [
+        { id: 'a', name: 'Alice', characterReference },
+        { id: 'b', name: 'Bea', characterReference, groupId: 'hidden' },
+        { id: 'c', name: 'Cora', characterReference, enabled: false },
+        { id: 'd', name: 'Dana', novelReferenceFile: file },
+    ], characterGroups: [{ id: 'hidden', name: 'Hidden', enabled: false }] };
+    const h = await setup(['text'], {
+        'server-storage.js': `export const NovelDrawStorage={getStrict:async()=>(${JSON.stringify(shared)})};`,
+    });
+    try {
+        const snapshot = provider => h.api.captureMultimodalGeneration(h.api.createDefaultSettings(provider),
+            { prompt: 'Alice Bea Cora Dana' }, async () => ({ providerConfig: {} }), provider);
+        const previous = await snapshot('gemini');
+        assert.deepEqual(previous.execution.characterReferences, [{ id: 'a', file }]);
+        assert.deepEqual((await snapshot('openai')).execution.characterReferences, []);
+        assert.ok(!JSON.stringify(previous.fingerprint).includes(file));
+        h.api.getSharedDrawSettings().characterTags[0].characterReference.file = file.replace('5011', '5012');
+        const replacement = await snapshot('gemini');
+        assert.notEqual(replacement.fingerprint.characterRoster, previous.fingerprint.characterRoster);
+        assert.equal(previous.execution.characterReferences[0].file, file);
+        h.api.getSharedDrawSettings().characterTags[0].characterReference.extraFiles = [file];
+        const withExtra = await snapshot('gemini');
+        assert.notEqual(withExtra.fingerprint.characterRoster, replacement.fingerprint.characterRoster);
+        assert.equal(replacement.execution.characterReferences[0].extraFiles, undefined);
+        withExtra.dispose();
+        previous.dispose();
+        replacement.dispose();
+    } finally { h.stop(); }
+});
+
+test('cache lookups, duplicate requests and early cancellation release every unused snapshot', async () => {
+    const h = await setup(['Alice']);
+    const gate = Promise.withResolvers();
+    const request = { prompt: 'Alice' };
+    const disposed = [];
+    let plans = 0, executions = 0;
+    window.xiaobaixDraw.prepareGeneration = async input => {
+        const id = ++plans;
+        input.cancel?.();
+        return { fingerprint: 'Alice', dispose: () => disposed.push(id),
+            async execute() { executions++; return gate.promise; } };
+    };
+    try {
+        const first = h.api.generateSharedImage(request);
+        const other = h.api.generateSharedImage(request);
+        await h.settle();
+        assert.deepEqual(disposed, [2]);
+        gate.resolve(png);
+        await Promise.all([first, other]);
+        assert.equal(await h.api.checkGeneratedImageCache(request), png);
+        assert.equal(await h.api.generateSharedImage(request), png);
+        const controller = new AbortController();
+        await assert.rejects(h.api.generateSharedImage({ ...request, signal: controller.signal, cancel: () => controller.abort() }),
+            { name: 'AbortError' });
+        assert.equal(executions, 1);
+        assert.deepEqual(disposed, [2, 1, 3, 4, 5]);
+    } finally { gate.resolve(png); h.stop(); }
+});
+
+test('a delayed snapshot protects its original portrait past cleanup and releases it after execution', async t => {
+    const file = 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png';
+    const extra = file.replace('5011', '5013');
+    const shared = { characterTags: [{ id: 'a', name: 'Alice', characterReference: { file, extraFiles: [extra], providers: ['gemini'] } }] };
+    const h = await setup(['Alice'], {
+        'server-storage.js': `export const NovelDrawStorage={getStrict:async()=>(${JSON.stringify(shared)})};`,
+        'draw-agent.js': 'export const resolveDrawAgentProviderConfig=async()=>({providerConfig:{}});',
+        'planning.js': `export const planDirectInput=async()=>({prompt:'portrait',resolvedForms:[{name:'Alice',libraryCharacterId:'a'}]});
+            export const buildPlannerOptions=()=>{},runMultimodalScenePlan=()=>{};`,
+    }, ['../providers/novelai/character-reference-lifecycle.js']);
+    const { api, host } = h;
+    const facade = api.multimodalProviders.gemini.facade;
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const deleted = [];
+    try {
+        const input = { prompt: 'Alice' };
+        const sample = file.replace('novel-character', 'style');
+        let active = sample;
+        host.defaultSettings = id => {
+            const settings = api.createDefaultSettings(id);
+            Object.assign(settings.paramsPresets[0], { styleReferenceEnabled: true, styleReferenceFiles: [active] });
+            return settings;
+        };
+        const snapshot = await facade.getGenerationSnapshot(input);
+        active = sample.replace('5011', '5014');
+        const later = await facade.getGenerationSnapshot(input);
+        assert.notDeepEqual(snapshot.fingerprint, later.fingerprint);
+        assert.ok(!JSON.stringify(snapshot.fingerprint).includes(sample));
+        later.dispose();
+        t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+        Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { setItem() {}, removeItem() {} } });
+        globalThis.fetch = async (url, options) => {
+            if (url === '/api/files/delete') deleted.push(JSON.parse(options.body).path.split('/').at(-1));
+            return Response.json({ ok: true });
+        };
+        api.resumeNovelReferenceCleanup({ getOwner: () => 'review-user', getHeaders: () => ({}),
+            readBindings: async () => new Set(), hasPendingWork: async () => false });
+        api.getSharedDrawSettings().characterTags[0].characterReference.file = file.replace('5011', '5012');
+        api.getSharedDrawSettings().characterTags[0].characterReference.extraFiles.length = 0;
+        api.queueNovelReferenceCleanup('review-user', [file, extra, sample]);
+        t.mock.timers.tick(12001);
+        await h.settle();
+        assert.deepEqual(deleted, []);
+        try {
+            await facade.generateImage({ ...input, generationConfig: snapshot.execution, presentCharacters: snapshot.presentCharacters });
+            assert.deepEqual(host.imageRequests[0].items[0].request.characterReferenceFiles, [file, extra]);
+            assert.deepEqual(host.imageRequests[0].items[0].request.styleReferenceFiles, [sample]);
+        } finally { snapshot.dispose(); }
+        t.mock.timers.tick(30001);
+        await h.settle();
+        assert.deepEqual(deleted, [file, extra, sample]);
+    } finally {
+        if (original) Object.defineProperty(globalThis, 'localStorage', original);
+        else delete globalThis.localStorage;
+        h.stop();
+    }
 });
 
 // A paid image may be reused only while the referenced character has not changed.

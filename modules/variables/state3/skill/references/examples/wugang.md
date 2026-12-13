@@ -2,7 +2,28 @@
 
 Use this example when the player types an action in ordinary chat, the update model resolves it before prose, and a second update carries changes in cooperation into later scenes. The panel only displays the case. For a custom interface that submits decisions itself, use the [integrated 解铃会 example](<../../../../../card-workspace/skill/frontend/examples/jieling.md>).
 
-The [wugang folder](<wugang/>) is a complete CardFiles project: card fields, one opening, its linked worldbook, a display regex, and the variable package. Reading it installs nothing. Copy its files to the same relative paths under CardFiles open, check the draft, then save the card files. Its card and worldbook use the separate name 雾港证物审理·示例, so trying it need not replace the author's original card. Use a new isolated chat; there is no migration of an existing case.
+The [wugang folder](<wugang/>) is a complete CardFiles project with two greetings, a linked worldbook, a routing task, a display regex and the variable package. Copy its files to the same relative paths under CardFiles open, check the draft, then save the card files. Use the separate card and book 雾港证物审理·示例 and a new isolated chat.
+
+<a id="opening-routes"></a>
+## One telephone, two openings
+
+| Greeting | Starting state | What can the player learn from the phone? |
+| --- | --- | --- |
+| [午夜接案](<wugang/message/0.md>) | 00:00, eight hours left, 老陈 at 5 | 温仪 wants to call the grain shop. The owner knows her childhood nickname. |
+| [清晨接班](<wugang/message/1.md>) | 07:00, one hour left, 老陈 at 3 | His daughter is calling from the mill. Her name is on the manifest. |
+
+Keep the greetings, `openings` in the [definition](<wugang/variables/definition.json>) and the prefixes in the [routing task](<wugang/tasks/雾港：开场选线.md>) in the same order. The five shared entries stay available. Save the two branch pairs disabled. Before each lore scan the task reads the original greeting position with `window.LWB_StateV3.openingIndex()` and enables the matching group on copies for this request. Within each group the premise is constant and the telephone entry still needs a keyword. Compare [夜审](<wugang/world_book/雾港证物审理·示例/7.md>) and [晨审](<wugang/world_book/雾港证物审理·示例/9.md>) for the same keyword 电话.
+
+Try midnight → morning → midnight before sending. Check the selected premise and caller in the assembled prompt. Advancing the midnight case to 07:00 should still reach the grain shop. Swiping a later reply or reopening another chat must keep that chat’s choice.
+
+<a id="harbour"></a>
+## A moving picture in the status bar
+
+The [latest-floor regex](<wugang/regex/雾港：最新一楼卷宗.md>) draws the view out of the hearing room with CSS. In `render`, the case clock selects night, sunrise or daylight. The beam sweeps faster in the last hour and goes dark when the case closes. The browser moves the light and reflection. Only an explicit time advance moves the case clock. Text remains readable with motion reduced.
+
+The host checks `maxDepth` when formatting a message. The [task](<wugang/tasks/雾港：开场选线.md>) also refreshes the affected assistant floor when a new message displaces it or a deletion exposes it. Send a turn, reload, then delete back to the greeting and check that exactly one dossier remains.
+
+For a simpler card, start with a detail the player would notice in that scene. Decide what its motion, pace or stillness tells the player, then drive it from an existing value. The same approach works with one greeting and a single state field.
 
 ## The player's journey
 
@@ -31,6 +52,8 @@ An extension error is not an in-story failed examination. The plugin's update co
 The [definition](<wugang/variables/definition.json>) owns action conditions, parameter limits and writable stages. [Worldbook files](<wugang/world_book/雾港证物审理·示例/>) supply setting and characterisation, then expand `xbgetvar::docket` and `xbvardesc::case` for values and meanings. They do not contain the solution or repeat the mechanics. The native before outcome supplies actual changes and refusals; the card stores no second per-turn event history.
 
 ## Why both stages exist
+
+The worldbook tries the selected branch and narration rules before background details. Only the live docket bypasses the lore budget because every turn needs the current facts. Check the expanded request against the full context limit, especially after recording long testimony.
 
 The before stage must know whether evidence could be acquired, whether it matched, what a witness actually said, and whether a decision ended the case before prose writes those events. Its [access update instructions](<wugang/variables/definition.json>) distinguish explicit choices from questions and recap.
 
@@ -67,6 +90,6 @@ Continue routes from these results rather than hand-setting a winning state. Che
 
 ## Installing and playing
 
-Save the complete variable package and the ordinary card files, then enable an isolated chat in variable 3.0 mode and allow its preparation script. Before updates run automatically; select automatic after updates or use the reply's update button for narrative bookkeeping. Nothing in the card changes that player preference.
+Save the complete card, enable scheduled tasks and rendering, and allow the scoped regex. Open a fresh chat so the `chat_changed` task runs. While only the greeting is present, enable the rules in variable 3.0 mode and allow the preparation script. Before updates run automatically. Select automatic after updates or use the reply's update button for narrative bookkeeping.
 
 A natural first request is “取来沾油手套，封存后检验，再请老陈正式作证。” Verify the actual model-selected actions, settled data and prose, then inspect an after update. A deterministic trial proves the submitted mechanics, not that a configured model interpreted this sentence correctly. Reopen and regenerate to verify result reuse; edit and recompute only when the player intends a different settlement.

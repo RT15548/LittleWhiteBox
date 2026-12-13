@@ -1,7 +1,8 @@
 import { MULTIMODAL_COPY as COPY } from './copy.js';
 import { normalizeMaxImagesOverride } from '../../shared/max-images-override.js';
 import { normalizeLayout } from '../../shared/scene-planner-layout.js';
-import { NATURAL_PROMPT_DEFAULTS, normalizeNaturalFieldDescriptions } from './prompts.js';
+import { NATURAL_PROMPT_DEFAULTS, normalizeNaturalPromptField } from './prompts.js';
+import references from '../../shared/reference-image-contract.cjs';
 import protocol from '../../shared/multimodal-image-protocol.cjs';
 import { formatOpenAiImageError } from './openai-image-errors.js';
 
@@ -29,21 +30,37 @@ export function defaultParams(provider) {
     return provider === 'gemini' ? { model, aspectRatio: '1:1', imageSize: '1K' }
         : { model, size: 'auto', quality: 'auto', background: 'auto', outputFormat: protocol.readOpenAiImageOutputFormat() };
 }
+export function promptFields(source = NATURAL_PROMPT_DEFAULTS) {
+    const fields = {};
+    for (const field of Object.keys(NATURAL_PROMPT_DEFAULTS)) {
+        if (['characterReferenceGuide', 'styleReferenceGuide'].includes(field) && source[field] === undefined) {
+            fields[field] = NATURAL_PROMPT_DEFAULTS[field];
+            continue;
+        }
+        if (typeof source[field] !== 'string') throw new TypeError(COPY.invalidParameter(field));
+        fields[field] = normalizeNaturalPromptField(field, source[field]);
+    }
+    return fields;
+}
 export function createDefaultSettings(provider) {
     const config = { apiBaseUrl: providerDefinition(provider).baseUrl, apiKey: '', timeout: 180000, sendMode: DEFAULT_SEND_MODE,
         ...(provider === 'openai' ? protocol.readOpenAiImageApi() : {}) };
     return { ...config,
         apiPresets: [{ id: 'default', name: COPY.defaultPreset, config: { ...config } }], activeApiPresetId: 'default',
-        paramsPresets: [{ id: 'default', name: COPY.defaultPreset, positivePrefix: '', params: defaultParams(provider), maxImages: 1 }],
+        paramsPresets: [{ id: 'default', name: COPY.defaultPreset, positivePrefix: '', params: defaultParams(provider), maxImages: 1,
+            styleReferenceEnabled: false, styleReferenceFiles: [] }],
         selectedParamsPresetId: 'default', mode: 'manual',
         showFloatingButton: true, showFloorButton: true, overrideSize: 'default', overrideMaxImages: null,
-        promptPresets: [{ id: 'default', name: COPY.defaultPreset, ...NATURAL_PROMPT_DEFAULTS }], selectedPromptPresetId: 'default',
+        promptPresets: [{ id: 'default', name: COPY.defaultPreset, ...promptFields() }], selectedPromptPresetId: 'default',
     };
 }
 export function getActiveParamsPreset(settings) {
     const preset = settings.paramsPresets.find(item => item.id === settings.selectedParamsPresetId);
     if (!preset) throw new TypeError(COPY.missingPreset);
     return preset;
+}
+export function activeStyleFiles(preset) {
+    return preset.styleReferenceEnabled === true ? references.validateStyleFiles(preset.styleReferenceFiles) : [];
 }
 export function validateParams(provider, params) {
     const defaults = defaultParams(provider);
@@ -129,16 +146,14 @@ export function normalizeSettings(provider, saved) {
         activeApiPresetId: saved.activeApiPresetId,
         paramsPresets: saved.paramsPresets.map(item => {
             if (typeof item.positivePrefix !== 'string' || normalizeMaxImagesOverride(item.maxImages) !== item.maxImages || item.maxImages === null) throw new TypeError(COPY.invalidSettings);
-            return { id: item.id, name: item.name.trim(), positivePrefix: item.positivePrefix, params: validateParams(provider, item.params), maxImages: item.maxImages };
+            const styleReferenceFiles = references.validateStyleFiles(item.styleReferenceFiles);
+            return { id: item.id, name: item.name.trim(), positivePrefix: item.positivePrefix, params: validateParams(provider, item.params), maxImages: item.maxImages,
+                styleReferenceEnabled: item.styleReferenceEnabled === true && styleReferenceFiles.length > 0, styleReferenceFiles: [...styleReferenceFiles] };
         }), selectedParamsPresetId: saved.selectedParamsPresetId, mode: saved.mode,
         showFloatingButton: saved.showFloatingButton, showFloorButton: saved.showFloorButton,
         overrideSize: saved.overrideSize, overrideMaxImages: saved.overrideMaxImages,
         promptPresets: saved.promptPresets.map(item => {
-            const prompt = { id: item.id, name: item.name.trim() };
-            for (const field of Object.keys(NATURAL_PROMPT_DEFAULTS)) {
-                if (typeof item[field] !== 'string') throw new TypeError(COPY.invalidParameter(field));
-                prompt[field] = field === 'fieldDescriptions' ? normalizeNaturalFieldDescriptions(item[field]) : item[field];
-            }
+            const prompt = { id: item.id, name: item.name.trim(), ...promptFields(item) };
             if (item.layout !== undefined) prompt.layout = normalizeLayout(item.layout).layout;
             return prompt;
         }), selectedPromptPresetId: saved.selectedPromptPresetId,

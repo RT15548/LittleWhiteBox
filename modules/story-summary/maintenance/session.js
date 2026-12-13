@@ -2,7 +2,7 @@ import { editMemoryBatch, iterateMemoryRecords, memoryItems, memoryKey, sameMemo
 import { createEvidenceReader } from './evidence.js';
 import { isUserHidden } from '../data/message-visibility.js';
 import { MemoryMaintenanceError, requireMemory, memoryUpdated } from './errors.js';
-import { projectMemoryRecord, memoryPolicy, recordHandle } from './records.js';
+import { compareCards, compareHandles, projectEventCard, projectMemoryRecord, memoryPolicy, recordHandle } from './records.js';
 import { maintenanceTask, memoryOwnership, subtractRanges, unionRanges, overlaps } from './ranges.js';
 import { buildMemoryOpening } from './opening.js';
 import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
@@ -40,7 +40,7 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
     const policy = memoryPolicy(filterRules), evidence = createEvidenceReader(() => chat, cutoff, filterRules);
     const observed = new Map(), overlay = new Map(), conflicts = new Map(), completionBaseline = new Map();
     const confirmedOperations = [], acknowledged = new Set();
-    let pending = null, ownershipHistory, ownership;
+    let pending = null, ownershipHistory, ownership, lastMemoryPage;
     const ownerFor = batches => {
         if (batches !== ownershipHistory) { ownershipHistory = batches; ownership = memoryOwnership(batches, cutoff); }
         return ownership;
@@ -167,13 +167,15 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
     }
 
     /** Keep at most one page of references; project only records that can be returned. */
-    function readMemory({ collection, key, query = '', ranges, cursor, limit = MEMORY_PAGE_SIZE, textOffset = 0 } = {}, current) {
+    function readMemory({ collection, key, query = '', ranges, cursor, limit = MEMORY_PAGE_SIZE, textOffset = 0, view = 'full' } = {}, current) {
         refresh(current);
+        requireMemory(view !== 'cards' || collection === 'events', 'invalid_arguments', '', 'view');
         ranges?.forEach((range, index) => {
             requireMemory(range.to >= range.from, 'invalid_arguments', '', `ranges[${index}].to`);
             requireMemory(range.from >= 1 && range.to <= cutoff + 1, 'source_boundary', '', `ranges[${index}].to`);
         });
         const selected = [], owner = ownerFor(history), needle = query.toLocaleLowerCase();
+        const compare = view === 'cards' ? compareCards : compareHandles;
         let total = 0, eligible = 0;
         for (let record of records(collection ? [collection] : MEMORY_COLLECTIONS)) {
             if (key && record.key !== key) continue;
@@ -188,13 +190,19 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
             }
             if (needle && !JSON.stringify(projectMemoryRecord(record, history, responsibility).value).toLocaleLowerCase().includes(needle)) continue;
             total++;
-            if (cursor && (textOffset ? handle < cursor : handle <= cursor)) continue;
+            if (!limit) continue;
+            if (cursor) {
+                const position = compare(handle, cursor);
+                if (position < 0 || (position === 0 && !textOffset)) continue;
+            }
             eligible++;
-            let at = selected.findIndex(item => recordHandle(item.record) > handle);
+            if (selected.length > limit && compare(handle, recordHandle(selected.at(-1).record)) > 0) continue;
+            let at = selected.findIndex(item => compare(recordHandle(item.record), handle) > 0);
             if (at < 0) at = selected.length;
             if (at <= limit) selected.splice(at, 0, { record, responsibility });
             if (selected.length > limit + 1) selected.pop();
         }
+        if (!limit) return { items: [], total, next: null };
         if (key && !total) {
             const handle = `${collection}:${key}`;
             observed.set(handle, { collection, key, value: null });
@@ -207,7 +215,8 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
         for (const { record, responsibility } of selected.slice(0, limit)) {
             const handle = recordHandle(record), begin = items.length ? 0 : textOffset;
             if (begin) assertKnown(source, [record]);
-            const projected = projectMemoryRecord(record, history, responsibility), text = JSON.stringify(projected);
+            const projected = view === 'cards' ? projectEventCard(record) : projectMemoryRecord(record, history, responsibility);
+            const text = JSON.stringify(projected);
             requireMemory(begin <= text.length, 'invalid_arguments', '', 'textOffset');
             if (items.length && text.length > budget) { next = { cursor: recordHandle(items.at(-1)) }; break; }
             if (conflicts.has(handle)) {
@@ -224,7 +233,7 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
         }
         if (!next && eligible > items.length && items.length && !items.at(-1).nextTextOffset) next = { cursor: recordHandle(items.at(-1)) };
         if (next) next = { ...(collection ? { collection } : {}), ...(key ? { key } : {}), ...(query ? { query } : {}),
-            ...(ranges ? { ranges } : {}), limit, ...next };
+            ...(ranges ? { ranges } : {}), ...(view === 'cards' ? { view } : {}), limit, ...next };
         return { items, total, next };
     }
     function initial(tokenBudget = openingTokens) {
@@ -246,9 +255,13 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
         ensurePending().completions = unionRanges([...(pending?.completions || []), { from, to }]);
         return { status: 'staged', changed: 0, task: task({ includeStaged: true }) };
     }
-    function submit(args) {
+    function submit(args, review) {
         try {
             validateToolArguments(args, MEMORY_TOOLS.find(tool => tool.function.name === 'EditMemory').function.parameters);
+            if (review?.view === 'cards' && !args.edits.length && !conflicts.size) {
+                if (pending && args.note) pending.note = args.note;
+                return { status: 'unchanged', changed: 0 };
+            }
             const errors = [];
             const commands = args.edits.flatMap((operation, index) => {
                 try {
@@ -258,9 +271,12 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
                     } else requireMemory(operation.patch, 'invalid_arguments', '', 'patch');
                     if (kind !== 'merge') requireMemory(removeIds === undefined, 'invalid_arguments', '', 'removeIds');
                     const patch = structuredClone(operation.patch || {});
+                    // A copied marker would override the span inherited from all joined cards.
+                    if (review?.view === 'cards' && patch.summary) patch.summary = patch.summary.replace(/\s*\(#\d+(?:-\d+)?\)/gu, '').trim();
                     if (collection === 'facts' && Object.hasOwn(patch, 'isState')) { patch._isState = patch.isState; delete patch.isState; }
                     if (collection === 'arcs' && Object.hasOwn(patch, 'progress')) patch.progress /= ARC_PROGRESS_MAX;
-                    return [{ kind, collection, key, ...(removeIds ? { removeIds } : {}), ...(operation.patch ? { patch } : {}) }];
+                    return [{ kind, collection, key, ...(removeIds ? { removeIds } : {}), ...(operation.patch ? { patch } : {}),
+                        ...(kind === 'merge' && review?.view === 'cards' ? { adjacentOnly: true } : {}) }];
                 } catch (error) {
                     if (!(error instanceof MemoryMaintenanceError)) throw error;
                     error.entry = `edits[${index}]`; error.field ||= 'patch'; errors.push(error);
@@ -314,15 +330,24 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
                 ...(error.expected ? { expected: error.expected } : {}) }], unchecked: error.unchecked || [] };
         }
     }
-    function runTool(name, args = {}, current) {
+    function runTool(name, args = {}, current, review) {
         const tool = MEMORY_TOOLS.find(item => item.function.name === name);
         if (!tool) throw new MemoryMaintenanceError('unknown_tool', name, 'name');
         refresh(current);
         args = normalizeToolArguments(args, tool.function.parameters);
-        if (name === 'EditMemory') return submit(args);
+        if (name === 'EditMemory') return submit(args, review);
         validateToolArguments(args, tool.function.parameters);
         if (name === 'CompleteMaintenance') return complete(args);
-        if (name === 'ReadMemory') return readMemory(args);
+        if (name === 'ReadMemory') {
+            const page = readMemory(args);
+            // Keep a collection scan's position across targeted lookups and context compaction.
+            // A read receipt says nothing about which records the agent finished processing.
+            if (args.collection && !args.key && !args.query && !args.ranges && args.limit !== 0 && (page.next || args.cursor)) {
+                lastMemoryPage = { collection: args.collection, view: args.view || 'full',
+                    firstKey: page.items[0]?.key, lastKey: page.items.at(-1)?.key, next: page.next };
+            }
+            return page;
+        }
         if (name === 'SearchSource') return evidence.search(args);
         if (name === 'ReadSource') return evidence.read(args);
     }
@@ -355,6 +380,7 @@ export function createMemorySession({ chatId, chat, json, atoms, l0Index, cutoff
         return { supplied: evidence.ranges(), missingAnchors };
     }
     return { chatId, cutoff, start, evidence, policy,
+        get lastMemoryPage() { return lastMemoryPage; },
         get operations() { return confirmedOperations; }, get pending() { return pending; },
         get hasPending() { return !!pending && !!(pending.operations.length || pending.completions.length || pending.outcome); },
         get stagedCount() { return pending?.operations.length || 0; }, get savedCount() { return confirmedOperations.length; },

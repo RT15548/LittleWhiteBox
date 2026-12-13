@@ -98,7 +98,7 @@ function harness(t) {
     bridge = entry(['handleFrameMessage', 'hideOverlay', 'postToFrame'], {
         memoryMaintenance: maintenance, document: parent.document, window: parent.window,
         isTrustedMessage, postToIframe, frameReady: false, pendingFrameMessages: [], overlayCreated: false,
-        unsubscribeAgentSettings: undefined,
+        unsubscribeAgentSettings: undefined, unsubscribeChatPreview: undefined, watchChatPreview: async () => {},
         stopOverlayViewport: null, removeBackupManagerModal() {}, MESSAGE_EVENT: 'message', handleFrameMessageEvent() {},
         MODULE_ID: 'lifecycle-test', xbLog: { error() {} },
     });

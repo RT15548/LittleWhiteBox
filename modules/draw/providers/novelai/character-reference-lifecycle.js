@@ -1,9 +1,8 @@
-import contract from './character-reference-contract.cjs';
+import contract from '../../shared/reference-image-contract.cjs';
 import { deleteCharacterReferenceFile } from './character-reference-files.js';
 import { observeBackgroundTask } from '../../../../shared/common/async-errors.js';
 
-// Immutable files: page tasks hold candidate names; cleanup waits for backend
-// work to finish. No cross-tab locks and no housekeeping on the save path.
+// Immutable files: tasks hold candidate names until backend work takes over.
 const PREFIX = 'lwb:novel-reference-cleanup:';
 const GRACE_MS = 12000; // Longer than the character editor's ten-second Undo.
 const RETRY_MS = 30000;
@@ -20,12 +19,26 @@ function keyFor(owner, name) {
 
 export function holdNovelReferenceFiles(owner, files) {
     const keys = [...new Set(files)].map(file => keyFor(owner, file));
-    for (const key of keys) held.set(key, (held.get(key) || 0) + 1);
+    const locks = globalThis.navigator?.locks;
+    for (const key of keys) {
+        const entry = held.get(key) || { count: 0 };
+        if (!entry.count && locks) {
+            const done = new Promise(resolve => { entry.unlock = resolve; });
+            observeBackgroundTask(locks.request(key, { mode: 'shared' }, () => done),
+                { source: import.meta.url, operation: 'holdNovelReferenceFiles' });
+        }
+        entry.count++;
+        held.set(key, entry);
+    }
+    let released = false;
     return () => {
+        if (released) return;
+        released = true;
         for (const key of keys) {
-            const count = held.get(key);
-            if (count > 1) held.set(key, count - 1);
-            else held.delete(key);
+            const entry = held.get(key);
+            if (--entry.count) continue;
+            held.delete(key);
+            entry.unlock?.();
         }
     };
 }
@@ -59,25 +72,36 @@ async function sweep() {
             if (await hasPendingWork()) retry = true;
             else {
                 // One settings read for the entire cleanup batch.
-                const bindings = await readBindings();
+                const bindings = await readBindings(due.map(([, entry]) => entry.name));
                 for (const [key, entry] of due) {
                     if (getOwner() !== owner || held.has(key) || pending.get(key) !== entry) continue;
                     try {
-                        if (!bindings.has(entry.name)) await deleteCharacterReferenceFile(entry.name, getHeaders());
+                        if (!bindings.has(entry.name)) {
+                            const remove = async () => {
+                                if (held.has(key) || getOwner() !== owner || pending.get(key) !== entry) return false;
+                                await deleteCharacterReferenceFile(entry.name, getHeaders());
+                                return true;
+                            };
+                            const locks = globalThis.navigator?.locks;
+                            const removed = locks
+                                ? await locks.request(key, { ifAvailable: true }, lock => lock && remove())
+                                : await remove();
+                            if (!removed) continue;
+                        }
                         if (pending.get(key) === entry) {
                             pending.delete(key);
                             persist(key, null);
                         }
                     } catch (error) {
                         retry = true;
-                        console.warn('[Draw] 角色参考图清理将重试', error);
+                        console.warn('[Draw] 参考图清理将重试', error);
                     }
                 }
             }
         }
     } catch (error) {
         retry = true;
-        console.warn('[Draw] 角色参考图清理将重试', error);
+        console.warn('[Draw] 参考图清理将重试', error);
     } finally {
         sweeping = false;
         const remaining = [...pending.values()].filter(entry => entry.owner === owner);
@@ -96,7 +120,7 @@ export function resumeNovelReferenceCleanup(options) {
     try {
         for (const key of Object.keys(localStorage).filter(key => key.startsWith(prefix))) {
             const name = key.slice(prefix.length);
-            if (!contract.isCharacterReferenceFile(name) || pending.has(key)) continue;
+            if (!contract.isStoredReferenceFile(name) || pending.has(key)) continue;
             pending.set(key, { owner, name, deadline: Number(localStorage.getItem(key)) || 0 });
         }
     } catch (error) { console.warn('[Draw] 无法恢复角色参考图清理记录', error); }

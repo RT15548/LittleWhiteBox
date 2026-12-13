@@ -16,7 +16,7 @@ interface Holder { extra?: Record<string, unknown> }
 export interface RollbackTarget { index: number; current: boolean; alternatives: boolean }
 export interface ChatMessage extends Holder {
     name?: string; send_date?: string; gen_finished?: string | number | Date;
-    swipe_id?: number; swipe_info?: Holder[]; swipes?: string[]; mes?: string; is_user?: boolean; is_system?: boolean;
+    swipe_id?: number; swipe_info?: (Holder & { lwbState3Opening?: number })[]; swipes?: string[]; mes?: string; is_user?: boolean; is_system?: boolean;
 }
 export interface Context extends CaptureContext {
     chat: ChatMessage[]; chatMetadata: Record<string, unknown>; chatId: string; characterId: number; groupId?: string | null;
@@ -106,6 +106,8 @@ export function createHostAdapter({ committed, confirmed }: { committed?: (resul
     const adapter: HostAdapter<HostSnapshot> & {
         view(): { index: number; records: SwipeRecord[]; state: JsonObject } | undefined;
         openingReady(): boolean;
+        openingIndex(): number | undefined;
+        openingDeleted(removed: number): boolean;
         rollbackTargets(index: number): RollbackTarget[];
         remember(): void;
         rememberOrder(): boolean;
@@ -117,6 +119,28 @@ export function createHostAdapter({ committed, confirmed }: { committed?: (resul
             const rules = ctx.characters?.[ctx.characterId]?.data?.extensions?.[CARD_EXTENSION];
             if (!rules) {reject('definition-missing');}
             return decodeBundle(rules);
+        },
+        openingIndex() {
+            const first = state3Context().chat[0];
+            if (!first || first.is_user || first.is_system) {return;}
+            const slot = first.swipe_id ?? 0;
+            return first.swipe_info?.[slot]?.lwbState3Opening ?? slot;
+        },
+        openingDeleted(removed) {
+            // ST has already spliced swipe_info. Keep the original position on
+            // each shifted candidate, including those never initialized yet.
+            const ctx = state3Context(), first = ctx.chat[0];
+            if (!first?.swipe_info || first.is_user || first.is_system || inGroup(ctx) || !Number.isInteger(removed) || removed < 0) {return false;}
+            const history = ctx.chatMetadata[CHAT_KEY] as History | undefined;
+            if (history && history.openingMode !== 'per-swipe') {return false;}
+            if (!history && (!ctx.characters[ctx.characterId]?.data?.extensions?.[CARD_EXTENSION] || !adapter.bundle().definition.openings)) {return false;}
+            first.swipe_info.forEach((info, slot) => {
+                if (info && slot >= removed) {info.lwbState3Opening ??= slot + 1;}
+            });
+            // 1.14 synchronizes the message before this event and then reloads.
+            // 1.19 emits MESSAGE_SWIPED after copying the new selection instead.
+            return ctx.chat.length === 1 && history?.openingMode === 'per-swipe'
+                && equal(first.extra?.[CHAT_KEY], selected(first)?.extra?.[CHAT_KEY]);
         },
         openingReady() {
             reconcileReceipts();
@@ -151,6 +175,7 @@ export function createHostAdapter({ committed, confirmed }: { committed?: (resul
                 history: clone(history), state: readVariables((ctx.chatMetadata.variables || {}) as Record<string, unknown>, history?.roots),
                 records: selectedRecords(ctx.chat), index, message, user: Boolean(message?.is_user), sameVersion: message && captureReplyVersion(message),
                 opening: index === 0 && ctx.chat.length === 1 && !message?.is_user && !message?.is_system && Boolean(message && selected(message)),
+                openingIndex: index === 0 ? adapter.openingIndex() : undefined,
                 lastReceiptIndex: ctx.chat.reduce((last, item, floor) => holders(item).some(holder =>
                     Boolean((holder.extra?.[CHAT_KEY] as SwipeRecord | undefined)?.entries.some(entry => !isOpeningReceipt(entry)))) ? floor : last, -1),
                 rules: clone(character.data?.extensions?.[CARD_EXTENSION]), revision: history?.revision, target: { floor: index, swipeId: message?.swipe_id ?? 0 },

@@ -41,27 +41,32 @@ async function buildDescriptor(input = {}) {
     const generationPlan = typeof facade.prepareGeneration === 'function'
         ? await facade.prepareGeneration(payload)
         : null;
-    const generationFingerprint = generationPlan?.fingerprint || {
+    try {
+        const generationFingerprint = generationPlan?.fingerprint || {
             provider,
             promptData: typeof facade.buildPromptData === 'function'
                 ? facade.buildPromptData(payload)
                 : { prompt },
         };
-    const fingerprint = stableSerialize({
-        namespace: String(payload.cacheNamespace || 'shared'),
-        cacheEnabled,
-        generation: generationFingerprint,
-    });
-    return {
-        cacheEnabled,
-        cacheKey: hashStableValue(fingerprint, 'draw'),
-        facade,
-        fingerprint,
-        generationPlan,
-        payload,
-        prompt,
-        provider,
-    };
+        const fingerprint = stableSerialize({
+            namespace: String(payload.cacheNamespace || 'shared'),
+            cacheEnabled,
+            generation: generationFingerprint,
+        });
+        return {
+            cacheEnabled,
+            cacheKey: hashStableValue(fingerprint, 'draw'),
+            facade,
+            fingerprint,
+            generationPlan,
+            payload,
+            prompt,
+            provider,
+        };
+    } catch (error) {
+        generationPlan?.dispose?.();
+        throw error;
+    }
 }
 
 function openDatabase() {
@@ -254,6 +259,7 @@ function createRequest(descriptor) {
         await writeCache(descriptor, base64);
         return base64;
     })().finally(() => {
+        descriptor.generationPlan?.dispose?.();
         if (inflightRequests.get(descriptor.fingerprint) === entry) {
             inflightRequests.delete(descriptor.fingerprint);
         }
@@ -266,17 +272,24 @@ export async function generateSharedImage(input = {}) {
     const signal = input?.signal;
     if (signal?.aborted) throw createAbortError();
     const descriptor = await buildDescriptor(input);
-    if (signal?.aborted || generation !== requestGeneration) throw createAbortError();
+    if (signal?.aborted || generation !== requestGeneration) {
+        descriptor.generationPlan?.dispose?.();
+        throw createAbortError();
+    }
     let entry = inflightRequests.get(descriptor.fingerprint);
     if (!entry || entry.controller.signal.aborted) {
         entry = createRequest(descriptor);
         inflightRequests.set(descriptor.fingerprint, entry);
+    } else {
+        descriptor.generationPlan?.dispose?.();
     }
     return subscribe(entry, signal, descriptor.payload.onProgress);
 }
 
 export async function checkGeneratedImageCache(input = {}) {
-    return await readCache(await buildDescriptor(input));
+    const descriptor = await buildDescriptor(input);
+    try { return await readCache(descriptor); }
+    finally { descriptor.generationPlan?.dispose?.(); }
 }
 
 // Upgrade-only reader. It must never conflate a failed read with a cache miss,

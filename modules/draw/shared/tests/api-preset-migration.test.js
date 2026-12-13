@@ -40,6 +40,11 @@ for (const [provider, file, config] of [
         let stored = null, writes = 0, fail = false;
         host.storage = {
             getStrict: async () => structuredClone(stored),
+            async updateAndSave(update) {
+                const root = { settings: structuredClone(stored) };
+                await update(root);
+                return this.setAndSave('settings', root.settings);
+            },
             setAndSave: async (_, value) => {
                 writes++;
                 if (fail) return false;

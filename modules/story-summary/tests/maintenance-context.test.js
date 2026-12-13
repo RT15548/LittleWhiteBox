@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createMemoryContext } from '../maintenance/context.js';
 import { readResponseCompletion } from '../../agent-core/runtime/response-completion.js';
+import { summaryResult, summarySource } from '../../agent-core/tests/helpers/summary.js';
 
 // Acceptance contracts (cost: lost working history / duplicate paid requests):
-// - Plain-text summaries replace old cycles independently of transport completion flags.
-// - Empty replies, tools and cancellation leave the source conversation unchanged.
+// - Only complete submit_summary results replace old cycles.
+// - Truncation, missing submissions, other tools and cancellation preserve the source.
 const history = () => [{ role: 'user', content: JSON.stringify({ workingNotes: 'original notes' }) },
     ...Array.from({ length: 4 }, (_, i) => [
         { role: 'assistant', content: `investigation ${i}` }, { role: 'tool', content: `observed fact ${i}` },
@@ -21,16 +22,20 @@ function harness(respond, signal = new AbortController().signal) {
 }
 
 for (const reason of ['stop', 'length', undefined]) {
-    test(`memory-maintainer compaction adopts plain-text notes after ${reason ?? 'missing completion'}`, async () => {
-        const h = harness(() => ({ ...readResponseCompletion('openai', reason), text: 'merged notes' }));
+    test(`memory-maintainer checks summary submission after ${reason ?? 'missing completion'}`, async () => {
+        const h = harness(() => ({ ...readResponseCompletion('openai', reason), ...summaryResult('merged notes') }));
         const source = history(), original = structuredClone(source);
-        const result = await h.context.compact(source, {}, 4);
-        assert.equal(JSON.parse(result.messages[0].content).workingNotes, 'merged notes');
-        assert.deepEqual(result.messages.slice(1), source.slice(5));
+        const pending = h.context.compact(source, {}, 4);
+        if (reason === 'length') await assert.rejects(pending, { code: 'compaction_failed' });
+        else {
+            const result = await pending;
+            assert.equal(JSON.parse(result.messages[0].content).workingNotes, 'merged notes');
+            assert.deepEqual(result.messages.slice(1), source.slice(5));
+        }
         assert.deepEqual(source, original);
         assert.equal(h.requests.length, 1);
-        const summaryCount = h.counted.find(input => input.messages.length === 2 && input.messages[0].content === '');
-        assert.equal(summaryCount.messages[1].content, 'merged notes');
+        const summaryCount = h.counted.find(input => input.tools === h.requests[0].tools);
+        assert.equal(summarySource(summaryCount), summarySource(h.requests[0]));
     });
 }
 
@@ -47,7 +52,7 @@ for (const response of [{ text: '' },
 
 test('memory-maintainer cancellation does not replace working history', async () => {
     const abort = new AbortController();
-    const h = harness(() => { abort.abort(); return { text: 'late reply' }; }, abort.signal);
+    const h = harness(() => { abort.abort(); return summaryResult('late reply'); }, abort.signal);
     const source = history(), original = structuredClone(source);
     await assert.rejects(h.context.compact(source, {}, 4), { name: 'AbortError' });
     assert.deepEqual(source, original);

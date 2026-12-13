@@ -140,7 +140,18 @@ loadBuildEntry('runtime/draw-settings').catch(reportBuildFailure);
                     <div class="form-row" id="mm-model-options"></div>
                     <label class="form-group"><span class="form-label" data-copy="maxImages"></span><input name="maxImages" class="input" type="number" step="1" required aria-describedby="mm-max-images-hint"><span id="mm-max-images-hint" class="form-hint" data-copy="maxImagesHint"></span></label>
                     <label class="form-group"><span class="form-label" data-copy="prefix"></span><textarea name="positivePrefix" class="input" rows="3"></textarea></label>
+                    <div class="form-group mm-style" role="group" aria-labelledby="mm-style-label">
+                        <span class="form-label" id="mm-style-label" data-copy="styleReferences"></span>
+                        <div id="mm-style-tiles">
+                            <button type="button" id="mm-style-add" class="btn" data-label="addStyle"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
+                        </div>
+                        <input id="mm-style-files" type="file" multiple hidden>
+                        <label class="mm-style-toggle"><input type="checkbox" name="styleReferenceEnabled"><span data-copy="styleEnabled"></span></label>
+                        <p class="form-hint" data-copy="styleHint"></p>
+                        <div id="mm-style-status" class="status-text" role="status"></div>
+                    </div>
                 </fieldset>
+                <dialog id="mm-style-preview" data-label="previewStyle"><img alt=""><button type="button" data-label="close">×</button></dialog>
                 <div class="card mm-shared-settings">
                     <label class="form-group">
                         <span class="form-label" data-copy="imageTitle"></span>

@@ -1,10 +1,12 @@
 import references from '../../shared/reference-image-contract.cjs';
+import { characterReferenceFiles } from '../../shared/character-reference.js';
 import protocol from '../../shared/multimodal-image-protocol.cjs';
 import { MediaApiError } from '../../../../shared/media-api.js';
-import { getActiveParamsPreset, getEffectiveParams, providerDefinition, validateParams, isSupportedSize, validateOpenAiImageApi } from './settings-model.js';
+import { activeStyleFiles, getActiveParamsPreset, getEffectiveParams, providerDefinition, validateParams, isSupportedSize, validateOpenAiImageApi } from './settings-model.js';
 import { MULTIMODAL_COPY as COPY } from './copy.js';
 import { formatOpenAiImageError } from './openai-image-errors.js';
 import { assembleNaturalPrompt } from './prompt-assembly.js';
+import { NATURAL_PROMPT_DEFAULTS } from './prompts.js';
 
 export function openAiImageMetadata({ imageApi, responsesModel }, requestedOutputFormat) {
     return { imageApi, ...(imageApi === 'responses' ? { responsesModel } : {}),
@@ -58,14 +60,42 @@ export function buildMultimodalRequest(provider, input) {
     };
 }
 
+export function createPromptRecipe(settings, positivePrefix) {
+    const paramsPreset = getActiveParamsPreset(settings);
+    const styles = activeStyleFiles(paramsPreset);
+    const preset = settings.promptPresets?.find(item => item.id === settings.selectedPromptPresetId);
+    return {
+        positivePrefix: positivePrefix ?? paramsPreset.positivePrefix,
+        ...(settings.characterReferences?.length ? {
+            characterReferences: settings.characterReferences,
+            characterReferenceGuide: preset?.characterReferenceGuide ?? NATURAL_PROMPT_DEFAULTS.characterReferenceGuide,
+        } : {}),
+        ...(styles.length ? {
+            styleReferenceFiles: [...styles],
+            styleReferenceGuide: preset?.styleReferenceGuide ?? NATURAL_PROMPT_DEFAULTS.styleReferenceGuide,
+        } : {}),
+    };
+}
+
 export function createGenerationRecipe(provider, settings, overrides = {}) {
     return {
         apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, timeout: settings.timeout, delayMs: 1,
         ...(provider === 'openai' ? validateOpenAiImageApi(settings) : {}),
         params: getEffectiveParams(provider, settings, overrides.params || overrides.paramsOverride || {}),
         referenceImages: references.validateReferenceImages(overrides.referenceImages),
-        positivePrefix: overrides.positivePrefix ?? getActiveParamsPreset(settings).positivePrefix,
+        ...createPromptRecipe(settings, overrides.positivePrefix),
     };
+}
+
+export function selectCharacterPortraits(forms, bindings) {
+    const selected = new Map();
+    for (const form of forms) {
+        const id = form?.libraryCharacterId;
+        if (bindings.has(id) && !selected.has(id)) {
+            selected.set(id, { name: form.name, files: characterReferenceFiles(bindings.get(id)) });
+        }
+    }
+    return [...selected.values()];
 }
 
 export function compileMultimodalBatch(provider, scenePlan, recipe) {
@@ -74,12 +104,19 @@ export function compileMultimodalBatch(provider, scenePlan, recipe) {
     if (!Number.isFinite(recipe.timeout) || recipe.timeout <= 0) throw new TypeError(COPY.invalidParameter('timeout'));
     const params = validateParams(provider, recipe.params);
     const context = { url: recipe.apiBaseUrl, key: recipe.apiKey, ...(provider === 'openai' ? validateOpenAiImageApi(recipe) : {}) };
+    const bindings = new Map(recipe.characterReferences?.map(ref => [ref.id, ref]));
     const artifacts = tasks.map(task => {
-        const promptData = assembleNaturalPrompt(task, recipe);
-        const input = { prompt: promptData.positive, params, referenceImages: task.referenceImages ?? recipe.referenceImages };
+        const referenceImages = task.referenceImages ?? recipe.referenceImages ?? [];
+        const portraits = selectCharacterPortraits(task.resolvedForms || [], bindings);
+        const files = portraits.flatMap(item => item.files);
+        references.validateStoredFiles({ characterReferenceFiles: files, styleReferenceFiles: recipe.styleReferenceFiles }, referenceImages);
+        const promptData = assembleNaturalPrompt(task, recipe, portraits);
+        const request = buildMultimodalRequest(provider, { prompt: promptData.positive, params, referenceImages });
+        if (files.length) request.characterReferenceFiles = files;
+        if (recipe.styleReferenceFiles?.length) request.styleReferenceFiles = recipe.styleReferenceFiles;
         return { task, tags: task.scene, promptData,
             ...(provider === 'openai' ? { providerMetadata: openAiImageMetadata(context, params.outputFormat) } : {}),
-            request: buildMultimodalRequest(provider, input) };
+            request };
     });
     const delay = Math.max(1, recipe.delayMs || 0);
     return { provider, context, delay: { min: delay, max: delay },

@@ -1,6 +1,7 @@
 import contract from './character-reference-contract.cjs';
+import references from '../../shared/reference-image-contract.cjs';
 
-const { MAX_BYTES, READ_ERROR, isCharacterReferenceFile, isCharacterReferencePng } = contract;
+const { MAX_BYTES, READ_ERROR, isCharacterReferencePng } = contract;
 export const CHARACTER_REFERENCE_FORMATS = 'image/png,image/jpeg,image/webp';
 export const CHARACTER_REFERENCE_SAVE_ACK_MS = 30000;
 
@@ -50,7 +51,7 @@ export async function prepareCharacterReferenceFile(file) {
 }
 
 export function characterReferenceUrl(name) {
-    if (!isCharacterReferenceFile(name)) throw new Error(READ_ERROR);
+    if (!references.isStoredReferenceFile(name)) throw new Error(READ_ERROR);
     return `/user/files/${name}`;
 }
 

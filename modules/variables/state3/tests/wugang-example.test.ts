@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { EventEmitter } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import Ajv from 'ajv';
 import { compileDefinition } from '../definition/compile.js';
 import { projectVariableFiles, variableBundleFromFiles } from '../definition/card-files.js';
@@ -13,7 +15,7 @@ import { buildUpdateTask } from '../model/prompts.js';
 import { createSettlementService } from '../runtime/service.js';
 import { beforeOutcome } from '../runtime/before-result.js';
 import { accepted, fixture } from './fixture.js';
-import { parseItemDocument } from '../../../card-workspace/item-document.js';
+import { itemDocumentValue } from '../../../card-workspace/item-document.js';
 import type { Bundle, Json, JsonObject, UpdateStage } from '../types.js';
 
 // Exercise the distributed CardFiles package, not a second handwritten test definition.
@@ -21,6 +23,9 @@ const folder = fileURLToPath(new URL('../skill/references/examples/wugang/', imp
 const walk = (dir: string): string[] => readdirSync(dir).flatMap(name => statSync(join(dir, name)).isDirectory() ? walk(join(dir, name)) : [join(dir, name)]);
 const files = walk(folder).map(path => ({ path: 'card/' + relative(folder, path).split(sep).join('/'), content: readFileSync(path, 'utf8') }));
 const bundle: Bundle = variableBundleFromFiles('card/', files), compiled = compileDefinition(bundle);
+const card = JSON.parse(files.find(file => file.path === 'card/card.json')!.content);
+const world = files.filter(file => file.path.startsWith(`card/world_book/${card.world}/`))
+    .map(file => ({ world: card.world, ...itemDocumentValue('world', file.content) }));
 const action = (action: string, params: JsonObject = {}): JsonObject => ({ action, params });
 const evidence = (name: string, id = 'EX-03') => action(name, { exhibitId: id });
 const direct = (path: string[], value: Json): JsonObject => ({ op: 'set', path: ['docket', ...path], value });
@@ -54,11 +59,11 @@ async function host() {
 
 test('the published package round-trips through CardFiles and starts with undisclosed clues and uncollected evidence', async () => {
     assert.deepEqual(variableBundleFromFiles('copy/', projectVariableFiles('copy/', bundle)), bundle);
-    const card = JSON.parse(files.find(file => file.path === 'card/card.json')!.content);
-    const world = files.filter(file => file.path.startsWith(`card/world_book/${card.world}/`)).map(file => parseItemDocument('world', file.content));
-    assert.ok(world.length > 0);
-    assert.equal(new Set(world.map(entry => entry.id)).size, world.length);
-    assert.ok(world.every(entry => entry.settings.constant && !entry.settings.disable && entry.body.trim()));
+    assert.equal(new Set(world.map(entry => entry.uid)).size, world.length);
+    assert.ok(world.every(entry => entry.content.trim()));
+    const shared = world.filter(entry => !entry.disable);
+    assert.equal(shared.length, 5);
+    assert.ok(shared.every(entry => entry.constant));
     const state = await start(), d = docket(state);
     assert.deepEqual(Object.keys(state as JsonObject), ['docket']);
     assert.deepEqual(Object.keys(d).sort(), ['claims', 'clock', 'exhibits', 'leads', 'people', 'verdict']);
@@ -67,6 +72,56 @@ test('the published package round-trips through CardFiles and starts with undisc
     assert.ok(Object.values(d.leads).every(lead => !lead.opened && lead.title === ''));
     assert.deepEqual(d.claims, {});
     assert.equal(d.verdict.status, 'ongoing');
+});
+
+test('the greeting chooses the clock and both kinds of route lore for each scan, even after a reply swipe', async () => {
+    const task = itemDocumentValue('tasks', files.find(file => file.path.startsWith('card/tasks/'))!.content);
+    assert.equal(task.triggerTiming, 'chat_changed');
+    assert.equal(task.disabled, false);
+    const eventSource = new EventEmitter(), eventTypes = { WORLDINFO_ENTRIES_LOADED: 'scan', MESSAGE_DELETED: 'delete',
+        CHARACTER_MESSAGE_RENDERED: 'reply', USER_MESSAGE_RENDERED: 'user', MESSAGE_UPDATED: 'updated' };
+    const first = { swipe_id: 0 };
+    let openingIndex = 0;
+    const rendered: number[] = [], updated: number[] = [];
+    const context = { eventSource, eventTypes, characterId: 0, characters: [{ data: { extensions: { world: card.world } } }],
+        chat: [first, { is_user: true }, { swipe_id: 1 }], updateMessageBlock(floor: number) { rendered.push(floor); } };
+    const cleanups: (() => void)[] = [];
+    runInNewContext(task.commands.split('<<taskjs>>')[1].split('<</taskjs>>')[0], {
+        SillyTavern: { getContext: () => context }, window: { LWB_StateV3: { openingIndex: () => openingIndex } },
+        onCleanup(callback: () => void) { cleanups.push(callback); },
+    });
+    const saved = structuredClone(world);
+    for (const [opening, source] of [[0, 'characterLore'], [1, 'globalLore'], [0, 'chatLore'], [1, 'personaLore']] as const) {
+        openingIndex = opening;
+        first.swipe_id = source === 'personaLore' ? 0 : opening; // The first greeting was deleted.
+        assert.ok(files.some(file => file.path === `card/message/${opening}.md` && file.content.trim()));
+        const initial = docket(accepted(await initialize(compiled, { opening })).state);
+        assert.equal(initial.clock.minute, opening ? 420 : 0);
+        assert.equal(initial.people.witness.trust, opening ? 3 : 5);
+        const other = { ...world.find(entry => entry.disable)!, world: 'another book' };
+        const entries = [...world, other];
+        eventSource.emit('scan', { globalLore: [], characterLore: [], chatLore: [], personaLore: [], [source]: entries });
+        const active = entries.filter(entry => !entry.disable);
+        assert.equal(active.length, 7);
+        assert.ok(world.filter(entry => !entry.disable).every(entry => active.includes(entry)));
+        const selected = active.filter(entry => entry.comment.startsWith(opening ? '【晨审】' : '【夜审】'));
+        assert.equal(selected.length, 2);
+        assert.ok(selected.some(entry => entry.constant));
+        assert.ok(selected.some(entry => !entry.constant && entry.key.includes('电话')));
+        assert.equal(entries.at(-1), other);
+        assert.deepEqual(world, saved);
+    }
+    eventSource.once('updated', floor => updated.push(floor));
+    context.chat.push({ is_user: true });
+    eventSource.emit('user');
+    eventSource.emit('user');
+    assert.deepEqual(rendered, [2]);
+    assert.deepEqual(updated, [2]);
+    context.chat.splice(1);
+    eventSource.emit('delete');
+    assert.deepEqual(rendered, [2, 0]);
+    for (const cleanup of cleanups) {cleanup();}
+    assert.equal(eventSource.eventNames().length, 0);
 });
 
 test('standard request guides expose before actions and only individual trust fields in after', async () => {

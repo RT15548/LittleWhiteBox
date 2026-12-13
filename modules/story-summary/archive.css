@@ -2,7 +2,7 @@
 :root { --archive-accent: #416b93; --archive-accent-soft: #eaf1f8; }
 :root[data-theme="dark"] { --archive-accent: #9bbedd; --archive-accent-soft: #263a4c; }
 .archive {
-    width: 100%; max-width: 1450px; margin: 0 auto; padding: 0 48px 56px;
+    width: 100%; max-width: 1800px; margin: 0 auto; padding: 0 48px 56px;
     font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
 }
 .archive [hidden], .archive-drawer [hidden] { display: none !important; }
@@ -40,7 +40,7 @@
 .archive-search { display: flex; gap: 9px; align-items: center; color: var(--txt3); }
 .archive-search input { width: 150px; border: 0; background: none; color: var(--txt); font: inherit; font-size: 12px; padding: 8px 0; min-width: 0; }
 .archive-content { padding-top: 30px; }
-.archive-story, .archive-world-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 56px; }
+.archive-story, .archive-world-layout { display: grid; grid-template-columns: clamp(180px, 13.3vw, 232px) minmax(0, 1fr); gap: clamp(56px, 4vw, 72px); }
 .archive-label { color: var(--txt3); font-size: 11px; margin: 9px 0 18px; }
 .archive-index-button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; border: 0; border-left: 1px solid var(--bdr); background: transparent; color: var(--txt3); padding: 12px 14px; font-size: 13px; overflow-wrap: anywhere; }
 .archive-index-button span { font-size: 11px; }
@@ -51,7 +51,7 @@
 .archive-keyword-list { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
 .archive-keyword-list .tag { padding: 0; border: 0; border-radius: 0; box-shadow: none; background: none; transform: none; color: var(--txt3); font-size: 12px; }
 .archive-keyword-list .tag.p, .archive-keyword-list .tag.s { color: var(--archive-accent); }
-.archive-reading { min-width: 0; max-width: 940px; }
+.archive-reading { min-width: 0; }
 .archive-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 24px; }
 .archive-section-head h2 { font-size: 18px; font-weight: 500; line-height: 1.5; margin: 0; }
 .archive .archive-text, .archive-drawer .archive-text {
@@ -59,14 +59,14 @@
     background: transparent; color: var(--txt3); font-size: 12px; letter-spacing: 0; text-transform: none;
 }
 .archive .archive-text:hover, .archive-drawer .archive-text:hover { color: var(--archive-accent); background: none; }
-.archive-event { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 26px; }
+.archive-event { display: grid; grid-template-columns: clamp(96px, 7.2vw, 132px) minmax(0, 1fr); gap: 26px; }
 .archive-event-time { font-size: 12px; color: var(--txt3); padding-top: 9px; line-height: 1.8; overflow-wrap: anywhere; }
 .archive-event-main { position: relative; min-width: 0; padding: 3px 0 30px 24px; border-left: 1px solid var(--bdr); }
 .archive-event-main::before { content: ''; position: absolute; left: -4px; top: 14px; width: 7px; height: 7px; border-radius: 50%; background: var(--archive-accent); outline: 3px solid var(--bg); }
 .archive-event:last-child .archive-event-main { border-color: transparent; }
-.archive-event-title { border: 0; background: transparent; text-align: left; font-size: 19px; font-weight: 500; line-height: 1.6; color: var(--txt); padding: 0; min-height: 36px; overflow-wrap: anywhere; }
+.archive-event-title { width: 100%; border: 0; background: transparent; text-align: left; font-size: clamp(19px, 13px + .45vw, 21px); font-weight: 500; line-height: 1.6; color: var(--txt); padding: 0; min-height: 36px; overflow-wrap: anywhere; }
 .archive-event-title:hover { color: var(--archive-accent); }
-.archive-event-main p { margin: 8px 0; font-size: 14px; line-height: 1.95; color: var(--txt2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.archive-event-main p { margin: 8px 0; font-size: clamp(14px, 8px + .45vw, 16px); line-height: 1.95; color: var(--txt2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .archive-event-meta { display: flex; align-items: center; gap: 4px 15px; flex-wrap: wrap; font-size: 11px; color: var(--txt3); }
 .archive-event-meta .archive-text { color: var(--archive-accent); min-height: 36px; }
 .archive-graph { min-width: 0; }

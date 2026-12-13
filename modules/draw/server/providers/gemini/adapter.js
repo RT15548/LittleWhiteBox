@@ -2,7 +2,7 @@
 
 const { protocols: { gemini } } = require('../../../shared/multimodal-image-protocol.cjs');
 const {
-    isObject, normalizeImageApi, postImageApi, imageResultError, decodeImageResult,
+    isObject, normalizeImageApi, resolveImageRequest, postImageApi, imageResultError, decodeImageResult,
 } = require('../image-api.js');
 
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -41,8 +41,9 @@ function normalize(context, items, helpers) {
     return normalizeImageApi(context, items, helpers, normalizePayload);
 }
 
-async function execute({ context, item, signal }) {
-    const { url, ...request } = gemini.request(context, item.request);
+async function execute({ owner, context, item, signal }) {
+    const resolved = await resolveImageRequest(owner, item.request, signal);
+    const { url, ...request } = gemini.request(context, resolved);
     const data = await postImageApi(url, { ...request, signal, providerName: 'Gemini', errorReason: gemini.errorReason });
     const { values, incomplete, reason, code } = gemini.result(data);
     return decodeImageResult(values, {

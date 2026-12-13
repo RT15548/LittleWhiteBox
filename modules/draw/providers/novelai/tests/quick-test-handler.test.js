@@ -37,7 +37,7 @@ const bundle = await build({
         });
         builder.onLoad({ filter: /.*/, namespace: 'host' }, ({ path }) => ({ contents: stubs[path] }));
         builder.onLoad({ filter: /[\\/]novel-draw\.js$/ }, async ({ path }) => ({
-            contents: `${await readFile(path, 'utf8')}\ngenerateNovelImage = (...args) => globalThis.__quickTestHandler.generate(...args); export { handleFrameMessage, pushTestHistory }; export {loadSharedDrawSettings, getSharedDrawSettings, mergeNovelDrawProviderSettingsIntoStorageRoot} from '../../shared/draw-settings.js';`,
+            contents: `${await readFile(path, 'utf8')}\ngenerateNovelImage = (...args) => globalThis.__quickTestHandler.generate(...args); export { handleFrameMessage, pushTestHistory, saveCharacterReference }; export {loadSharedDrawSettings, getSharedDrawSettings, mergeNovelDrawProviderSettingsIntoStorageRoot, updateSharedDrawSettingsPersistent} from '../../shared/draw-settings.js';`,
         }));
     } }],
 });
@@ -242,9 +242,60 @@ test('character photo save ignores cleanup-storage failure and retains the old b
     assert.equal(root.settings.characterTags[0].novelReferenceFile, uploads[0]);
     assert.equal(cleared.some(key => key.endsWith(uploads[1])), false, 'failed binding still needs orphan cleanup');
     failSave = false;
+    const toggle = (provider, enabled, expectedFile = uploads[0]) => api.handleFrameMessage({ data: {
+        type: 'SAVE_CHARACTER_REFERENCE', characterId: 'alice', requestId: 'toggle', expectedFile, toggle: { provider, enabled },
+    } });
+    await toggle('novelai', false);
+    assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+    assert.deepEqual(root.settings.characterTags[0].characterReference, { file: uploads[0], providers: [] });
+    await toggle('openai', true);
+    await toggle('gemini', true);
+    await send(bytes);
+    await toggle('novelai', true);
+    assert.equal(host.messages.at(-1).state, 'success', 'the latest save applies to the current photo even when the editor had an older photo');
+    assert.equal(root.settings.characterTags[0].novelReferenceFile, uploads[2]);
+    assert.deepEqual(root.settings.characterTags[0].characterReference, { file: uploads[2], providers: ['openai', 'gemini', 'novelai'] });
     await send(null);
     assert.equal(host.messages.at(-1).state, 'success');
+    assert.equal(root.settings.characterTags[0].characterReference, undefined);
     assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
     assert.equal(api.getSharedDrawSettings().characterTags[0].novelReferenceFile, undefined);
+    const edit = async change => {
+        await api.handleFrameMessage({ data: { type: 'SAVE_CHARACTER_REFERENCE', characterId: 'alice', requestId: 'edit', ...change } });
+        assert.equal(host.messages.at(-1).state, 'success');
+        return root.settings.characterTags[0];
+    };
+    const beforeBatch = writes;
+    await edit({ operation: 'add', images: [bytes, bytes] });
+    assert.equal(writes, beforeBatch + 1);
+    const [main, side] = uploads.slice(-2);
+    await toggle('gemini', true, main);
+    assert.deepEqual(root.settings.characterTags[0].characterReference, { file: main, extraFiles: [side], providers: ['gemini', 'novelai'] });
+    const promoted = await edit({ operation: 'promote', targetFile: side, expectedFile: main });
+    assert.equal(promoted.novelReferenceFile, side);
+    assert.deepEqual(promoted.characterReference.extraFiles, [main]);
+    const replaced = await edit({ bytes, targetFile: main, expectedFile: side });
+    assert.equal(replaced.novelReferenceFile, side);
+    assert.deepEqual(replaced.characterReference.extraFiles, [uploads.at(-1)]);
+    const removed = await edit({ bytes: null, targetFile: side, expectedFile: side });
+    assert.equal(removed.novelReferenceFile, uploads.at(-1));
+    assert.deepEqual(removed.characterReference, { file: uploads.at(-1), providers: ['gemini', 'novelai'] });
+    await toggle('novelai', false, removed.novelReferenceFile);
+    const added = await edit({ operation: 'add', images: [bytes] });
+    assert.equal(added.novelReferenceFile, undefined);
+    const last = await edit({ bytes: null, targetFile: uploads.at(-1) });
+    assert.equal(last.novelReferenceFile, undefined);
+    assert.deepEqual(last.characterReference, { file: removed.novelReferenceFile, providers: ['gemini'] });
+    await send(null);
+    for (const provider of ['openai', 'gemini']) {
+        const stale = structuredClone(root.settings.characterTags);
+        const change = { characterId: 'alice', bytes, expectedFile: null };
+        const saved = await api.saveCharacterReference(provider, change, 'fixture-user', () => ({}));
+        assert.deepEqual(saved, { file: uploads.at(-1), providers: [provider] });
+        await api.updateSharedDrawSettingsPersistent(settings => { settings.characterTags = stale; });
+        assert.deepEqual(root.settings.characterTags[0].characterReference, saved);
+        assert.equal(root.settings.characterTags[0].novelReferenceFile, undefined);
+        await send(null);
+    }
     assert.equal(reads, 1);
 });

@@ -1,10 +1,11 @@
 import { createDreamLettering } from './inscription.js';
 import { GLSL_COMMON, FULL_VS, SKY_FS, BG_FS, DUST_VS, DUST_FS, BUB_VS, BUB_FS, PERSON_VS, PERSON_FS, LENS_FS } from './shaders.js';
 
-const CELL_W = 384, CELL_H = 96, COLS = 4, ROWS = 4;
-const MIN_INSCRIPTION = 26, MAX_INSCRIPTION = 48, INSCRIPTION_WIDTH = CELL_W * .89;
+const CELL_W = 288, CELL_H = 120, COLS = 4, ROWS = 4;
+const MIN_INSCRIPTION = 30, MAX_INSCRIPTION = 48, INSCRIPTION_WIDTH = CELL_W * .89;
 // The membrane maps one atlas cell across 1.76 projected radii.
 const FONT_SCALE = 1.76 / CELL_W;
+const fontFor = span => Math.min(MAX_INSCRIPTION, Math.floor(MAX_INSCRIPTION * INSCRIPTION_WIDTH / span));
 export const DREAM_MIN_FONT_PX = 11;
 export const DREAM_MIN_TEXT_RADIUS = DREAM_MIN_FONT_PX / (MAX_INSCRIPTION * FONT_SCALE);
 export const DREAM_HIT_LIMIT = COLS * ROWS;
@@ -96,35 +97,31 @@ export function createDreamGpu(canvas) {
         g.textBaseline = 'middle';
         const written = Array(DREAM_HIT_LIMIT).fill('');
         const fontSizes = new Float32Array(DREAM_HIT_LIMIT);
-        const lettering = createDreamLettering(value => {
-            setFont(MIN_INSCRIPTION);
-            const fits = g.measureText(value).width <= INSCRIPTION_WIDTH;
-            setFont(MAX_INSCRIPTION);
-            return fits;
-        });
+        const lettering = createDreamLettering(value => !!layout(value));
         const silhouette = texture();
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, drawObserver());
         gl.generateMipmap(gl.TEXTURE_2D);
 
         function layout(value) {
-            const font = Math.min(MAX_INSCRIPTION, Math.floor(MAX_INSCRIPTION * INSCRIPTION_WIDTH / g.measureText(value).width));
-            if (font < 39) {
-                const characters = Array.from(value);
-                setFont(42);
-                let best;
-                for (let i = 1; i < characters.length; i++) {
-                    const before = characters[i - 1], after = characters[i];
-                    if (/^[，。！？、；：）”」』,.!?;:]$/u.test(after) || /[\p{L}\p{N}]/u.test(before)
-                        && /[\p{L}\p{N}]/u.test(after) && !/[\p{Script=Han}]/u.test(before + after)) continue;
-                    const lines = [characters.slice(0, i).join('').trim(), characters.slice(i).join('').trim()];
-                    const width = Math.max(...lines.map(line => g.measureText(line).width));
-                    if (width <= INSCRIPTION_WIDTH && (!best || width < best.width)) best = { width, lines };
-                }
-                setFont(MAX_INSCRIPTION);
-                if (best) return { lines: best.lines, font: 42 };
+            const width = g.measureText(value).width;
+            if (fontFor(width) >= 40) return { lines: [value], font: fontFor(width) };
+            if (fontFor(width / 2) < MIN_INSCRIPTION) return null;
+            const characters = Array.from(value);
+            let best = { lines: [value], width, score: width };
+            for (let i = 1; i < characters.length; i++) {
+                const before = characters[i - 1], after = characters[i];
+                if (/^[“「『（(]$/u.test(before) || /^[，。！？、；：）”」』,.!?;:)]$/u.test(after)
+                    || /[\p{L}\p{N}]/u.test(before) && /[\p{L}\p{N}]/u.test(after) && !/[\p{Script=Han}]/u.test(before + after)) continue;
+                const lines = [characters.slice(0, i).join('').trim(), characters.slice(i).join('').trim()];
+                const span = Math.max(...lines.map(line => g.measureText(line).width));
+                // Prefer a natural pause over breaking up a short quotation.
+                const pause = /[，。！？；：、,.!?:;]/u.test(before);
+                const score = pause ? span - MAX_INSCRIPTION * 1.2 : span;
+                if (fontFor(span) >= MIN_INSCRIPTION && score < best.score) best = { width: span, lines, score };
             }
-            return { lines: [value], font: Math.max(MIN_INSCRIPTION, font) };
+            const font = fontFor(best.width);
+            return font >= MIN_INSCRIPTION ? { lines: best.lines, font } : null;
         }
         function write(cell, text, radius) {
             const scale = radius * FONT_SCALE;
@@ -271,26 +268,22 @@ function drawObserver() {
         g.fill(shape);
         g.stroke(shape);
     }
-    // A relaxed stance, with the weight on the right foot.
-    silhouette(`M57 192 L100 192 L99 267 L102 304 Q111 310 109 317 L87 317
-        L85 302 L80 227 L70 267 L65 315 L42 315 Q42 310 50 306 L54 254 Z`);
-    silhouette(`M70 45 L92 45 L93 56 Q105 64 117 68 Q124 72 125 98
-        L133 147 L130 169 L124 169 L120 180 L115 176 L114 161 L106 119
-        Q109 170 122 220 Q100 227 78 222 L74 193 L68 222 Q39 226 16 213
-        Q43 188 50 125 L42 154 L40 176 L33 174 L30 154 L39 94
-        Q41 72 48 69 L68 58 Z`);
-    // Wisps of hair and the lifted edge of a collar catch the backlight.
-    silhouette(`M66 54 Q56 46 58 30 L54 33 Q54 20 63 15 L59 14
-        Q72 3 85 9 Q103 9 104 26 L108 37 L102 34 Q104 46 96 53
-        L98 47 L91 57 L85 54 L78 59 L70 49 Z`);
-    g.strokeStyle = '#a4bbcc85';
-    g.beginPath();
-    g.moveTo(63, 56);
-    g.quadraticCurveTo(83, 68, 99, 55);
-    g.moveTo(102, 62);
-    g.quadraticCurveTo(120, 67, 121, 80);
-    g.stroke();
-    g.strokeStyle = '#41515e88';
-    g.stroke(new Path2D('M56 84 Q59 146 36 211 M101 152 L112 217 M56 65 L63 75 L91 80'));
+    // A soft hood and loose layers keep the figure anonymous, even close up.
+    silhouette(`M55 183 L104 183 Q101 243 100 297 L100 306
+        Q110 312 105 316 L84 316 L84 298 L80 222
+        L72 264 L66 304 L65 313 L44 313 Q42 309 50 304 L52 288 Z`);
+    silhouette(`M65 56 Q62 67 56 71 C45 77 46 96 42 114
+        L32 162 Q30 168 37 170 L37 180 Q40 186 45 180 L52 153
+        Q50 187 39 206 Q68 216 86 212 L91 205 L92 213 L111 211
+        Q106 177 108 148 L113 177 Q118 184 122 178 L122 168 Q129 167 126 159
+        L118 102 C116 83 113 76 102 70 Q95 65 94 56 Z`);
+    g.fillStyle = '#080e17';
+    silhouette(`M60 61 C59 48 51 44 54 27 Q57 5 82 6 C100 7 109 21 106 39
+        Q104 52 101 59 L106 66 Q103 82 80 94 Q61 85 55 69 Z`);
+    g.strokeStyle = '#7c9db5';
+    silhouette(`M102 57 Q86 70 60 61 C42 58 36 79 12 74
+        L17 80 L9 84 C31 91 43 73 60 76 Q88 82 106 66 Z`);
+    g.strokeStyle = '#46596b99';
+    g.stroke(new Path2D('M56 103 Q56 141 49 167 M105 99 Q104 130 111 165 M62 163 L51 204 M98 176 L102 205 M78 11 Q92 29 85 53'));
     return canvas;
 }

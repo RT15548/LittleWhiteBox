@@ -12,7 +12,7 @@ import { classifyVectorRecoveryFailure } from '../vector/integrity-recovery.js';
 import { presentMaintenanceReceipt } from './presentation.js';
 import { readMaintenanceSource } from './source-view.js';
 import { maintenanceRanges, maintenanceTask } from './ranges.js';
-import { executeMemoryTask, hasMaintenanceBoundary } from './execution.js';
+import { executeMemoryTask, canMaintainMemory } from './execution.js';
 import { readMaintenanceDiagnostics, createMaintenanceStatusReader } from './diagnostics.js';
 import { createMemoryChatController } from './chat-controller.js';
 
@@ -76,10 +76,15 @@ export function createMemoryMaintenanceHost({ isEnabled, invalidateRecall, refre
     }
     chat = createMemoryChatController({
         identity: () => getChatIdentity(getContext()), chatId: () => getContext().chatId,
-        scheduler, execute, summaryStyle, status: () => readStatus(publishedState()),
+        scheduler, execute, summaryStyle, status: () => {
+            const current = publishedState();
+            const canMaintain = canMaintainMemory({ store: current.store, cutoff: current.store?.lastSummarizedMesId },
+                isEnabled(), current.commitState);
+            return { ...readStatus(current), canMaintain };
+        },
         previewAccess: () => {
             const current = read();
-            const task = isEnabled() && hasMaintenanceBoundary(current) && getMemoryCommitState() !== 'unconfirmed'
+            const task = canMaintainMemory(current, isEnabled(), getMemoryCommitState())
                 ? maintenanceTask(current.store.summaryHistory, current.cutoff) : null;
             return { task, graphAvailable: !!graphWriter() };
         },

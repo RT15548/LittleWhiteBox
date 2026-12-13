@@ -3,6 +3,19 @@ import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
 
 export const recordHandle = record => `${record.collection}:${record.key}`;
 
+// Reading and merging use the same order, including after a cursor card disappears.
+const cardOrder = new Intl.Collator('en', { numeric: true });
+export function compareHandles(left, right) {
+    if (left === right) return 0;
+    return left < right ? -1 : 1;
+}
+export const compareCards = (left, right) => cardOrder.compare(left, right) || compareHandles(left, right);
+
+export function projectEventCard({ collection, key, value }) {
+    const { title, timeLabel, participants, memoryRole, summary } = value;
+    return { collection, key, title, timeLabel, participants: structuredClone(participants), memoryRole, summary };
+}
+
 // Model I/O uses one-based source floors and the generation progress scale.
 // Bookkeeping is exposed as read-only provenance, not editable story content.
 export function projectMemoryRecord(record, history = [], ownership) {

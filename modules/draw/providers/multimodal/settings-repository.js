@@ -1,6 +1,8 @@
 import { apiFieldsFor, createDefaultSettings, normalizeSettings, validateConnection } from './settings-model.js';
 
-export function createSettingsRepository(getStorage) {
+const styleFiles = settings => new Set(settings.paramsPresets.flatMap(item => item.styleReferenceFiles));
+
+export function createSettingsRepository(getStorage, onRetired) {
     const cache = new Map(), queues = new Map(), listeners = new Map();
     const get = provider => structuredClone(cache.get(provider) || createDefaultSettings(provider));
     async function load(provider) {
@@ -21,8 +23,14 @@ export function createSettingsRepository(getStorage) {
             const persisted = structuredClone(normalized);
             // Active connection is a projection, not a second persisted copy.
             for (const field of apiFieldsFor(provider)) delete persisted[field];
-            await getStorage(provider).setAndSave('settings', persisted);
+            await getStorage(provider).setAndSave('settings', persisted, { silent: false });
+            const previous = cache.get(provider);
             cache.set(provider, normalized);
+            if (onRetired && previous.paramsPresets.some(item => item.styleReferenceFiles.length)) {
+                const retained = styleFiles(normalized);
+                const retired = [...styleFiles(previous)].filter(file => !retained.has(file));
+                if (retired.length) onRetired(retired);
+            }
             for (const listener of listeners.get(provider) || []) {
                 try { listener(get(provider)); }
                 catch (error) { console.error({ source: import.meta.url, operation: 'settingsChanged' }, error); }

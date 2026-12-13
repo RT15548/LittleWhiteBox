@@ -5,7 +5,7 @@ import { getNovelModelCapability, isNovelV5Model, supportsNovelCharacterReferenc
 import { resolveNovelAIBackendImageApi, resolveNovelAIImageApi } from './novel-request-config.js';
 import { buildNovelV5RequestBody } from './novel-v5-request.js';
 import { getVibeModelKey } from './vibe.js';
-import referenceContract from './character-reference-contract.cjs';
+import { referenceForProvider } from '../../shared/character-reference.js';
 import { EASTER_EGG_TASK_KIND } from '../../shared/scene-plan-contract.js';
 
 const MAX_SEED = 0xFFFFFFFF;
@@ -261,8 +261,8 @@ export function getPotentialNovelReferenceFiles(cast, recipe) {
     if (!referenceOptions(recipe).enabled) return [];
     const ids = new Set(cast.map(character => character?.libraryCharacterId));
     return [...new Set((recipe.knownCharacters || [])
-        .filter(character => ids.has(character.id) && referenceContract.isCharacterReferenceFile(character.novelReferenceFile))
-        .map(character => character.novelReferenceFile))];
+        .filter(character => ids.has(character.id))
+        .map(character => referenceForProvider(character, 'novelai')).filter(Boolean))];
 }
 
 function selectImageReferences(continuityChars, knownById, recipe) {
@@ -273,12 +273,12 @@ function selectImageReferences(continuityChars, knownById, recipe) {
     const candidates = new Set();
     for (const character of continuityChars) {
         const id = character.libraryCharacterId;
-        if (referenceContract.isCharacterReferenceFile(knownById.get(id)?.novelReferenceFile)) candidates.add(id);
+        if (referenceForProvider(knownById.get(id), 'novelai')) candidates.add(id);
         if (candidates.size > 1) return { vibeReferences: vibes };
     }
     const [id] = candidates;
     return id === undefined ? { vibeReferences: vibes } : {
-        vibeReferences: [], characterReferenceFile: knownById.get(id).novelReferenceFile,
+        vibeReferences: [], characterReferenceFile: referenceForProvider(knownById.get(id), 'novelai'),
     };
 }
 

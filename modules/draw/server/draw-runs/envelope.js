@@ -4,7 +4,7 @@ const { MAX_TIMEOUT_MS } = require('../providers/upstream.js');
 const vertexContract = require('../../../agent-core/vertex-contract.cjs');
 const { NATIVE_SIMPLE, TOOL_MODE_OPTIONS, isToolModeProvider } = require('../../../agent-core/tool-mode-contract.cjs');
 const { normalizeImageApiContext } = require('../providers/image-api.js');
-const { validateReferenceImages } = require('../../shared/reference-image-contract.cjs');
+const { validateReferenceImages, validateStyleFiles, isCharacterReferenceSet } = require('../../shared/reference-image-contract.cjs');
 const { readOpenAiImageApi } = require('../../shared/multimodal-image-protocol.cjs');
 
 const { MAX_ENVELOPE_BYTES } = require('../../../../server-plugin/littlewhitebox-server/runtime-contract.js');
@@ -389,13 +389,30 @@ function validateGenerationRecipe(provider, value, imageCount) {
         requireString(recipe.negativePromptOverride, `${path}.negativePromptOverride`, { allowEmpty: true });
     } else if (NATURAL_IMAGE_PROVIDERS.has(provider)) {
         const fields = ['apiBaseUrl', 'apiKey', 'timeout', 'delayMs', 'params', 'referenceImages', 'positivePrefix'];
-        recipe = assertExactKeys(value, provider === 'openai' ? [...fields, 'imageApi', 'responsesModel'] : fields, path, fields);
+        const allowed = [...fields, 'characterReferences', 'characterReferenceGuide', 'styleReferenceFiles', 'styleReferenceGuide'];
+        if (provider === 'openai') allowed.push('imageApi', 'responsesModel');
+        recipe = assertExactKeys(value, allowed, path, fields);
+        if (recipe.characterReferences !== undefined) {
+            if (!Array.isArray(recipe.characterReferences) || recipe.characterReferences.length > 500) {
+                throw invalid(`${path}.characterReferences is invalid`);
+            }
+            const ids = new Set();
+            for (const entry of recipe.characterReferences) {
+                assertExactKeys(entry, ['id', 'file', 'extraFiles'], `${path}.characterReferences`, ['id', 'file']);
+                requireString(entry.id, `${path}.characterReferences.id`);
+                if (ids.has(entry.id) || !isCharacterReferenceSet(entry)) throw invalid(`${path}.characterReferences is invalid`);
+                ids.add(entry.id);
+            }
+        }
+        if (recipe.styleReferenceGuide !== undefined) requireString(recipe.styleReferenceGuide, `${path}.styleReferenceGuide`, { allowEmpty: true });
+        if (recipe.characterReferenceGuide !== undefined) requireString(recipe.characterReferenceGuide, `${path}.characterReferenceGuide`, { allowEmpty: true });
         requireString(recipe.positivePrefix, `${path}.positivePrefix`, { allowEmpty: true });
         requirePositiveNumber(recipe.timeout, `${path}.timeout`);
         requireImageDelay(recipe.delayMs, `${path}.delayMs`);
         assertPlainObject(recipe.params, `${path}.params`);
         try {
             normalizeImageApiContext({ url: recipe.apiBaseUrl, key: recipe.apiKey }, { urlField: `${path}.apiBaseUrl`, keyField: `${path}.apiKey` });
+            validateStyleFiles(recipe.styleReferenceFiles);
             validateReferenceImages(recipe.referenceImages, `${path}.referenceImages`);
             if (provider === 'openai') readOpenAiImageApi(recipe);
         } catch (error) {

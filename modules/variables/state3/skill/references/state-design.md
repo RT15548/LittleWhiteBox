@@ -57,6 +57,8 @@ Start by listing each greeting's location, equipment, resources, people and acti
 
 The list follows native greeting swipe order. With a filled main greeting, `openings[0]` pairs with `message/0.md` (the main greeting), `openings[1]` with `message/1.md` (the first alternate), and so on. If the main greeting is empty, SillyTavern omits it, so `openings[0]` pairs with the first greeting actually displayed. Keep these entries together with their greetings when reordering the card. Greeting text is the story, not the selector; the selected swipe's position chooses its values.
 
+For card tasks that select matching worldbook entries, read `window.LWB_StateV3.openingIndex()` at scan time. It returns the zero-based greeting position used for initialization and is undefined without an assistant greeting. Deleting an earlier candidate renumbers the visible swipe slots. Variable 3.0 keeps the original position of each surviving greeting when it observes that deletion.
+
 Fields inside objects inherit the common values unless that opening supplies a replacement. Arrays, scalar values and `null` replace the whole value at that field. An empty entry `{}`, an absent entry or no `openings` list uses `initial` unchanged. All openings use the same `schema`, permissions, actions, calculations, triggers and constraints. Their top-level roots must already exist in `initial`.
 
 For example, this fragment belongs inside an existing definition, not a complete rule package:

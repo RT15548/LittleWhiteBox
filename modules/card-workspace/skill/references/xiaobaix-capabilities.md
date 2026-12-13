@@ -165,7 +165,7 @@ iframe 拿得到，有四种办法，按推荐顺序：
 - 生成过程中代码块保持隐藏，生成结束后才渲染。
 - 高度随内容自动调整，iframe 自身不滚动；`100vh` 等视口高度会被改写为自动高度。要做全屏界面，放循环任务。
 - 打开“渲染楼层”数限制时，较早楼层的 iframe 会被拆掉，恢复成代码块显示。
-- 只想让最新一楼带 iframe（台口、状态页这类“当前情形”），给替换成代码块的那条正则设 `maxDepth: 0`，再加一条同匹配、`minDepth: 1` 的正则把旧楼换成纯文字版。深度按非系统消息从最新一楼往前数（酒馆 `script.js` 1804–1812，`extensions/regex/engine.js` 361–371）。旧楼不再各开一个 iframe，也不会各自轮询变量。
+- 只想让最新一楼带 iframe 时，给显示正则设 `maxDepth: 0`。旧楼有原始标签要转成纯文字时，另用 `minDepth: 1`。酒馆排版时按非系统消息从最新一楼往前计算深度。追加或删除消息可能保留原楼的 DOM，见[雾港任务](<../../../variables/state3/skill/references/examples/wugang/tasks/雾港：开场选线.md>)：末楼变化时用 `updateMessageBlock` 重新排版受影响的 AI 楼，再发 `MESSAGE_UPDATED` 让渲染器处理代码块。验证追加、重载和删回开场后，只有当前需要的 iframe 在轮询。
 - TauriTavern：楼层代码块渲染和注入函数相同；角色模板不可用。
 
 <a id="frontend-validation"></a>

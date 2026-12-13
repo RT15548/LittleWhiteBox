@@ -17,10 +17,14 @@ export function hasMaintenanceBoundary(current) {
         && Array.isArray(history) && history.at(-1)?.endMesId === current.cutoff;
 }
 
+export function canMaintainMemory(current, enabled, commitState) {
+    return enabled && hasMaintenanceBoundary(current) && commitState !== 'unconfirmed';
+}
+
 /** The host task owns the draft and final save, independently of the iframe. */
 export async function executeMemoryTask(task, {
     read, enabled, automaticEnabled, filterRules: currentFilterRules, summaryStyle, invalidateRecall, refreshSummary,
-    signal, phase = () => {}, mode = 'auto', question, history, readMaintenance, graphWriter,
+    signal, phase = () => {}, mode = 'auto', question, history, shortcut, readMaintenance, graphWriter,
     onCall, onStream, onContext, onProgress,
 }) {
     const identity = task.identity ?? read().identity;
@@ -68,7 +72,8 @@ export async function executeMemoryTask(task, {
         current = await waitWritable();
         requireMemory(current.cutoff === task.cutoff, 'conflict');
     }
-    const canMaintain = enabled() && hasMaintenanceBoundary(current) && getMemoryCommitState() !== 'unconfirmed';
+    const canMaintain = canMaintainMemory(current, enabled(), getMemoryCommitState());
+    if (shortcut) requireMemory(canMaintain, getMemoryCommitState() === 'unconfirmed' ? 'metadata_unconfirmed' : 'no_boundary');
     const batch = canMaintain ? current.store.summaryHistory.find(entry => entry.endMesId === task.cutoff) : null;
     const session = canMaintain ? createMemorySession({ ...current, ...task,
         filterRules: batch?.policy ? batch.policy.filterRules : currentFilterRules() }) : null;
@@ -176,7 +181,7 @@ export async function executeMemoryTask(task, {
     }
     assertIdentity();
     const saveGraphChoices = mode === 'chat' && graphWriter?.();
-    const result = await runMemoryAgent(session, { ...agent, signal, mode, question, history, runId,
+    const result = await runMemoryAgent(session, { ...agent, signal, mode, question, history, runId, review: shortcut?.review,
         summaryStyle: summaryStyle(),
         setGraphVisibility: saveGraphChoices && (changes => saveGraphChoices(identity, changes, signal)),
         readMaintenance: async args => {

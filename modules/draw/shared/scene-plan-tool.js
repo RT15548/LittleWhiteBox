@@ -194,6 +194,7 @@ export function createSubmitScenePlanTool(options = {}) {
         fields.interact.description = 'Contact with another visible character, naming the partner and describing their spatial relationship in natural language. Apply the image-service contact guidance here. Omit when there is no interaction.';
         delete fields.danbooru;
         delete fields.uc;
+        imagesSchema.items.properties.orientation.description = '按画幅 canvas 填写方向，宽大于高填 landscape，高大于宽填 portrait。方图和 auto 按主体排布的横向或纵向倾向选择。此字段仅记录构图方向，实际取景写入 scene。';
         imagesSchema.items.properties.scene.description = 'The overall scene in natural language: subject count and relationships, framing, viewpoint, setting, light and atmosphere. Individual appearance, clothing and actions belong to characters.';
     }
     const tool = {

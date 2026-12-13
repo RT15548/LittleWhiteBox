@@ -11,14 +11,18 @@ npm run check
 
 小号保留每次开发构建。酒馆检查更新时会先下载 Git 历史，因此大号每版只交付最终文件树。内容哈希继续用于浏览器缓存和后台验签。
 
-维护者在本仓库启用推送保护：`git config --local core.hooksPath scripts/release-hooks`（已有自定义钩子时，将此处的 pre-push 接入原钩子）。在已验收、已提交的测试线上运行：
+维护者在本仓库启用推送保护：`git config --local core.hooksPath scripts/release-hooks`（已有自定义钩子时，将此处的 pre-push 接入原钩子）。若尚未配置大号远端，运行 `git remote add upstream https://github.com/RT15548/LittleWhiteBox.git`。
+
+发布前在测试线提升根目录 `manifest.json` 的版本号，完成构建、验收和提交。负责发版的助手核对从上一正式版到本次候选的全部改动，参照 [小白X 3.4.1](https://github.com/RT15548/LittleWhiteBox/releases/tag/v3.4.1) 亲自撰写 `output/release.md`。开头概括重点，按功能用带 emoji 的三级标题分组，逐条写出用户能感知的变化，最后说明兼容版本与更新方式。文件只写正文，标题由版本号确定。
 
 ```sh
 git fetch upstream main
-npm run release:prepare -- "本版更新说明"
+npm run release:prepare -- --notes-file output/release.md
 ```
 
-命令只建本地候选分支：沿用正式历史，文件与测试线提交完全相同；已合入的 PR 保留原作者提交和合并关系。随后从上一正式版浅克隆实测候选的 fetch 下载量，核对 PR 最新提交。获准后只将候选分支推到大号 main，不直接推测试线，不强推。
+命令把说明写入本地候选提交的正文，沿用正式历史，文件与测试线提交完全相同；已合入的 PR 保留原作者提交和合并关系。随后从上一正式版浅克隆实测候选的 fetch 下载量，核对 PR 最新提交。获准后只将候选分支推到大号 main，不直接推测试线，不强推。
+
+大号 main 上的正式提交通过 Plugin acceptance 全部验收后，工作流在该提交上创建 `v版本号` 标签和「小白X 版本号」Release，使用候选提交中的手写正文。可以在 GitHub 上继续编辑说明，重跑工作流会保留已有 Release。
 
 发布检查只覆盖插件及其回归测试。私人测评工具、实验数据与报告保留在本地，不进入 Git 分发、助手文件索引或发布检查；本地目录边界统一由 `.gitignore` 定义，lint、类型检查、测试发现和索引生成复用该规则。
 

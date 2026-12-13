@@ -71,3 +71,38 @@ jobs:
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
       - run: npm run check -- host
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
+
+  release:
+    name: Publish 小白X
+    needs: [standalone, check]
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'RT15548/LittleWhiteBox' &&
+      github.ref == 'refs/heads/main' &&
+      contains(github.event.head_commit.message, 'Development-tip: ')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the prepared release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          tag="v$version"
+          # prepare-release.mjs puts the hand-written Markdown between the subject and the Git trailer.
+          notes=$(git show -s --format=format:%b | sed '$d')
+          if [[ "$(git show -s --format=%s)" != "Release $version" || ! "$notes" =~ [^[:space:]] ]]; then
+            echo "::error::正式提交的版本号与 manifest.json 不符，或缺少更新说明。"
+            exit 1
+          fi
+
+          # Re-running acceptance must preserve subsequent edits on GitHub.
+          if gh release view "$tag" --json url --jq .url; then
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "小白X $version" --notes-file - <<< "$notes"

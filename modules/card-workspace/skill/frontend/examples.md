@@ -10,7 +10,7 @@
 
 ## 普通聊天与只读案卷
 
-[雾港证物审理](<../../../variables/state3/skill/references/examples/wugang.md>)由玩家在聊天框输入行动，变量更新模型负责前后两阶段，楼层面板只展示案卷。需要“正常聊天加状态展示”时读这个例子，不把展示层写成另一套结算入口。
+[雾港证物审理](<../../../variables/state3/skill/references/examples/wugang.md>)由玩家在聊天框输入行动，变量更新模型负责前后两阶段，楼层面板只展示案卷。做简易状态栏可直接看[随案卷变化的动态港景](<../../../variables/state3/skill/references/examples/wugang.md#harbour>)，做多开场可单看[自动选用支线世界书](<../../../variables/state3/skill/references/examples/wugang.md#opening-routes>)。
 
 ## 本楼展示与单项组件
 

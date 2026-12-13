@@ -44,7 +44,9 @@ description: 给角色卡做前端：正文排版、辅助面板或一体游玩�
 
 正文格式需要正则配合时，用卡自己的标签，检查预设是否改写或剥掉它。标签不嵌套同名块，生成中断时未闭合的正文仍可阅读。楼层 iframe 在生成结束后才渲染，流式过程中显示原文。
 
-旧楼是当时发生的事；当前操作台与历史正文分开。数值从变量读取，不让模型每楼重抄全部状态。只在最新楼展示的正则使用 `maxDepth: 0`。
+旧楼是当时发生的事，当前操作台与历史正文分开。数值从变量读取，不让模型每楼重抄全部状态。只在最新楼展示的正则使用 `maxDepth: 0`。深度只在排版时计算，追加或删除消息后，检查旧面板是否已撤下、重新成为末楼的面板能否显示。可参考[雾港任务](<../../../variables/state3/skill/references/examples/wugang/tasks/雾港：开场选线.md>)的 `refreshDossier`。
+
+简易状态栏也可以用一幅动态图讲清处境。先想玩家抬头能看见什么、哪个变化值得一眼看出来。[雾港的灯塔](<../../../variables/state3/skill/references/examples/wugang.md#harbour>)把剩余时间画进天色和扫光里。换题材时从故事里另找一个有用的细节。
 
 图片可自备、运行时生成或混合使用。固定素材用[随卡图片](<portable-images.md>)装进卡，前端可按变量状态选择图。聊天已有图片时，在自定义阅读器里复用图片卡及其操作，接法见[一体界面参考](<../references/xiaobaix-heavy-ui.md#host-features>)；独立绘图和语音见[媒体接口](<../references/xiaobaix-capabilities.md#media>)。
 

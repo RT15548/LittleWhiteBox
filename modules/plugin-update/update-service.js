@@ -67,6 +67,27 @@ export function createPluginUpdateService({
         }
     }
 
+    async function releaseNotes({ remoteUrl, currentBranchName }, currentVersion, signal) {
+        const repository = remoteUrl?.match(/(?:^|[/@])github\.com[:/]([\w-]+\/LittleWhiteBox)(?:\.git)?\/?$/i)?.[1];
+        if (!repository || currentBranchName !== 'main') return null;
+
+        // The branch can advance before its Release is published. Only show that version's notes.
+        const api = `https://api.github.com/repos/${repository}`;
+        const manifest = await fetchImpl(`${api}/contents/manifest.json?ref=main`, {
+            headers: { Accept: 'application/vnd.github.raw+json' },
+            signal,
+        });
+        if (!manifest.ok) throw new Error(`GitHub manifest: HTTP ${manifest.status}`);
+        const { version } = await manifest.json();
+        if (!/^\d+\.\d+\.\d+$/.test(version) || version === currentVersion) return null;
+
+        const response = await fetchImpl(`${api}/releases/tags/v${version}`, { signal });
+        if (response.status === 404) return { version, body: '' };
+        if (!response.ok) throw new Error(`GitHub Release: HTTP ${response.status}`);
+        const release = await response.json();
+        return { version, body: release.body?.trim() || '' };
+    }
+
     async function install() {
         const extensionType = getCachedExtensionType(extensionKey);
         if (extensionType !== 'local' && extensionType !== 'global') {
@@ -120,5 +141,5 @@ export function createPluginUpdateService({
         }
     }
 
-    return Object.freeze({ check, install });
+    return Object.freeze({ check, releaseNotes, install });
 }

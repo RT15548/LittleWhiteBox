@@ -13,6 +13,8 @@ import { requestFloors, getMemoryToolProjection } from './generate/placement-hos
 
 import { getContext } from './data/memory-context.js';
 import { loadSharedAgentSettings, onSharedAgentSettingsSaved, saveSharedAgentSettings } from '../agent-core/settings-repository.js';
+import { resolveExecutionProviderConfig } from '../agent-core/provider-resolution.js';
+import { SUMMARY_AGENT_SCOPE } from './maintenance/settings.js';
 import { pullModelsForProvider } from '../agent-core/model-list.js';
 import {
     event_types,
@@ -450,6 +452,35 @@ function getCurrentRecallRuntimeStat(chatId, statsList = getRecallRuntimeStats()
 let overlayCreated = false;
 let frameReady = false;
 let unsubscribeAgentSettings;
+let unsubscribeChatPreview;
+
+// Resolve the meter's provider once per open panel and on saved preset changes.
+// Only token accounting fields belong in the preview cache.
+async function watchChatPreview() {
+    if (unsubscribeChatPreview) return;
+    let updated = false;
+    const apply = settings => {
+        try {
+            const { provider, model, toolMode, maxTokens } = resolveExecutionProviderConfig(settings, SUMMARY_AGENT_SCOPE);
+            memoryMaintenance.chat.setPreviewConfig({ provider, model, toolMode, maxTokens });
+        } catch {
+            // An unconfigured preset still has a default window estimate.
+            memoryMaintenance.chat.setPreviewConfig(undefined);
+        }
+    };
+    const unsubscribe = onSharedAgentSettingsSaved(settings => { updated = true; apply(settings); });
+    unsubscribeChatPreview = unsubscribe;
+    try {
+        const settings = await loadSharedAgentSettings();
+        if (!updated && unsubscribeChatPreview === unsubscribe) apply(settings);
+    } catch (error) {
+        if (unsubscribeChatPreview === unsubscribe) {
+            unsubscribe();
+            unsubscribeChatPreview = undefined;
+        }
+        throw error;
+    }
+}
 let currentMesId = null;
 let pendingFrameMessages = [];
 let lastRecallLogText = "";
@@ -2323,6 +2354,8 @@ function showOverlay() {
 function hideOverlay() {
     unsubscribeAgentSettings?.();
     unsubscribeAgentSettings = undefined;
+    unsubscribeChatPreview?.();
+    unsubscribeChatPreview = undefined;
     dreamView.close();
     stopOverlayViewport?.();
     stopOverlayViewport = null;
@@ -3362,7 +3395,10 @@ async function handleFrameMessage(event) {
     if (chatAction) {
         const requestIdentity = chatAction === 'query' ? memoryMaintenance.chat.identity : data.identity;
         try {
-            if (chatAction === 'query') postToFrame({ type: MEMORY_CHAT_MESSAGES.state, payload: memoryMaintenance.chat.query(data) });
+            if (chatAction === 'query') {
+                postToFrame({ type: MEMORY_CHAT_MESSAGES.state, payload: memoryMaintenance.chat.query(data) });
+                observeBackgroundTask(watchChatPreview(), { source: import.meta.url, operation: 'watchChatPreview' });
+            }
             else await memoryMaintenance.chat[chatAction](data);
         } catch (error) {
             memoryMaintenance.chat.report(error, requestIdentity);

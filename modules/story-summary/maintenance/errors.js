@@ -27,7 +27,8 @@ const explanations = {
     memory_updated: 'The listed records changed since this task observed them. This request was not applied. Read their current values before correcting the affected draft edits. Records owned by a summary batch beyond this task cutoff remain for a later task; unrelated staged work is retained.',
     completion_memory_updated: 'Records in this completion range changed after they were observed. The range remains pending. Read the changed records and resolve any affected draft edits before declaring completion again.',
     edit_failed: 'Completion was not recorded because an edit in this response failed. Handle the returned edit result before declaring completion.',
-    compaction_failed: 'Working history could not be summarized. The original conversation and confirmed saves are retained.',
+    review_incomplete: '仍有未处理的记录，本轮未完成。',
+    compaction_failed: '原对话和已确认保存的修改均已保留。',
     turn_limit: 'The run has reached its model request limit, including summaries.',
     invalid_history: 'The maintenance history cannot be safely restored.',
 };

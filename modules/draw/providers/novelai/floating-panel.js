@@ -218,21 +218,6 @@ const STYLES = `
 .nd-novel .nd-arrow { display: flex; align-items: center; justify-content: center; }
 .nd-novel .nd-arrow .nd-icon { width: 12px; height: 12px; }
 
-.nd-novel .nd-auto-dot{
-    position: absolute;
-    top: 7px;
-    right: 6px;
-    width: 6px;
-    height: 6px;
-    background: var(--nd-success);
-    border-radius: 50%;
-    box-shadow: 0 0 6px var(--nd-success);
-    opacity: 0;
-    transform: scale(0);
-    transition: all 0.2s;
-}
-.nd-float.nd-novel.auto-on .nd-auto-dot { opacity: 1; transform: scale(1); }
-
 .nd-novel .nd-sep{ width: 1px; height: 12px; background: var(--nd-border); }
 
 .nd-novel .nd-btn-menu {
@@ -452,16 +437,6 @@ ${MAX_IMAGES_INPUT_CSS}
     transition: all 0.15s;
 }
 .nd-novel .nd-auto:hover { background: var(--nd-bg-active); }
-.nd-novel .nd-auto.on{ background: color-mix(in srgb, var(--nd-success) 8%, var(--nd-bg)); border-color: var(--nd-success); }
-
-.nd-novel .nd-dot{
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--nd-text-muted);
-    transition: all 0.2s;
-}
-.nd-novel .nd-auto.on .nd-dot{ background: var(--nd-success); box-shadow: 0 0 8px var(--nd-success); }
 
 .nd-novel .nd-auto-text{ font-size: 12px; color: var(--nd-text-muted); }
 .nd-novel .nd-auto:hover .nd-auto-text{ color: var(--nd-text-secondary); }

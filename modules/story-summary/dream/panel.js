@@ -7,7 +7,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     const exit = byId('exit'), close = byId('close'), status = byId('status'), retry = byId('retry');
     const reader = byId('reader'), body = byId('body'), recap = byId('recap'), list = byId('floor-list');
     const history = byId('history'), historyTitle = byId('history-title'), members = byId('members'), excerpt = byId('excerpt');
-    const back = byId('back'), previous = byId('prev'), next = byId('next'), floorInput = byId('floor');
+    const back = byId('back'), previous = byId('prev'), next = byId('next');
     let active, serial = 0;
 
     function label(button, name) {
@@ -19,12 +19,9 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     label(previous, C.prev);
     label(next, C.next);
     dialog.setAttribute('aria-label', C.name);
-    floorInput.setAttribute('aria-label', C.floorLabel);
-    floorInput.placeholder = C.floorLabel;
     close.textContent = C.close;
     back.textContent = C.back;
     retry.textContent = C.retry;
-    byId('jump').textContent = C.jump;
 
     function button(text, act) {
         const item = document.createElement('button');
@@ -282,23 +279,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         const renderReadText = createReadingBody(state);
         renderReadText(data);
         let pageTicket = 0, pageOffset = 0;
-        const seek = document.createElement('form');
-        seek.className = 'dream-recall-seek';
-        const input = document.createElement('input');
-        input.type = 'number';
-        input.inputMode = 'numeric';
-        input.min = '1';
-        input.max = String((state.floor ?? state.last) + 1);
-        input.required = true;
-        input.setAttribute('aria-label', C.floorLabel);
-        input.placeholder = C.floorLabel;
-        const go = text('button', C.jump);
-        go.type = 'submit';
-        seek.append(input, go);
-        seek.onsubmit = e => {
-            e.preventDefault();
-            return lookBack(state, input.valueAsNumber - 1);
-        };
         async function showPage(offset, focus, updating = false) {
             pageOffset = offset;
             const ticket = ++pageTicket;
@@ -310,16 +290,14 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
                 const floors = page.floors.map(floor => button(C.floor(floor + 1), () => lookBack(state, floor)));
                 const newer = page.previous == null ? null : button(C.newer, () => showPage(page.previous, true));
                 const older = page.next == null ? null : button(C.older, () => showPage(page.next, true));
-                const focused = document.activeElement;
-                const wasInList = updating && list.contains(focused);
-                list.replaceChildren(seek, ...[newer, ...floors, older].filter(Boolean));
-                if (focus) (floors[0] ?? recap).focus({ preventScroll: true });
-                else if (wasInList) (focused.isConnected ? focused : floors[0] ?? recap).focus({ preventScroll: true });
+                const wasInList = updating && list.contains(document.activeElement);
+                list.replaceChildren(...[newer, ...floors, older].filter(Boolean));
+                if (focus || wasInList) (floors[0] ?? recap).focus({ preventScroll: true });
                 if (!updating) list.scrollIntoView({ block: 'start' });
             } catch (cause) {
                 if (!current()) return;
                 report(cause);
-                list.replaceChildren(seek, text('p', C.failed), button(C.retry, () => showPage(offset, true)));
+                list.replaceChildren(text('p', C.failed), button(C.retry, () => showPage(offset, true)));
             } finally {
                 if (current()) list.removeAttribute('aria-busy');
             }
@@ -332,7 +310,7 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
                 recap.setAttribute('aria-expanded', 'false');
                 return;
             }
-            list.replaceChildren(seek);
+            list.replaceChildren();
             list.hidden = false;
             recap.setAttribute('aria-expanded', 'true');
             return showPage(0, false);
@@ -340,7 +318,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
         selection.update = async latest => {
             const position = reader.scrollTop;
             renderReadText(latest);
-            input.max = String((state.floor ?? state.last) + 1);
             if (!list.hidden) await showPage(pageOffset, false, true);
             if (state.read === selection) reader.scrollTop = position;
         };
@@ -396,7 +373,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     function renderHistory(state, data) {
         state.space.captions(data.members.map(({ id, caption }) => [id, caption]));
         historyTitle.textContent = C.floor(data.floor + 1);
-        floorInput.max = state.last + 1;
         previous.disabled = data.floor <= 0;
         next.disabled = data.floor >= state.last;
         excerpt.textContent = data.excerpt;
@@ -423,7 +399,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             state.space.add(page.rows, true);
             state.space.pulse();
             renderHistory(state, data);
-            floorInput.value = '';
             history.scrollTop = 0;
             notice('');
             if (!history.contains(document.activeElement)) back.focus({ preventScroll: true });
@@ -471,10 +446,6 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
     back.onclick = () => active && backToNow(active);
     previous.onclick = () => active && lookBack(active, active.floor - 1);
     next.onclick = () => active && lookBack(active, active.floor + 1);
-    byId('seek').onsubmit = e => {
-        e.preventDefault();
-        if (active) return lookBack(active, floorInput.valueAsNumber - 1);
-    };
     dialog.oncancel = e => { e.preventDefault(); return escape(); };
     dialog.onkeydown = e => {
         if (e.key === 'Escape') {
@@ -482,13 +453,13 @@ export function initDreamPanel({ entry, dialog, send, identity, report }) {
             e.stopPropagation();
             return escape();
         } else if (e.key === 'Tab') {
-            const focusable = [...dialog.querySelectorAll('button, input')].filter(el => !el.disabled && el.getClientRects().length);
+            const focusable = [...dialog.querySelectorAll('button')].filter(el => !el.disabled && el.getClientRects().length);
             const boundary = e.shiftKey ? focusable.at(0) : focusable.at(-1);
             if (document.activeElement === boundary) {
                 e.preventDefault();
                 (e.shiftKey ? focusable.at(-1) : focusable.at(0))?.focus();
             }
-        } else if (e.target.tagName !== 'INPUT' && active?.space?.key(e.key)) {
+        } else if (active?.space?.key(e.key)) {
             e.preventDefault();
         }
     };

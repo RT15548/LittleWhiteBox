@@ -8,9 +8,9 @@ import { ACTIVITY_COPY } from '../ui/activity-copy.js';
 import { loadedSkillIds } from '../../shared/skill-tools.js';
 import { DELEGATE_RUN, PLAN_WRITE } from '../../shared/plan-contract.js';
 import { imageResultFiles } from '../../shared/image-tools.js';
-import { dropInvalidatedThinkingFromMessage } from '../../../agent-core/runtime/protocol.js';
-import { resolveModelFamily } from '../../../agent-core/reasoning-capabilities.js';
-import { estimateTokenCount, estimateConversationTokens, estimateMessageTokenCosts } from '../../../agent-core/runtime/context-tokens.js';
+import { preserveToolThinking, replayAfterPrefixChange } from '../../../agent-core/runtime/history-replay.js';
+import { buildSummaryChunks, buildSummarySource } from '../../../agent-core/runtime/summary-chunks.js';
+import { estimateConversationTokens, estimateMessageTokenCosts } from '../../../agent-core/runtime/context-tokens.js';
 import { projectModelHistory } from '../state/message-history.js';
 import { TOOL_RESULT_READ } from '../../../agent-core/runtime/tool-result-contract.js';
 
@@ -104,39 +104,6 @@ export function createHistoryCompactionController(deps) {
                 : `工具${message.toolName ? `(${message.toolName})` : ''}`;
     }
 
-    // Archived history can exceed one request (a long tool run may hold whole
-    // written files). It is read in consecutive pieces of at most half the
-    // request capacity, leaving the rest for the running summary it is folded into.
-    function buildSummaryChunks(turns, handoffs, inputLimit, retainedUser) {
-        const limit = Math.max(1, Math.floor(inputLimit / 2));
-        // A character is at most four UTF-8 bytes, so this slice fits the token limit.
-        const pieceChars = Math.max(1, Math.floor(limit * 3.35 / 4));
-        const pieces = turns.flatMap((turn, index) => [
-            `第 ${index + 1} 段历史:`,
-            ...turn.map(message => `${message === retainedUser ? '本轮用户原话（将保留在对话中，供理解后续记录）' : messageLabel(message)}: ${getMessageTextForSummary(message, handoffs) || '[空]'}`),
-            '',
-        ]).flatMap(line => (line.length <= pieceChars ? [line]
-            : Array.from({ length: Math.ceil(line.length / pieceChars) }, (_, index) => line.slice(index * pieceChars, (index + 1) * pieceChars))));
-        const chunks = [];
-        let size = Infinity;
-        for (const piece of pieces) {
-            const tokens = estimateTokenCount(piece) + 1;
-            if (size + tokens > limit) { chunks.push([]); size = 0; }
-            chunks.at(-1).push(piece);
-            size += tokens;
-        }
-        return chunks;
-    }
-
-    function buildSummarySource(lines, existingSummary = '') {
-        return [
-            ...(existingSummary?.trim()
-                ? ['已有历史摘要（当前记忆底稿，除非新增历史明确纠正，否则需要合并保留）:', existingSummary.trim(), '']
-                : []),
-            ...lines,
-        ].join('\n').trim();
-    }
-
     function getActiveContextMessages() {
         return state.messages.filter(message => !message.approvalRequest);
     }
@@ -148,7 +115,8 @@ export function createHistoryCompactionController(deps) {
                 (message.role !== 'tool' || message.toolName !== PLAN_WRITE)
                 && (message.role !== 'assistant' || message.content?.trim() || !message.toolCalls?.length
                     || message.toolCalls.some(call => call.name !== PLAN_WRITE)));
-            for (const lines of buildSummaryChunks(splitMessagesIntoTurns(source), handoffs, inputLimit, retainedUser)) {
+            const format = message => `${message === retainedUser ? '本轮用户原话（将保留在对话中，供理解后续记录）' : messageLabel(message)}: ${getMessageTextForSummary(message, handoffs) || '[空]'}`;
+            for (const lines of buildSummaryChunks(splitMessagesIntoTurns(source), inputLimit, format)) {
                 const request = buildSummaryRequest(buildSummarySource(lines, summary), providerConfig, signal);
                 const inputTokens = estimateConversationTokens({ messages: [{ role: 'system', content: request.systemPrompt }, ...request.messages],
                     tools: request.tools, providerConfig });
@@ -192,8 +160,7 @@ export function createHistoryCompactionController(deps) {
         const providerConfig = getActiveProviderConfig();
         // DeepSeek Messages requires the whole tool turn even after a summary.
         // Use the same projection for the tail budget and the saved checkpoint.
-        const keepThinking = providerConfig.provider === 'anthropic' && resolveModelFamily(providerConfig.model) === 'deepseek';
-        const afterSummary = messages => keepThinking ? messages : messages.map(dropInvalidatedThinkingFromMessage);
+        const afterSummary = messages => replayAfterPrefixChange(messages, providerConfig);
         const count = messages => estimateConversationTokens({ messages, tools, providerConfig });
         const userIndex = context.findLastIndex(message => message.role === 'user');
         const pinned = context[userIndex];
@@ -204,7 +171,7 @@ export function createHistoryCompactionController(deps) {
             // A summary can share the first user's wire message; only raw history spends the tail allowance.
             const raw = currentCheckpoint(state) ? toProviderMessages(context, { ...options, historySummary: '' }) : original;
             // Claude's signed thinking is sent until a checkpoint replaces the prefix.
-            const claude = !keepThinking && ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider);
+            const claude = !preserveToolThinking(providerConfig) && ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider);
             const replay = afterSummary(raw);
             const costs = mapMessageCosts(replay, estimateMessageTokenCosts(replay, tools, providerConfig));
             const sourceIndices = projectModelHistory(context, (_message, index) => index);

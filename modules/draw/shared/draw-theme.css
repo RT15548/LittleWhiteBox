@@ -106,6 +106,25 @@
     --nd-radius-md: 10px;
     --nd-radius-lg: 14px;
 }
+.nd-float .nd-dot, .nd-float .nd-auto-dot {
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: #858585;
+    transition: background-color 0.15s, box-shadow 0.15s;
+}
+.nd-float .nd-auto-dot {
+    position: absolute;
+    top: 7px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+}
+.nd-float.auto-on .nd-dot, .nd-float.auto-on .nd-auto-dot {
+    background: #4ade80;
+    box-shadow: 0 0 6px #4ade8099;
+}
 /* SillyTavern gives every element a blurred text shadow. Light draw surfaces
    must not inherit that halo, including select/option/input placeholders. */
 .nd-float, .nd-float *, .nd-float input::placeholder { text-shadow: none; }

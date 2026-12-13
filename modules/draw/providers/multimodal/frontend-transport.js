@@ -8,8 +8,24 @@ import { createSerialImageRequestQueue } from '../../shared/serial-image-request
 import { runSequentialImageBatch } from '../../shared/sequential-image-batch.js';
 import { MULTIMODAL_COPY as COPY } from './copy.js';
 import { formatOpenAiImageError } from './openai-image-errors.js';
+import { encodeReferenceBytes, loadCharacterReference } from '../novelai/character-reference-files.js';
 
 const queues = new Map();
+
+async function compressPortrait(png, budget, signal) {
+    const bitmap = await createImageBitmap(imageBlob(png));
+    try {
+        const canvas = document.createElement('canvas');
+        for (let scale = 1; Math.max(bitmap.width, bitmap.height) * scale >= 256; scale /= 2) {
+            signal?.throwIfAborted();
+            canvas.width = Math.max(1, Math.floor(bitmap.width * scale));
+            canvas.height = Math.max(1, Math.floor(bitmap.height * scale));
+            canvas.getContext('2d', { alpha: false }).drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+            if (blob?.size <= budget) return encodeReferenceBytes(new Uint8Array(await blob.arrayBuffer()));
+        }
+    } finally { bitmap.close(); }
+}
 
 export function createMultimodalFrontendTransport(provider, { fetchImage = (...args) => fetch(...args), decodeImage = ensureDecodableImage } = {}) {
     const adapter = protocol.protocols[provider];
@@ -19,7 +35,8 @@ export function createMultimodalFrontendTransport(provider, { fetchImage = (...a
         const attempt = createImageRequestAttempt();
         let timeout;
         try {
-            const { url, ...request } = adapter.request(context, item.request);
+            const resolved = await references.resolveStoredImages(item.request, loadCharacterReference, compressPortrait, signal);
+            const { url, ...request } = adapter.request(context, resolved);
             if (await onStarting?.() === false) return null;
             timeout = AbortSignal.timeout(item.timeout);
             const requestSignal = mergeAbortSignals(signal, timeout);
@@ -66,7 +83,9 @@ export function createMultimodalFrontendTransport(provider, { fetchImage = (...a
             const result = provider === 'openai' && context.imageApi === 'responses' && timeout?.aborted && !signal?.aborted
                 && ['AbortError', 'TimeoutError'].includes(error?.name)
                 ? { code: protocol.OPENAI_IMAGE_CODES.timedOut } : error;
-            throw attempt.failure(provider === 'openai' ? formatOpenAiImageError(result, item.request.referenceImages?.length) : result);
+            const count = (item.request.referenceImages?.length || 0) + (item.request.characterReferenceFiles?.length || 0)
+                + (item.request.styleReferenceFiles?.length || 0);
+            throw attempt.failure(provider === 'openai' ? formatOpenAiImageError(result, count) : result);
         }
     }, { signal, onQueued });
 

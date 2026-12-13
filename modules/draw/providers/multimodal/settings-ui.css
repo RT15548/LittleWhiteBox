@@ -1,3 +1,18 @@
+.mm-style { margin-top: 16px; }
+#mm-style-tiles { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0 12px; }
+.mm-style-tile, #mm-style-add { position: relative; width: clamp(76px, 20vw, 104px); aspect-ratio: 1; }
+#mm-style-add { background: var(--bg-input); border-style: dashed; color: var(--text-secondary); font-size: 20px; }
+#mm-style-add:hover { border-color: var(--accent); color: var(--accent); }
+#mm-style-add[hidden] { display: none; }
+.mm-style-thumb { display: block; width: 100%; height: 100%; padding: 0; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-input); cursor: zoom-in; overflow: hidden; }
+.mm-style-thumb img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.mm-style-remove, #mm-style-preview button { position: absolute; top: 4px; right: 4px; border-radius: 50%; width: 26px; height: 26px; border: 0; background: #101218bf; color: white; cursor: pointer; font: 20px/1 sans-serif; }
+.mm-style-remove:hover { background: var(--danger); }
+.mm-style-toggle { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
+#mm-style-preview { margin: auto; padding: 0; border: 0; border-radius: 8px; background: var(--bg-secondary); }
+#mm-style-preview::backdrop { background: #000b; }
+#mm-style-preview img { display: block; max-width: 90vw; max-height: 88vh; object-fit: contain; }
+#mm-style-preview button { width: 36px; height: 36px; }
 .mm-fieldset { min-width: 0; margin: 0; }
 .mm-agent-retry, .mm-shared-settings, .mm-test-results:not(:empty), #mm-references:not(:empty) { margin-top: 12px; }
 .mm-test-results { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }

@@ -3,7 +3,8 @@
 const { constants } = require('node:fs');
 const { open, lstat } = require('node:fs/promises');
 const { join } = require('node:path');
-const { MAX_BYTES, READ_ERROR, isCharacterReferenceFile, isCharacterReferencePng } = require('../../../providers/novelai/character-reference-contract.cjs');
+const { MAX_BYTES, READ_ERROR, isCharacterReferencePng } = require('../../../providers/novelai/character-reference-contract.cjs');
+const { isStoredReferenceFile } = require('../../../shared/reference-image-contract.cjs');
 
 // Host-authenticated directories belong to this signed runtime instance. No
 // paths come from the browser, and queued adapters resolve only their own owner.
@@ -20,7 +21,7 @@ async function readReferenceFile(owner, name, signal) {
     let file;
     try {
         const directory = directories.get(owner);
-        if (!directory || !isCharacterReferenceFile(name)) throw new Error('Invalid reference owner or name');
+        if (!directory || !isStoredReferenceFile(name)) throw new Error('Invalid reference owner or name');
         const path = join(directory, name);
         if (!(await lstat(path)).isFile()) throw new Error('Invalid reference file');
         file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);

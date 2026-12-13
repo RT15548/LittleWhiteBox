@@ -41,7 +41,8 @@ export function findEnabledCharacterForm(name, form, characters = []) {
         .some(candidate => String(candidate ?? '').toLowerCase() === nameKey);
     const group = (Array.isArray(characters) ? characters : []).filter(character => isCharacterEnabled(character) && matchesName(character));
     // 展开后同一角色的形态相邻排列，第一个启用形态在最前。
-    const known = group[0];
+    const known = group.find(character => String(character.baseName ?? character.name).toLowerCase() === nameKey) || group[0];
     if (!known || known.baseName === undefined) return known;
-    return group.find(entry => entry.baseName === known.baseName && String(entry.formName ?? '').toLowerCase() === formKey) || known;
+    return group.find(entry => entry.baseName === known.baseName && entry.libraryCharacterId === known.libraryCharacterId
+        && String(entry.formName ?? '').toLowerCase() === formKey) || known;
 }

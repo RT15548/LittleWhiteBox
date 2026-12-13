@@ -5,6 +5,7 @@ import { RELATION_TRENDS } from '../data/fact-predicates.js';
 import { MEMORY_COLLECTIONS } from './domain.js';
 import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
 import { SUMMARY_DIAGNOSTIC_LIMIT, SUMMARY_DIAGNOSTIC_REASON_CHARS } from '../summary-diagnostics.js';
+import { PLAN_WRITE_TOOL } from '../../agent-core/runtime/plan-contract.js';
 
 const string = { type: 'string' };
 const integer = { type: 'integer', minimum: 0 };
@@ -15,13 +16,24 @@ const tool = (name, description, properties, required = []) => ({ type: 'functio
 export const GRAPH_VISIBILITY_TOOL = tool('SetRelationGraphVisibility', 'Remove named people from this chat’s relationship graph or restore them at the user’s request. Their memories, relationships and event history stay intact. Accepts known names or aliases. Returns status saved once confirmed, or unchanged when already in the requested state.', {
     names: { type: 'array', items: string, minItems: 1 }, visible: { type: 'boolean', description: 'False removes from the graph; true restores.' },
 }, ['names', 'visible']);
-export function memoryChatTools(task, graphAvailable) {
-    return [...(task ? MEMORY_TOOLS : []), READ_MAINTENANCE_TOOL, ...(graphAvailable ? [GRAPH_VISIBILITY_TOOL] : [])];
+export function memoryChatTools(task, graphAvailable, review) {
+    if (task && review?.view === 'cards') return eventCardTools();
+    const tools = [...(task ? [...MEMORY_TOOLS, PLAN_WRITE_TOOL] : []), READ_MAINTENANCE_TOOL, ...(graphAvailable ? [GRAPH_VISIBILITY_TOOL] : [])];
+    if (task && review) {
+        const index = tools.findIndex(item => item.function.name === 'EditMemory');
+        const editTool = structuredClone(tools[index]);
+        editTool.function.parameters.properties.reviewedPage = reviewedPage;
+        tools[index] = editTool;
+    }
+    return tools;
 }
+const reviewedPage = {
+    type: 'integer', minimum: 1, description: 'The pageId just reviewed. Include in the last edit batch for that page, even if edits is empty.',
+};
 const fields = {
     events: {
-        title: { ...string, description: 'Recognizable episode title.' }, timeLabel: { ...string, description: 'Supported date or established event-relative time.' },
-        summary: { ...string, description: 'Concrete memory card ending with its (#X-Y) source-floor marker.' },
+        title: { ...string, description: 'Recognizable episode title. Event embeddings use the title and summary together.' }, timeLabel: { ...string, description: 'Supported date or established event-relative time.' },
+        summary: { ...string, description: 'Complete replacement text. Omit floor markers to inherit the original or merged span. Supply a single (#X-Y) only to correct the source.' },
         participants: { ...strings, description: 'Main names of involved characters. When a merge omits it, the joined events\' participants are combined.' },
         causedBy: { ...strings, description: 'Complete list of existing event keys for direct causes or motives; [] clears causes. When a merge omits it, the joined events\' causes are combined.' },
         memoryRole: { type: 'string', enum: EVENT_MEMORY_ROLES },
@@ -74,16 +86,17 @@ export const RECOVER_MAINTENANCE_SAVE_TOOL = tool('RecoverMaintenanceSave', 'Ins
 }, ['action']);
 
 export const MEMORY_TOOLS = [
-    tool('ReadMemory', 'Read current memories. Returns items, total (matching record count) and next (complete arguments for continuation, or null). Items contain collection, key, value and maintenanceRange. When a source summary batch is known, generatedBy contains its one-based floor range {from, to}. One page holds up to '
+    tool('ReadMemory', 'Read current memories. Returns items, total (matching record count) and next (complete arguments for continuation, or null). Full items contain collection, key, value and maintenanceRange. When a source summary batch is known, generatedBy contains its one-based floor range {from, to}. One page holds up to '
         + MEMORY_PAGE_SIZE + ' records and ' + MEMORY_PAGE_CHARS + ' characters; a longer item returns a serialized-item excerpt and nextTextOffset. Concatenate excerpts to recover the complete item. If a record changes between excerpts, memory_updated identifies it in records and the incomplete excerpts are not a complete current record.', {
-        collection: { ...collection, description: 'Memory section to read; omit to search all sections.' },
+        collection: { ...collection, description: 'Memory section to read; events contains L2 event cards. Omit to search all sections.' },
+        view: { type: 'string', enum: ['full', 'cards'], description: 'Default full. For collection events, cards returns only {collection,key,title,timeLabel,participants,memoryRole,summary} in numeric event ID order.' },
         key: { ...string, description: 'One record in collection; with textOffset, continues from nextTextOffset.' },
         ranges: { type: 'array', description: 'Inclusive one-based maintenance ranges. Summary records match their latest responsible batch, even when it extends outside the requested floors; anchors match their own floor. Multiple ranges form a union. Omit for all ranges; [] selects none. Combined with other filters by intersection.',
             items: object({ from: { type: 'integer', minimum: 1, description: 'First floor, inclusive.' },
                 to: { type: 'integer', minimum: 1, description: 'Last floor, inclusive, through task.cutoff.' } }, ['from', 'to']) },
         query: { ...string, description: 'Case-insensitive literal text in business values: names, places, titles or descriptions. Internal identifiers and recording metadata are not searched.' },
         cursor: { ...string, description: 'Opaque continuation returned by next. Omit to start reading.' },
-        limit: { type: 'integer', minimum: 1, maximum: MEMORY_PAGE_SIZE, description: `Default and max ${MEMORY_PAGE_SIZE}.` },
+        limit: { type: 'integer', minimum: 0, maximum: MEMORY_PAGE_SIZE, description: `Use 0 for total only, with no items or continuation. Default and max ${MEMORY_PAGE_SIZE}.` },
         textOffset: { ...integer, description: 'Character offset within the first serialized item on this page. Default 0. Use returned next arguments to continue.' },
     }),
     tool('SearchSource', 'Find floors whose story text contains a literal phrase, case-insensitive, through task.cutoff. Returns hits {floor,role,name,excerpt} and next (the floor to continue from, or null). An excerpt helps choose floors to read; a miss is not proof of absence.', {
@@ -105,3 +118,27 @@ export const MEMORY_TOOLS = [
         to: { type: 'integer', minimum: 1, description: 'Last floor maintained, inclusive, through task.cutoff.' },
     }, ['from', 'to']),
 ];
+
+// Card reviews edit prose only. The existing merge operation owns links and provenance.
+function eventCardTools() {
+    const read = MEMORY_TOOLS.find(item => item.function.name === 'ReadMemory').function.parameters.properties;
+    const events = { ...string, enum: ['events'], default: 'events' };
+    const readCards = tool('ReadMemory', 'Read L2 cards in numeric event ID order. originalTotal is the count before this review, total includes staged changes. For excerpts, follow next until the card is complete. A pageId requires acknowledgement via EditMemory before the next page. Look up one card by key without moving the page cursor.', {
+        collection: events, view: { ...string, enum: ['cards'], default: 'cards' },
+        key: read.key, cursor: read.cursor, limit: { ...read.limit, minimum: 1, description: 'Omit to use the full page size.' }, textOffset: read.textOffset,
+    });
+    const cardEdit = object({
+        collection: events, key: { ...string, description: 'Event key as read.' },
+        kind: { ...string, enum: ['edit', 'merge'], default: 'edit' },
+        removeIds: { ...strings, description: 'For merge only: list the other event keys, excluding key. Merge consecutive cards in reading order, even across pages. IDs can have gaps. The oldest card keeps its ID, time label and memory role.' },
+        patch: object({
+            title: fields.events.title,
+            summary: { ...string, description: 'Complete replacement text without floor markers. Required for a merge. Preserve unique details from every card, including those found only in a title or time label.' },
+        }),
+    }, ['key', 'patch']);
+    const editCards = tool('EditMemory', 'Stage changes to cards fully read in earlier responses of this review, including every key in removeIds. The application combines source ranges, participants and external causes and redirects references on merge. A rejected batch stages nothing. On staged or unchanged, follow next after acknowledging the page.', {
+        edits: { type: 'array', items: cardEdit, description: 'Only changed cards. Use [] to acknowledge an unchanged page.' },
+        reviewedPage, note: { ...string, description: 'Brief explanation of changes or unresolved issues.' },
+    }, ['edits']);
+    return [readCards, editCards, PLAN_WRITE_TOOL, READ_MAINTENANCE_TOOL];
+}

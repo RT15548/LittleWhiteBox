@@ -9,6 +9,7 @@ import { projectMaintenanceRun } from '../maintenance/history.js';
 import { createSummaryBaseline } from '../data/summary-history.js';
 import { maintenanceFixture } from './fixtures/memory-maintenance.js';
 import { createAgentAdapter, NATIVE_SIMPLE } from '../../agent-core/provider-config.js';
+import { summaryResult, summarySource } from '../../agent-core/tests/helpers/summary.js';
 
 // These tests protect the side-effect boundary: a conversation is not a whole-
 // library maintenance run, and failed/retried provider messages cannot replay writes.
@@ -65,7 +66,7 @@ test('simplified native memory maintenance saves one real edit and never retries
         assert.equal(result.saved, valid ? 1 : 0);
         if (valid) {
             assert.equal(result.status, 'completed');
-            assert.equal(requests[1].messages.find(item => item.tool_calls).tool_calls[0].function.arguments, wireArgs);
+            assert.equal(requests[1].messages.find(item => item.tool_calls?.[0].id === 'write').tool_calls[0].function.arguments, wireArgs);
         } else {
             assert.equal(result.error.code, 'AGENT_TOOL_ARGUMENTS_INVALID');
         }
@@ -536,8 +537,8 @@ test('local context preview is bounded by configured maintenance limits and need
     const preview = estimateMemoryChatContext({ question: '查进度', task: null });
     assert.equal(preview.source, 'estimated');
     assert.equal(preview.used > 0, true);
-    assert.equal(preview.limit, 198000);
-    assert.equal(preview.trigger, 178000);
+    assert.equal(preview.limit, 256000);
+    assert.equal(preview.trigger, 224000);
     assert.equal(preview.sections.history, 0);
     assert.equal(Object.values(preview.sections).reduce((sum, n) => sum + n, 0), preview.used);
 });
@@ -555,9 +556,8 @@ for (const mode of ['auto', 'chat']) test(`save recovery expires after confirmat
                 && input.messages.filter(message => message.role === 'assistant').length > 2 ? 200 : 100, source: 'test' };
         },
         createSummaryAdapter: () => ({ chat: async request => {
-            const fragment = JSON.parse(request.messages[0].content).workFragment;
-            summaries.push(JSON.parse(fragment.text));
-            return { text: '已检查记忆，修改仍需核对保存。' };
+            summaries.push(summarySource(request));
+            return summaryResult('已检查记忆，修改仍需核对保存。');
         } }),
         onFinish: async payload => {
             prepared = await h.options.onFinish(payload); recovering = true;
@@ -588,7 +588,7 @@ for (const mode of ['auto', 'chat']) test(`save recovery expires after confirmat
     assert.equal(requests[5].toolResponses, undefined);
     assert.equal(requests[5].messages.some(message => message.providerPayload?.anthropicContent?.some(block => block.type === 'thinking')), false);
     assert.equal(summaries.length, mode === 'auto' ? 1 : 0);
-    assert.equal(summaries.flat(2).some(message => message.role === 'system'), false);
+    assert.equal(summaries.some(source => /^system:|saveState/mu.test(source)), false);
     assert.equal(result.messages.some(message => message.role === 'system'), false);
     assertPaired(result.messages);
     const next = await runMemoryAgent(createMemorySession(h.current), { ...h.options, mode: 'chat', question: '继续解释', history: result.messages,
@@ -614,7 +614,7 @@ for (const mode of ['auto', 'chat']) test(`compaction keeps staged completion in
             if (force) compacted = true;
             return { tokens: force ? 200 : 100, source: 'test' };
         },
-        createSummaryAdapter: () => ({ chat: async () => ({ text: '已维护。' }) }),
+        createSummaryAdapter: () => ({ chat: async () => summaryResult('已维护。') }),
         adapter: { chat: async request => {
             if (++attempts === 1) return { toolCalls: [call('done', 'CompleteMaintenance', { from: 1, to: 24 })] };
             if (attempts === 2) { trigger = true; return { toolCalls: [call('read', 'ReadMemory', { collection: 'facts', key: 'f-1' })] }; }

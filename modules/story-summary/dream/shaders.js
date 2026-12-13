@@ -21,21 +21,17 @@ void main(){vec2 f=gl_FragCoord.xy/uSkyRes;
  float drift=uTime*.0015;
  float swell=fbm(d*2.6+vec3(1.7,drift,4.8))-.46;
  float fold=fbm(d*7.+vec3(swell*2.,3.2,drift))-.45;
- float wisps=fbm(d*32.+vec3(fold*3.,1.,2.3));
  float arc=dot(d,vec3(-.40,.88,-.09))+swell*.33+fold*.10;
- float band=exp(-abs(arc)*6.);
- float cloud=smoothstep(.20,.78,wisps+fold*.85);
- vec3 tint=mix(vec3(.14,.115,.245),vec3(.075,.24,.29),smoothstep(-.25,.26,d.x+swell));
- vec3 c=vec3(.008,.015,.033)+vec3(.034,.058,.095)*smoothstep(-.18,.28,swell+fold*.5);
- c+=tint*(band*(.26+.76*cloud)+.28*cloud*exp(-abs(arc)*1.8));
- c+=vec3(.13,.22,.24)*exp(-abs(arc+.02*wisps)*24.)*cloud;
- o=vec4(c,1.);}`;
+ float veil=exp(-arc*arc*12.)*(.24+.76*smoothstep(-.22,.26,fold+swell*.55));
+ vec3 tint=mix(vec3(.065,.065,.102),vec3(.062,.10,.122),smoothstep(-.25,.26,d.x+swell));
+ vec3 c=vec3(.008,.014,.027)+vec3(.022,.032,.052)*smoothstep(-.18,.28,swell+fold*.5);
+ o=vec4(c+tint*veil,1.);}`;
 const BG_FS=`
 uniform sampler2D uSky;uniform float uTime,uDim;uniform vec4 uPool;uniform float uPoolOn;out vec4 o;
 void main(){vec2 f=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y);
  vec3 c=texture(uSky,gl_FragCoord.xy/uRes).rgb*(1.-uDim*.76);
  vec2 q=(f-uPool.xy)/max(uPool.zw,vec2(.001));float r2=dot(q,q);
- c+=uPoolOn*(vec3(.05,.09,.12)*exp(-r2*.05)+vec3(.15,.21,.23)*exp(-r2*1.6)+vec3(.29,.32,.31)*exp(-r2*16.));
+ c+=uPoolOn*(vec3(.05,.07,.09)*exp(-r2*.05)+vec3(.13,.16,.18)*exp(-r2*1.6)+vec3(.26,.28,.28)*exp(-r2*16.));
  c+=(h2(f+fract(uTime)*97.)-.5)/180.;
  o=vec4(c,1);}`;
 // World-space points occupy a deep volume. Only nearby motes drift and defocus.
@@ -60,7 +56,7 @@ void main(){
  gl_PointSize=clamp((1.+intensity*2.)*sqrt(uRes.y/720.)+blur*2.,1.,34.);
  gl_Position=clipAt(s.xy);
  vec3 tint=mix(vec3(.50,.73,1.),vec3(.92,.85,.76),seed.z);
- vLight=tint*(.18+.82*pow(intensity,5.))*smoothstep(1.,4.,s.z)*(1.-uDim*.90);
+ vLight=tint*(.12+.47*pow(intensity,6.))*smoothstep(1.,4.,s.z)*(1.-uDim*.90);
 }`;
 const DUST_FS=`
 in vec3 vLight;in float vBlur;out vec4 o;
@@ -102,7 +98,7 @@ void main(){
  float blur=clamp(vCoc/vR*4.,0.,1.);
  float spec=pow(max(dot(Rf,Ld),0.),mix(240.,20.,blur))*mix(1.,.25,blur);
  float wide=pow(max(dot(Rf,Ld),0.),4.);
- float ink=vMeta.y*(1.-smoothstep(.22,.46,abs(vUV.y)));
+ float ink=vMeta.y*(1.-smoothstep(.33,.57,abs(vUV.y)));
  spec*=1.-.96*ink;
  wide*=1.-.64*ink;
  float sky=.04+.05*smoothstep(-.2,.9,Rf.y);
@@ -112,8 +108,9 @@ void main(){
  c+=mix(col,vec3(.75),.4)*lip*.55;
  if(vMeta.x<0.)c+=vec3(.44,.68,.78)*lip*2.5;
  if(vMeta.z>=0.&&vMeta.y>.002){
-  float bend=1.+.30*vUV.x*vUV.x;vec2 p=vec2(vUV.x*bend,(vUV.y+.02)*bend);
-  vec2 cu=vec2(p.x/1.76+.5,.5+p.y/.44);
+  float bend=1.+.15*vUV.x*vUV.x;vec2 p=vec2(vUV.x*bend,(vUV.y+.02)*bend);
+  vec2 size=vec2(textureSize(uAtlas,0))/uCells;
+  vec2 cu=p/vec2(1.76,1.76*size.y/size.x)+.5;
   if(cu.x>0.&&cu.x<1.&&cu.y>0.&&cu.y<1.){
    vec2 cell=vec2(mod(vMeta.z,uCells.x),floor(vMeta.z/uCells.x));
    float a=texture(uAtlas,(cell+cu)/uCells,-.55).a;

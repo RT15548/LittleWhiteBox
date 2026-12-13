@@ -39,11 +39,14 @@ import {
 } from '../../shared/backend-image-jobs.js';
 import { submitRecoverableImageJob } from '../../shared/recoverable-image-jobs.js';
 import { buildPlannerOptions, planDirectInput, runMultimodalScenePlan } from './planning.js';
+import references from '../../shared/reference-image-contract.cjs';
 import { compileMultimodalBatch, createGenerationRecipe, openAiImageMetadata } from './compiler.js';
 import { getSizeOptions as providerSizeOptions, providerDefinition } from './settings-model.js';
 import { getSettings, loadSettings, subscribeSettings, updateSettingsPersistent as updateProviderSettings } from './settings.js';
 import { MULTIMODAL_COPY as COPY } from './copy.js';
 import { createMultimodalFrontendTransport } from './frontend-transport.js';
+import { captureReferenceSettings, referencesInCast, withHeldReferences } from './reference-snapshot.js';
+import { prepareNovelReferenceBackend } from '../novelai/character-reference-backend.js';
 
 export function createMultimodalChatRuntime(provider, client, { openSettings, closeSettings }) {
     const label = providerDefinition(provider).label;
@@ -97,6 +100,12 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             scope.signal.throwIfAborted();
             if (!hasImageBackendJobsCapability(status)) throw new Error(IMAGE_JOBS_UNAVAILABLE_MESSAGE);
             const { context, delay, items } = compiledBatch;
+            if (items.some(item => references.hasStoredReferences(item.request))) {
+                await prepareNovelReferenceBackend(getRequestHeaders, scope.signal);
+                checkChat?.();
+                signal?.throwIfAborted();
+                scope.signal.throwIfAborted();
+            }
             return await submitRecoverableImageJob({ ...recoverable, client, provider,
                 request: { provider, context, delay, items },
                 cancelSignal: backendCancel || signal, detachSignal: scope.signal,
@@ -126,15 +135,20 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
     // Native tags and redraws are not scene-planner output. Preserve their
     // exact placement, and rewrite each complete request before any image job.
     async function runPrepared(input) {
+        const shared = await loadSharedDrawSettings();
+        const captured = captureReferenceSettings(provider, input.settings || settings(), shared);
+        return withHeldReferences(captured, config => runPreparedWithSettings(input, config));
+    }
+
+    async function runPreparedWithSettings(input, config) {
         const monitorGeneration = monitors.captureGeneration();
         const { job, onStateChange } = input;
         const signal = job.controller.signal;
-        const config = input.settings || settings();
         const backend = config.sendMode === 'backend';
         job.phase = 'llm';
         const adapt = (task, recipe) => adaptTask(task, config, {
             signal, onStateChange, promptOverride: input.promptOverride, negativePrompt: input.negativePromptOverride,
-            referenceImages: recipe.referenceImages,
+            params: recipe.params, referenceImages: recipe.referenceImages,
         });
         if (input.nativeMessage) {
             let recipe;
@@ -184,7 +198,15 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
         const report = observeFloorImageJob(job, { getCurrentContext: getContext, classifyError,
             onStateChange: onStateChange || ((state, data, id) => panel?.setStateForMessage(id, state, data)) });
         try {
-            const [config, sharedSettings] = await Promise.all([loadSettings(provider), loadSharedDrawSettings()]);
+            const [settings, sharedSettings] = await Promise.all([loadSettings(provider), loadSharedDrawSettings()]);
+            const captured = captureReferenceSettings(provider, settings, sharedSettings);
+            return await withHeldReferences(captured, config => planAndSubmit(config, sharedSettings));
+        } catch (error) {
+            failFloorImageJob(job, error);
+            throw error;
+        } finally { releaseJob(job); }
+
+        async function planAndSubmit(config, sharedSettings) {
             signal.throwIfAborted();
             const { ctx, message, messageId: liveId } = resolveFloorImageJobTarget(job, getContext());
             if (message.is_user || (selection && message.is_system)) throw new Error(DRAW_SLOT_COPY.sourceChanged);
@@ -193,7 +215,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             const recipe = manual ? createGenerationRecipe(provider, config, input) : recipeFor(config, input);
             const planOptions = () => buildPlannerOptions(provider, { message, settings: config,
                 sharedSettings, signal, onStateChange: report, negativePrompt: negativePromptOverride,
-                referenceImages: recipe.referenceImages, selection });
+                params: recipe.params, referenceImages: recipe.referenceImages, selection });
             const preparedInput = sourceText => ({ ctx, message, messageId: liveId, sourceText, job, onStateChange: report,
                 swipeIndex: job.swipeIndex, manual, onPlacement: () => requestDrawChatSave(ctx) });
             if (selection && !backend) {
@@ -207,7 +229,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
                 const sourceText = message.mes;
                 job.phase = 'llm';
                 const task = await adaptTask({ scene: promptOverride, placement: { mode: 'tail' } }, config,
-                    { signal, onStateChange: report, negativePrompt: negativePromptOverride, referenceImages: recipe.referenceImages });
+                    { signal, onStateChange: report, negativePrompt: negativePromptOverride, params: recipe.params, referenceImages: recipe.referenceImages });
                 return await submitPrepared(preparedInput(sourceText), [task], recipe, monitorGeneration, backend);
             }
             if (!backend || manual) {
@@ -228,36 +250,44 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
             return await submitProviderDrawRun({ ctx, message, messageId: liveId, provider, signal, automatic,
                 async preparePlanner({ maxPlanImages }) {
                     const { selected, plannerOptions } = await planOptions();
+                    if (recipe.characterReferences) {
+                        recipe.characterReferences = referencesInCast(recipe.characterReferences, plannerOptions.presentCharacters);
+                    }
+                    if (recipe.characterReferences?.length || recipe.styleReferenceFiles?.length) {
+                        await prepareNovelReferenceBackend(getRequestHeaders, signal);
+                    }
                     const options = selected ? selectionPlannerOptions(selected, plannerOptions) : { ...plannerOptions, maxPlanImages };
                     return prepareScenePlannerInput({ ...options, executionTarget: 'server' });
                 },
                 createGenerationRecipe: () => recipe,
                 getCurrentContext: getContext, syncActiveSwipe: syncMesToSwipe, isMessageBeingEdited, onStateChange: report,
             });
-        } catch (error) {
-            failFloorImageJob(job, error);
-            throw error;
-        } finally { releaseJob(job); }
+        }
     }
 
     async function generateImagesFromText(options = {}) {
         if (!ready) throw new Error(DRAW_SLOT_COPY.unavailable);
         const monitorGeneration = monitors.captureGeneration();
         const signal = options.signal;
-        const config = await loadSettings(provider);
+        const settings = await loadSettings(provider);
         const sharedSettings = await loadSharedDrawSettings();
+        const captured = captureReferenceSettings(provider, settings, sharedSettings);
+        return withHeldReferences(captured, config => generateTextBatch(options, config, sharedSettings, monitorGeneration, signal));
+    }
+
+    async function generateTextBatch(options, config, sharedSettings, monitorGeneration, signal) {
         const recipe = recipeFor(config, options);
         const text = String(options.text || '');
         if (!text.trim()) throw new Error(COPY.missingPrompt);
         let sceneSource, tasks;
         if (options.promptOverride?.trim()) {
             tasks = [await adaptTask({ scene: options.promptOverride, placement: { mode: 'tail' } }, config,
-                { ...options, signal, negativePrompt: options.negativePromptOverride, referenceImages: recipe.referenceImages })];
+                { ...options, signal, negativePrompt: options.negativePromptOverride, params: recipe.params, referenceImages: recipe.referenceImages })];
         } else {
             options.onStateChange?.('llm', toScenePlannerProgress());
             const planned = await buildPlannerOptions(provider, { ...options, settings: config, sharedSettings, message: { mes: text },
                 useWorldbook: false, stripImageMarkers: false, negativePrompt: options.negativePromptOverride,
-                referenceImages: recipe.referenceImages });
+                params: recipe.params, referenceImages: recipe.referenceImages });
             sceneSource = planned.sceneSource;
             tasks = await runMultimodalScenePlan(planned.plannerOptions);
         }

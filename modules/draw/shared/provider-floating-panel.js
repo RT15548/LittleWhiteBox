@@ -141,20 +141,6 @@ const STYLES = `
 }
 .nd-btn-draw:hover { background: var(--nd-bg-active); }
 .nd-btn-draw:active { transform: scale(0.92); }
-.nd-auto-dot {
-    position: absolute;
-    top: 7px;
-    right: 6px;
-    width: 6px;
-    height: 6px;
-    background: var(--nd-success);
-    border-radius: 50%;
-    box-shadow: 0 0 6px var(--nd-success);
-    opacity: 0;
-    transform: scale(0);
-    transition: all 0.2s;
-}
-.nd-float.auto-on .nd-auto-dot { opacity: 1; transform: scale(1); }
 .nd-sep { width: 1px; height: 12px; background: var(--nd-border); }
 .nd-btn-menu {
     width: 24px;
@@ -325,15 +311,6 @@ ${MAX_IMAGES_INPUT_CSS}
     transition: all 0.15s;
 }
 .nd-auto:hover { background: var(--nd-bg-active); }
-.nd-auto.on { background: color-mix(in srgb, var(--nd-success) 8%, var(--nd-bg)); border-color: var(--nd-success); }
-.nd-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--nd-border-hover);
-    transition: all 0.2s;
-}
-.nd-auto.on .nd-dot { background: var(--nd-success); box-shadow: 0 0 8px var(--nd-success); }
 .nd-auto-text { font-size: 12px; color: var(--nd-text-muted); }
 .nd-auto:hover .nd-auto-text { color: var(--nd-text-secondary); }
 .nd-auto.on .nd-auto-text { color: var(--nd-success); }

@@ -3,7 +3,7 @@ import { calcAtomQuality } from '../vector/llm/atom-quality.js';
 import { RELATION_TRENDS, factKey } from '../data/fact-predicates.js';
 import { normalizeCharacterAliases, collectAliasGraphIssues } from '../data/character-aliases.js';
 import { MemoryMaintenanceError, requireMemory } from './errors.js';
-import { eventSourceRange } from './records.js';
+import { compareCards, eventSourceRange } from './records.js';
 
 export const MEMORY_COLLECTIONS = Object.freeze(['events', 'facts', 'characters', 'arcs', 'keywords', 'characterAliases', 'anchors']);
 // Maintenance withdraws a fact by deleting it; retraction is a generation protocol.
@@ -81,7 +81,8 @@ export function validateRecord(collection, value, cutoff) {
     if (collection === 'events') {
         const ranges = [...String(value.summary || '').matchAll(/\(#(\d+)(?:-(\d+))?\)/gu)];
         requireMemory(text(value.id) && text(value.title) && text(value.summary)
-            && texts(value.participants) && texts(value.causedBy) && EVENT_MEMORY_ROLES.includes(value.memoryRole), 'invalid_record');
+            && texts(value.participants) && texts(value.causedBy)
+            && (value.memoryRole === '' || EVENT_MEMORY_ROLES.includes(value.memoryRole)), 'invalid_record');
         requireMemory(ranges.length > 0, 'source_marker_missing', '', 'patch.summary');
         requireMemory(ranges.every(match => Number(match[1]) >= 1
             && Number(match[2] || match[1]) >= Number(match[1]) && Number(match[2] || match[1]) <= cutoff + 1), 'source_boundary', '', 'patch.summary');
@@ -110,32 +111,44 @@ export function validateRecord(collection, value, cutoff) {
     }
 }
 
-function collectReferenceErrors(events) {
-    const errors = [], byId = new Map(events.map((event, index) => [event.id, { event, index }]));
-    const reject = (id, expected) => {
-        const { event, index } = byId.get(id);
-        const error = new MemoryMaintenanceError('invalid_reference', '', `events[${index}].causedBy`);
-        error.expected = { key: event.id, ...expected }; errors.push(error);
-    };
-    const visiting = new Set(), done = new Set();
-    for (const start of byId.keys()) {
-        if (done.has(start)) continue;
-        const stack = [{ id: start, next: 0, entered: false }];
-        while (stack.length) {
-            const frame = stack.at(-1), causes = byId.get(frame.id).event.causedBy || [];
-            if (!frame.entered) {
-                frame.entered = true; visiting.add(frame.id);
-                if (new Set(causes).size !== causes.length) reject(frame.id, { uniqueItems: true });
-            }
-            if (frame.next >= causes.length) {
-                visiting.delete(frame.id); done.add(frame.id); stack.pop(); continue;
-            }
-            const cause = causes[frame.next++];
-            if (!byId.has(cause)) reject(frame.id, { missing: cause, values: [...byId.keys()] });
-            else if (visiting.has(cause)) {
-                const path = [...visiting];
-                reject(frame.id, { cycle: path.slice(path.indexOf(cause)).concat(cause) });
-            } else if (!done.has(cause)) stack.push({ id: cause, next: 0, entered: false });
+// Every new cycle contains a new edge. Follow only those edges back to their
+// owner, so a pre-existing cycle elsewhere cannot block an unrelated edit.
+function findNewCycle(owner, added, causesById) {
+    const parent = new Map(added.map(id => [id, owner]));
+    for (const id of parent.keys()) {
+        if (id === owner) {
+            const path = [owner];
+            for (let key = parent.get(owner); key !== owner; key = parent.get(key)) path.push(key);
+            return path.concat(owner).reverse();
+        }
+        for (const cause of causesById.get(id) || []) {
+            if (!parent.has(cause)) parent.set(cause, id);
+        }
+    }
+    return null;
+}
+
+function collectReferenceErrors(previous, events) {
+    const before = new Map(previous.map(event => [event.id, event.causedBy || []]));
+    const after = new Map(events.map(event => [event.id, event.causedBy || []]));
+    const errors = [];
+    for (const [index, event] of events.entries()) {
+        const causes = after.get(event.id), old = before.get(event.id) || [];
+        const reject = expected => {
+            const error = new MemoryMaintenanceError('invalid_reference', '', `events[${index}].causedBy`);
+            error.expected = { key: event.id, ...expected };
+            errors.push(error);
+        };
+        // Deleting a target can break even an unchanged list of causes.
+        for (const cause of causes) {
+            if (!after.has(cause) && (before.has(cause) || !old.includes(cause))) reject({ missing: cause, values: [...after.keys()] });
+        }
+        if (sameMemory(old, causes)) continue;
+        if (new Set(causes).size !== causes.length) reject({ uniqueItems: true });
+        const added = causes.filter(cause => !old.includes(cause));
+        if (added.length) {
+            const cycle = findNewCycle(event.id, added, after);
+            if (cycle) reject({ cycle });
         }
     }
     return errors;
@@ -166,6 +179,14 @@ function applyMemoryEdit(memory, command, cutoff) {
         const joined = [key, ...removeIds];
         const indexed = new Map(items.map((item, index) => [item.id, { item, index }]));
         requireMemory(joined.every(id => indexed.has(id)), 'record_missing');
+        if (command.adjacentOnly) {
+            const group = new Set(joined);
+            const ordered = [...joined].sort(compareCards);
+            const skipped = items.find(({ id }) => !group.has(id)
+                && compareCards(id, ordered[0]) > 0 && compareCards(id, ordered.at(-1)) < 0);
+            if (skipped) throw new MemoryMaintenanceError('invalid_operation',
+                `Only adjacent cards may merge. This group skips ${skipped.id}. Keep separate groups on either side of an independent card.`, 'removeIds');
+        }
         joined.sort((a, b) => (indexed.get(a).item._addedAt ?? 0) - (indexed.get(b).item._addedAt ?? 0)
             || indexed.get(a).index - indexed.get(b).index);
         [key, ...removeIds] = joined;
@@ -282,11 +303,16 @@ export function editMemoryBatch(memory, commands, cutoff) {
         }
     }
     if (errors.length) throw MemoryMaintenanceError.batch(errors, ['references']);
-    errors.push(...collectReferenceErrors(draft.json.events || []));
-    for (const issue of collectAliasGraphIssues(draft.json.characterAliases || [])) {
-        const error = new MemoryMaintenanceError('invalid_alias', '', `characterAliases[${issue.index}]`);
-        error.expected = issue;
-        errors.push(error);
+    if (commands.some(command => command.collection === 'events'
+        && (command.kind !== 'edit' || Object.hasOwn(command.patch, 'causedBy')))) {
+        errors.push(...collectReferenceErrors(memory.json.events || [], draft.json.events || []));
+    }
+    if (commands.some(command => command.collection === 'characterAliases')) {
+        for (const issue of collectAliasGraphIssues(draft.json.characterAliases || [])) {
+            const error = new MemoryMaintenanceError('invalid_alias', '', `characterAliases[${issue.index}]`);
+            error.expected = issue;
+            errors.push(error);
+        }
     }
     if (commands.some(command => command.collection === 'facts')) errors.push(...collectFactKeyErrors(draft, commands));
     if (errors.length) throw MemoryMaintenanceError.batch(errors);

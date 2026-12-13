@@ -18,7 +18,7 @@ import { observeAsyncCallback, observeBackgroundTask } from '../../../shared/com
 
 export function createProviderSettingsSections({
     getSettingsDocument, updateStatusText, runSaveButtonTask, withSaveTimeout,
-    onCharacterChange = () => {}, danbooruReady, buildChatGalleryCallbacks,
+    onCharacterChange = () => {}, danbooruReady, buildChatGalleryCallbacks, mountCharacterReference,
     getWorldbooks = () => getSharedDrawSettings().worldbooks,
     setWorldbooks = worldbooks => { getSharedDrawSettings().worldbooks = worldbooks; },
 }) {
@@ -343,6 +343,7 @@ export function createProviderSettingsSections({
         card.append(
             top,
             grid,
+            ...(mountCharacterReference ? [mountCharacterReference(getSettingsDocument(), tag)] : []),
             createCharacterField('别名（逗号分隔）', 'aliases', (tag.aliases || []).join(', '), '例如 小芙, Freya'),
             formNameField,
             createFixedAppearanceGroup({ document, createField: createCharacterField, values: tag }),

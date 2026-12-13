@@ -1272,6 +1272,51 @@ test('opening state uses floor0 swipe identity, overlays native common values, a
     assert.equal(Object.hasOwn(h.ctx.chatMetadata[CHAT_KEY]!, 'state'), false);
 });
 
+test('deleting earlier greetings keeps the original opening for visited and unvisited candidates across reload', async t => {
+    const h = runtimeHarness(greetingBundle()); t.after(() => h.cleanup()); await h.drain();
+    selectGreeting(h, 0);
+    accepted(await h.api.enable());
+    const removeFirst = async () => {
+        const first = h.ctx.chat[0];
+        first.swipes!.splice(0, 1);
+        first.swipe_info!.splice(0, 1);
+        first.swipe_id = 0;
+        await h.handlers.get('MESSAGE_SWIPE_DELETED')!({ messageId: 0, swipeId: 0, newSwipeId: 0 });
+        first.extra = clone(first.swipe_info![0].extra || {});
+        await h.handlers.get('MESSAGE_SWIPED')!(0);
+        await h.drain();
+    };
+    await removeFirst();
+    assert.equal(h.api.openingIndex(), 1);
+    assert.equal(hero(accepted(await h.api.inspect())).hero.health, 60);
+    h.ctx.chat = structuredClone(h.ctx.chat);
+    h.ctx.chatMetadata = structuredClone(h.ctx.chatMetadata);
+    await h.handlers.get('CHAT_CHANGED')!(); await h.drain();
+    assert.equal(h.api.openingIndex(), 1);
+    const first = h.ctx.chat[0];
+    first.swipe_id = 1;
+    first.extra = clone(first.swipe_info![1].extra || {});
+    await h.handlers.get('MESSAGE_SWIPED')!(0); await h.drain();
+    const previous = accepted(await h.api.inspect());
+    assert.equal(h.api.openingIndex(), 2);
+    await removeFirst();
+    assert.equal(h.api.openingIndex(), 2);
+    assert.deepEqual(accepted(await h.api.inspect()).state, previous.state);
+});
+
+test('a host that synchronizes the new greeting before deletion and reloads without a swipe event restores its own start', async t => {
+    const h = runtimeHarness(greetingBundle()); t.after(() => h.cleanup()); await h.drain();
+    selectGreeting(h, 0);
+    accepted(await h.api.enable());
+    h.message.swipes!.shift();
+    h.message.swipe_info!.shift();
+    h.message.extra = clone(h.message.swipe_info![0].extra || {});
+    await h.handlers.get('MESSAGE_SWIPE_DELETED')!({ messageId: 0, swipeId: 0, newSwipeId: 0 });
+    await h.drain();
+    assert.equal(h.api.openingIndex(), 1);
+    assert.equal(hero(accepted(await h.api.inspect())).hero.health, 60);
+});
+
 test('opening receipts survive ordinary undo, whole-floor replacement, and alternate invalidation', async () => {
     const h = harness(), bundle = greetingBundle();
     h.ctx.characters[0].data!.extensions![CARD_EXTENSION] = JSON.stringify(bundle);

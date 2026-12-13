@@ -60,14 +60,14 @@ export function bindSettingsPresetList({ root, label, getState, persist, listKey
         for (const button of buttons) button.disabled = busy;
     }
 
-    async function apply(mutator, success, { keepFields = false } = {}) {
+    async function apply(mutator, success, { keepFields = false, savedFields } = {}) {
         if (busy) return false;
         busy = true;
         render();
         const initialFields = JSON.stringify(readFields());
         report('pending', COPY.saving);
         try {
-            await persist(mutator);
+            await persist(mutator, savedFields);
             render({ force: !keepFields, preserveDraft: JSON.stringify(readFields()) !== initialFields });
             report('success', success);
             return true;
@@ -106,7 +106,7 @@ export function bindSettingsPresetList({ root, label, getState, persist, listKey
             validateFields(fields);
             draft[listKey].push({ id, name, ...fields });
             draft[selectionKey] = id;
-        }, COPY.saved);
+        }, COPY.saved, { savedFields: fields });
     }
     button('add', 'fa-plus', COPY.add, () => {
         const name = askName();
@@ -118,7 +118,7 @@ export function bindSettingsPresetList({ root, label, getState, persist, listKey
         return apply(draft => {
             validateFields(fields);
             Object.assign(draft[listKey].find(item => item.id === id), fields);
-        }, COPY.saved);
+        }, COPY.saved, { savedFields: fields });
     }, 'btn-primary');
     const kit = createPresetListKit();
     const listView = kit.createPresetListView({

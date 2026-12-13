@@ -7,7 +7,8 @@ import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw
 import { WorldbookProcessor } from '../../shared/worldbook-processor.js';
 import { resolveEffectiveMaxImages } from '../../shared/max-images-override.js';
 import { getActiveParamsPreset } from './settings-model.js';
-import { naturalPlannerOptions, adaptedDirectInput, directCharacterRoster } from './planning-input.js';
+import { naturalPlannerOptions, adaptedDirectInput, directCharacterRoster, redrawPlannerInput } from './planning-input.js';
+import { captureReferenceSettings } from './reference-snapshot.js';
 import { validateMultimodalInput } from './compiler.js';
 import { collectToolBlocks } from '../../shared/custom-tools.js';
 import { normalizeLayout } from '../../shared/scene-planner-layout.js';
@@ -22,7 +23,7 @@ export async function buildPlannerOptions(provider, { message, settings, sharedS
     const selected = selection && prepareChatSceneSelection(message.mes, selection, filterRules);
     const text = stripImageMarkers ? normalizeMessageSceneSourceText(message.mes) : String(message.mes || '');
     const sceneSource = selected ? selected.fullSource : createSceneSource(text, { filterRules });
-    const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(shared));
+    const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(shared), { includeLibraryIdentity: true });
     const worldbookEntries = useWorldbook && shared.worldbooks?.enabled && shared.worldbooks.uploadedBooks?.length
         ? new WorldbookProcessor().processFromEntries({
             entries: shared.worldbooks.uploadedBooks.flatMap(book => book.entries || []),
@@ -30,7 +31,7 @@ export async function buildPlannerOptions(provider, { message, settings, sharedS
             keywordFilterMode: shared.worldbooks.keywordFilterMode || 'auto',
         }) : null;
     return { sceneSource, selected, plannerOptions: {
-        ...naturalPlannerOptions(provider, settings, input), sceneSource, presentCharacters, worldbookEntries,
+        ...naturalPlannerOptions(provider, settings, { ...input, presentCharacters }), sceneSource, presentCharacters, worldbookEntries,
         useWorldInfo: useWorldbook && shared.useWorldInfo,
         maxImages: resolveEffectiveMaxImages(settings, getActiveParamsPreset(settings)),
         timeout: settings.timeout, plannerRetry: plannerRetry(shared), signal,
@@ -39,12 +40,15 @@ export async function buildPlannerOptions(provider, { message, settings, sharedS
 }
 
 function directPlannerOptions(provider, input, settings, presentCharacters) {
-    return { ...naturalPlannerOptions(provider, settings, input),
+    return { ...naturalPlannerOptions(provider, settings, { ...input, presentCharacters }),
         sceneSource: createSceneSource(input.prompt), maxImages: 1, presentCharacters, useWorldInfo: false };
 }
 
 export function previewDirectInput(provider, input, settings, options = {}) {
-    return buildScenePlannerTask({ ...directPlannerOptions(provider, input, settings, directCharacterRoster(input, getSharedDrawSettings())), ...options, preview: true });
+    const shared = getSharedDrawSettings();
+    const roster = directCharacterRoster(input, shared);
+    const config = captureReferenceSettings(provider, settings, shared, roster);
+    return buildScenePlannerTask({ ...directPlannerOptions(provider, input, config, roster), ...options, preview: true });
 }
 
 export function runMultimodalScenePlan(options, plan = generateAndParseScenePlan) {
@@ -54,14 +58,17 @@ export function runMultimodalScenePlan(options, plan = generateAndParseScenePlan
         : options);
 }
 
-export async function planDirectInput(provider, input, settings, { signal, onStateChange, sceneConfig, onAgentRequest, presentCharacters,
+export async function planDirectInput(provider, input, settings, { signal, onStateChange, sceneConfig, onAgentRequest, presentCharacters, savedCharacters,
     plan = generateAndParseScenePlan } = {}) {
     validateMultimodalInput(provider, input);
     signal?.throwIfAborted();
     const shared = await loadSharedDrawSettings();
     signal?.throwIfAborted();
     onStateChange?.('llm', toScenePlannerProgress());
-    const options = directPlannerOptions(provider, input, settings, presentCharacters ?? directCharacterRoster(input, shared));
+    const { request, roster } = savedCharacters?.length
+        ? redrawPlannerInput(input, shared, savedCharacters)
+        : { request: input, roster: presentCharacters ?? directCharacterRoster(input, shared) };
+    const options = directPlannerOptions(provider, request, settings, roster);
     const tasks = await runMultimodalScenePlan({ ...options,
         signal, timeout: settings.timeout, plannerRetry: plannerRetry(shared),
         ...(sceneConfig ? { agentOptions: { providerConfig: sceneConfig } } : {}),

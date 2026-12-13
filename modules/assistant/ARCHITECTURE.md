@@ -57,7 +57,7 @@ Responsibilities:
 
 ### 主助手内置插件：答复交付
 
-`plugins/delivery/` 拥有工具协议、设置、侧栏面板与回执的正文投影。入口与 API 配置并列，不向 `agent-core`、分身或其他模块注册。开关和工作要求是当前浏览器的助手偏好，不属于 API 预设或单次会话。新一轮读取已保存的设置，进行中的一轮不受修改影响。
+`plugins/delivery/` 拥有小白助手的交付设置、侧栏面板与回执的正文投影。预填与交付协议由 `agent-core/runtime/response-delivery.js` 提供。两个助手答复时共用 `agent-core/runtime/work-requirements.js` 的默认工作要求。压缩时，系统提示定义摘要任务和格式，`read_summary_requirements` 提供两边共用的记录要求，保留观点归属和不确定性，后续安排仅限明确交办的未完成任务和已有约定。小白助手的交付开关和自定义工作要求是当前浏览器的助手偏好，仅用于主助手答复。新一轮读取已保存的设置，进行中的一轮不受修改影响。
 
 主助手使用 `tool_choice: auto`；原生和 Tagged JSON 均通过 `deliver_response` 发送最终正文，包括酒馆自动改用 Tagged JSON 的单次重试。手动选择 Tagged JSON 时只增加最终交付工具，可携带自定义工作要求，不生成原生模式的两条准备记录。同批工具照常完成，不为普通文本额外发起纠正请求。仪表与压缩使用相同的本轮消息选项和工具定义；运行中更改交付设置从下一轮生效。Gemini 签名和 DeepSeek 思考内容的历史回放由各自适配器处理。
 

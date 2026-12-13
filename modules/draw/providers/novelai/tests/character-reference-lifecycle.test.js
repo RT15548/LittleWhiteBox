@@ -104,14 +104,14 @@ test('cleanup tolerates storage failure, retains in-flight files and retries a b
 
 // Acceptance: a planner-to-image-queue handoff must remain visible to cleanup;
 // unrelated providers do not hold NovelAI files. Cost: lost queued references.
-test('cleanup observes active NovelAI runs and child jobs across the queue handoff', async t => {
+for (const provider of ['novelai', 'openai', 'gemini']) test(`cleanup observes active ${provider} runs and child jobs across the queue handoff`, async t => {
     let runState = 'compiling', jobState = 'queued';
     const requests = [];
     t.mock.method(globalThis, 'fetch', async url => {
         requests.push(url);
         return Response.json(url.endsWith('draw-runs')
-            ? { runs: [{ provider: 'novelai', state: runState }] }
-            : { jobs: [{ provider: 'novelai', state: jobState }, { provider: 'gemini', state: 'running' }] });
+            ? { runs: [{ provider, state: runState }] }
+            : { jobs: [{ provider, state: jobState }, { provider: 'comfyui', state: 'running' }] });
     });
     assert.equal(await hasPendingNovelReferenceWork(() => ({})), true);
     assert.equal(requests.length, 1);

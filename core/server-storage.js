@@ -10,7 +10,9 @@ const createStorage = (filename, opts = {}) => new StorageFile(filename, {
 
 export const TasksStorage = createStorage('LittleWhiteBox_Tasks.json', { readTimeoutMs: 10000 });
 export const StoryOutlineStorage = createStorage('LittleWhiteBox_StoryOutline.json');
-export const NovelDrawStorage = createStorage('LittleWhiteBox_NovelDraw.json', { debounceMs: 800 });
+export const NovelDrawStorage = createStorage('LittleWhiteBox_NovelDraw.json', {
+    debounceMs: 800, readTimeoutMs: 10000,
+});
 export const SdDrawStorage = createStorage('LittleWhiteBox_SdDraw.json', { debounceMs: 800 });
 export const ComfyDrawStorage = createStorage('LittleWhiteBox_ComfyDraw.json', { debounceMs: 800 });
 export const AssistantStorage = createStorage('LittleWhiteBox_Assistant.json', { debounceMs: 800 });

@@ -213,7 +213,7 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
             const base = { ...clone(compiled.definition.initial), ...Object.fromEntries(variableRoots(compiled.definition)
                 .filter(root => Object.hasOwn(existing, root)).map(root => [root, clone(existing[root])])) };
             const opening = Boolean(compiled.definition.openings && snapshot.opening);
-            const start = opening ? initialState(compiled.definition, snapshot.target.swipeId, base) : base;
+            const start = opening ? initialState(compiled.definition, snapshot.openingIndex ?? snapshot.target.swipeId, base) : base;
             const result = await settle(compiled, start, [], { signal, initialize: true });
             if (!result.ok) {return result;}
             assertCurrent(snapshot); signal?.throwIfAborted();
@@ -231,7 +231,7 @@ export function createSettlementService<S extends Snapshot>(adapter: HostAdapter
             if (history?.openingMode !== 'per-swipe' || !snapshot.opening || snapshot.records[0]?.entries.some(isOpeningReceipt)) {return;}
             const compiled = compileDefinition(adapter.bundle());
             await authorize({ signal }); assertCurrent(snapshot);
-            const start = initialState(compiled.definition, snapshot.target.swipeId, snapshot.state as JsonObject);
+            const start = initialState(compiled.definition, snapshot.openingIndex ?? snapshot.target.swipeId, snapshot.state as JsonObject);
             const result = await settle(compiled, start, [], { signal, initialize: true });
             if (!result.ok) {return result;}
             assertCurrent(snapshot); signal?.throwIfAborted();

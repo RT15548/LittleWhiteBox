@@ -15,12 +15,32 @@ import { getPreview, getPreviewsBySlot, openGallery, savePreviewImage, setSlotSe
 import { imageFilePrefix } from '../../shared/image-autosave.js';
 import { IMAGE_SAVE_COPY } from '../../shared/image-save-core.js';
 import { DRAW_SLOT_COPY, hasPreviewImage } from '../../shared/image-record.js';
+import { getSharedDrawSettings } from '../../shared/draw-settings.js';
+import { findEnabledCharacterForm } from '../../shared/character-selection.js';
+import { createPromptRecipe, selectCharacterPortraits } from './compiler.js';
+import { redrawPlannerInput } from './planning-input.js';
 import { assembleNaturalPrompt } from './prompt-assembly.js';
+import { captureReferenceSettings } from './reference-snapshot.js';
 import { getSettings } from './settings.js';
-import { getActiveParamsPreset } from './settings-model.js';
 import {
     appendTagEditGroup, clearDrawSavedEntry, renderPreviewsForMessage, showDrawTagEditor, syncDrawSavedFromPreview,
 } from '../../shared/draw-common.js';
+
+function editedPrompt(provider, scene, characterPrompts) {
+    const shared = getSharedDrawSettings();
+    const settings = captureReferenceSettings(provider, getSettings(provider), shared);
+    const recipe = createPromptRecipe(settings);
+    const bindings = new Map(recipe.characterReferences?.map(ref => [ref.id, ref]));
+    // Older gallery records may identify a character only by name and form.
+    let forms = characterPrompts;
+    if (bindings.size && characterPrompts.some(char => !char.libraryCharacterId)) {
+        const { roster } = redrawPlannerInput({ prompt: scene, characterPrompts }, shared, characterPrompts);
+        forms = characterPrompts.map(char => char.libraryCharacterId ? char
+            : findEnabledCharacterForm(char.baseName || char.name, char.form, roster));
+    }
+    const portraits = selectCharacterPortraits(forms, bindings);
+    return assembleNaturalPrompt({ scene, characterPrompts }, recipe, portraits).positive;
+}
 
 export function bindMultimodalImageCards(provider) {
     const redraw = container => withDrawActionFeedback(container, () => redrawImageCard(provider, container));
@@ -70,7 +90,7 @@ export function bindMultimodalImageCards(provider) {
     }
     async function saveTags(container) {
         const { notice } = await persistCardTagEdits(container, (tags, characterPrompts) =>
-            ({ positive: assembleNaturalPrompt({ scene: tags, characterPrompts }, getActiveParamsPreset(getSettings(provider))).positive }));
+            ({ positive: editedPrompt(provider, tags, characterPrompts) }));
         // Editing stores a draft, never invokes either API; save-and-retry
         // uses the same registered direct-adaptation path as all card actions.
         closeEditor(container);
