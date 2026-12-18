@@ -1,0 +1,117 @@
+.vc-root {
+    container: voice-library / inline-size;
+    min-width: 0;
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.45;
+}
+.vc-root [hidden] { display: none !important; }
+.vc-root :is(button, input, select, div, span, label) { min-width: 0; box-sizing: border-box; }
+.vc-root .btn { cursor: pointer; white-space: nowrap; }
+.vc-root .btn:disabled { cursor: default; }
+.vc-root .btn.vc-danger { color: var(--danger); }
+.vc-root :is(.vc-panel, .vc-picker, .vc-tools[open]) { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.vc-root .vc-panel + .vc-panel { margin-top: 14px; }
+.vc-root .vc-panel h3 { margin: 0; font-size: 1.05em; }
+.vc-root :is(.vc-inline, .vc-bar, .vc-actions, .vc-lookup, .vc-group, .vc-summary, .vc-learn, .vc-search, .vc-person, .vc-candidate) {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+.vc-root :is(.vc-inline, .vc-actions, .vc-lookup, .vc-summary) { flex-wrap: wrap; }
+.vc-root .vc-inline { row-gap: 6px; }
+.vc-root .vc-bar, .vc-root .vc-results-wrap > .vc-inline { justify-content: space-between; }
+.vc-root .vc-actions { justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--line); }
+.vc-root .vc-actions .vc-danger { margin-right: auto; }
+.vc-root :is(.vc-search, .vc-inline, .vc-lookup) > input.input { flex: 1 1 110px; width: auto; }
+.vc-root .vc-learn { margin-left: auto; }
+.vc-root :is(.vc-learn, .vc-lookup) > select.input { width: auto; max-width: 140px; }
+.vc-root .vc-lookup > select.input { flex: 0 1 108px; }
+.vc-root :is(.vc-grid, .vc-defaults, .vc-tabs, .vc-selected) { display: grid; gap: 8px; }
+.vc-root .vc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vc-root :is(.vc-defaults, .vc-tabs) { grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); }
+.vc-root .vc-selected { align-items: end; grid-template-columns: minmax(0, 1fr) auto; }
+.vc-root .vc-selected:has(select) { grid-template-columns: minmax(0, 1fr) minmax(110px, 0.35fr) auto; }
+.vc-root .vc-selected .vc-inline { flex-wrap: nowrap; }
+.vc-root .vc-field { display: grid; gap: 4px; font-size: 13px; }
+.vc-root .vc-field > .input { width: 100%; }
+.vc-root .vc-toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; padding: 4px; }
+.vc-root .vc-toggle input[type="checkbox"] { width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); }
+.vc-root .btn.vc-default { display: grid; gap: 3px; justify-content: stretch; text-align: left; height: auto; padding: 9px 12px; }
+.vc-root :is(.vc-default, .vc-open, .vc-candidate-info) > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vc-root .vc-tools > summary { cursor: pointer; padding: 6px 0; color: var(--muted); }
+.vc-root .vc-folder.btn { padding-left: 0; color: var(--muted); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.vc-root .vc-folder.btn, .vc-root .btn.vc-open, .vc-root .btn.vc-choice {
+    flex: 1;
+    height: auto;
+    justify-content: start;
+    text-align: left;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+}
+.vc-root .vc-person, .vc-root .vc-candidate { padding: 4px 8px 4px 0; }
+.vc-root .vc-person + .vc-person, .vc-root .vc-candidate + .vc-candidate { border-top: 1px solid var(--line); }
+.vc-root .btn.vc-open { display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: 14px; }
+.vc-root .btn.vc-open strong { max-width: 160px; }
+.vc-root .vc-tabs .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--soft); }
+.vc-root .vc-summary { overflow-wrap: anywhere; }
+.vc-root .vc-summary:empty { display: none; }
+.vc-root .vc-summary .vc-danger { margin-left: auto; }
+.vc-root :is(.vc-people, .vc-results) { border: 1px solid var(--line); border-radius: 10px; }
+.vc-root :is(.vc-people, .vc-results):empty { display: none; }
+.vc-root .vc-results { max-height: min(36dvh, 320px); overflow: auto; overscroll-behavior: contain; margin-top: 6px; }
+.vc-root :is(.vc-person, .vc-candidate):hover { background: var(--soft); }
+.vc-root .vc-choice { display: flex; gap: 10px; align-items: center; }
+.vc-root .vc-candidate-info { display: grid; gap: 3px; }
+.vc-root .vc-candidate-info .vc-description {
+    display: -webkit-box;
+    font-weight: normal;
+    font-size: 13px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+.vc-root .vc-choice:has(.vc-avatar) .muted { white-space: normal; }
+.vc-root .vc-avatar {
+    display: grid;
+    place-items: center;
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--soft);
+    color: var(--accent);
+}
+.vc-root .vc-avatar img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.vc-root .vc-empty { padding: 18px 8px; text-align: center; }
+.vc-root .vc-group { margin-top: 6px; padding: 2px 0; }
+@container voice-library (max-width: 580px) {
+    .vc-root .vc-learn { margin-left: 0; }
+    .vc-root .btn.vc-open { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .vc-root .vc-selected:has(select) { grid-template-columns: minmax(0, 1fr) minmax(102px, 0.45fr); }
+    .vc-root .vc-selected:has(select) .vc-inline { grid-column: 1 / -1; justify-content: end; }
+    .vc-root .vc-lookup > input.input { flex-basis: 100%; }
+    .vc-root .vc-lookup > select.input { flex: 1 1 auto; max-width: none; }
+    .vc-root .btn.vc-default { padding: 6px 8px; }
+    .vc-root .vc-candidate:has(.vc-avatar) { display: grid; grid-template-columns: 1fr auto; gap: 0; }
+    .vc-root .vc-choice:has(.vc-avatar) { grid-row: span 2; }
+    .vc-root .vc-actions { position: sticky; bottom: 0; padding-block: 8px; background: var(--bg); }
+    .vc-root .vc-panel .vc-actions { background: var(--surface); }
+}
+@container voice-library (max-width: 375px) {
+    .vc-root .vc-selected, .vc-root .vc-selected:has(select) { grid-template-columns: minmax(0, 1fr); }
+    .vc-root .vc-selected .vc-inline { justify-content: end; }
+    .vc-root .vc-avatar { width: 30px; height: 30px; }
+    .vc-root .btn.vc-choice { padding-inline: 6px; gap: 6px; }
+    .vc-root .vc-tabs .btn { padding-inline: 5px; }
+    .vc-root .vc-person, .vc-root .vc-tabs, .vc-root .vc-defaults { gap: 4px; }
+}
+@media (pointer: coarse), (max-width: 768px) {
+    .vc-root :is(.btn, .input, .vc-toggle, summary) { min-height: 44px; }
+    .vc-root .btn { padding: 7px 10px; }
+    .vc-root .input { font-size: 16px; }
+}
