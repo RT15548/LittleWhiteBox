@@ -12,7 +12,7 @@ import { createTtsPlaybackOwnership } from './tts-playback-ownership.js';
 import { createTtsExternalSynthesis } from './tts-external.js';
 import { createSettingsPreview } from './settings/host-preview.js';
 import { getTtsProvider, ttsSettingsPath, unconfiguredTtsVoices } from './providers/registry.js';
-import { readTtsConfig, mergeTtsConfig, settingsView } from './tts-config.js';
+import { readTtsConfig, mergeTtsConfig, settingsView, supportsAutoSpeak } from './tts-config.js';
 import { MediaApiError } from '../../shared/media-api.js';
 import { playTransientVoice } from "./tts-playback-runtime.js";
 import {
@@ -43,7 +43,8 @@ import {
 import { getCacheEntry, setCacheEntry, updateCacheEntry, getCacheStats, clearExpiredCache, clearAllCache, pruneCache } from './tts-cache.js';
 import { postToIframe, isTrustedIframeEvent } from "../../core/iframe-messaging.js";
 import { createConfigSaveQueue } from "./config-save-queue.js";
-import { createTtsDirectiveRegex } from './tts-message-markup.js';
+import { directivePattern, parseMarker, stripCues } from './studio/script.js';
+import { createStudio } from './studio/index.js';
 import { observeAsyncCallback, observeBackgroundTask } from '../../shared/common/async-errors.js';
 
 const handleIframeMessageEvent = observeAsyncCallback(handleIframeMessage, { source: import.meta.url, operation: "handleIframeMessage" });
@@ -54,6 +55,8 @@ const handleIframeMessageEvent = observeAsyncCallback(handleIframeMessage, { sou
 const MODULE_ID = 'tts';
 const OVERLAY_ID = 'xiaobaix-tts-overlay';
 let backend = null;
+let studio = null;
+let frameBackend = null;
 let pendingInit = null;
 let playbackOwnership = null;
 let externalSpeech = null;
@@ -64,9 +67,12 @@ export function configureTtsRuntime({ ownsMessageDom = true, onUiChanged = null 
 }
 
 export function mountTtsMessagePanel(element, messageId) {
-    if (!isModuleEnabled() || getContext().chat?.[messageId]?.is_user) return;
+    if (!isModuleEnabled()) return;
+    const message = getMessageData(messageId);
+    if (!message || message.is_user || message.is_system) return;
     const release = mountTtsPanel(element, messageId, handleMessagePlayClick);
     updateTtsPanel(messageId, ensureMessageState(messageId));
+    studio?.syncFloor(messageId);
     return release;
 }
 
@@ -238,13 +244,6 @@ function generateBatchId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function escapeHtml(str) {
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
 
 // ============ 缓存管理 ============
 
@@ -279,9 +278,9 @@ function reportCacheWriteFailure(error) {
     console.warn({ source: import.meta.url, operation: 'storeLocalCache' }, error);
 }
 
-function cacheForCurrentRun() {
+function cacheForCurrentRun(adapter = backend) {
     const policy = config.cache;
-    const { buildCacheKey } = backend;
+    const { buildCacheKey } = adapter;
     return {
         tryLoadLocalCache: params => tryLoadLocalCache(params, buildCacheKey, policy),
         storeLocalCache: (key, blob, meta) => storeLocalCache(key, blob, meta, policy),
@@ -347,6 +346,7 @@ function getSpeakTextFromMessage(message) {
 // ============ 队列管理 ============
 
 function clearMessageFromQueue(messageId) {
+    if (studio?.transport.state?.messageId === messageId) studio.transport.stop();
     const state = messageStateMap.get(messageId);
     if (state) delete state.retry;
     pendingBatches.get(messageId)?.abort();
@@ -397,6 +397,7 @@ function createProtectedStateUpdater(messageId) {
 
 async function handleMessagePlayClick(messageId) {
     if (!isModuleEnabled()) return;
+    if (studio?.enabled) return studio.transport.start(messageId);
     
     const state = ensureMessageState(messageId);
     
@@ -422,9 +423,10 @@ async function handleMessagePlayClick(messageId) {
 
 async function speakMessage(messageId, { mode = 'manual' } = {}) {
     if (!isModuleEnabled()) return;
+    if (studio?.enabled) return studio.transport.start(messageId, { automatic: mode === 'auto' });
     
     const message = getMessageData(messageId);
-    if (!message || message.is_user) return;
+    if (!message || message.is_user || message.is_system) return;
 
     const messageEl = getMessageElement(messageId);
     if (!messageEl) return;
@@ -492,52 +494,6 @@ async function speakMessage(messageId, { mode = 'manual' } = {}) {
 
 // ============ 指令块增强 ============
 
-function parseDirectiveParams(raw) {
-    const result = { speaker: '', emotion: '', context: '' };
-    if (!raw) return result;
-    
-    const parts = String(raw).split(';').map(s => s.trim()).filter(Boolean);
-    for (const part of parts) {
-        const idx = part.indexOf('=');
-        if (idx === -1) continue;
-        const key = part.slice(0, idx).trim().toLowerCase();
-        let val = part.slice(idx + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || 
-            (val.startsWith("'") && val.endsWith("'"))) {
-            val = val.slice(1, -1);
-        }
-        if (key === 'speaker') result.speaker = val;
-        if (key === 'emotion') result.emotion = val;
-        if (key === 'context') result.context = val;
-    }
-    return result;
-}
-
-function buildTtsTagHtml(parsed, rawParams) {
-    const parts = [];
-    if (parsed.speaker) parts.push(parsed.speaker);
-    if (parsed.emotion) parts.push(parsed.emotion);
-    if (parsed.context) {
-        const ctx = parsed.context.length > 10 
-            ? parsed.context.slice(0, 10) + '…' 
-            : parsed.context;
-        parts.push(`"${ctx}"`);
-    }
-    
-    const hasParams = parts.length > 0;
-    const title = rawParams ? escapeHtml(rawParams.replace(/;/g, '; ')) : '';
-    
-    let html = `<span class="xb-tts-tag" data-has-params="${hasParams}"${title ? ` title="${title}"` : ''}>`;
-    html += `<span class="xb-tts-tag-icon">♪</span>`;
-    
-    if (hasParams) {
-        const textParts = parts.map(p => `<span>${escapeHtml(p)}</span>`);
-        html += textParts.join('<span class="xb-tts-tag-dot"> · </span>');
-    }
-    
-    html += `</span>`;
-    return html;
-}
 
 function enhanceTtsDirectives(container) {
     if (!container) return;
@@ -550,28 +506,42 @@ function enhanceTtsDirectives(container) {
     textNodes.forEach((node) => {
         if (node.parentElement?.closest('code, pre, script, style, textarea, .xb-tts-tag, .xb-voice-bubble')) return;
         const current = node.nodeValue || '';
-        const candidates = current.matchAll(createTtsDirectiveRegex());
         const replacement = documentTarget.createDocumentFragment();
         let cursor = 0;
-        let changed = false;
-        for (const candidate of candidates) {
-            replacement.append(documentTarget.createTextNode(current.slice(cursor, candidate.index)));
-            const template = documentTarget.createElement('template');
-            const params = candidate[1] || '';
-            // eslint-disable-next-line no-unsanitized/property -- Only fixed markup generated from this exact TTS directive is parsed as HTML.
-            template.innerHTML = buildTtsTagHtml(parseDirectiveParams(params), params);
-            replacement.append(template.content.cloneNode(true));
+        let engine;
+        const append = text => {
+            if (engine === 'fish' || engine === 'gemini') {
+                const cues = [];
+                text = stripCues(text, cue => cues.push(cue)).replace(/<\/?(?:sigh|whisper|laugh|breath|break)\s*\/?>/gi, '');
+                if (cues.length && replacement.lastElementChild) replacement.lastElementChild.title += ' · ' + cues.join(' · ');
+            }
+            replacement.append(documentTarget.createTextNode(text));
+        };
+        for (const candidate of current.matchAll(directivePattern())) {
+            append(current.slice(cursor, candidate.index));
+            const params = candidate[2] ?? candidate[1] ?? '';
+            const parsed = parseMarker(params, !!candidate[2]);
+            engine = parsed.provider;
+            const badge = documentTarget.createElement('span');
+            badge.className = 'xb-tts-tag';
+            badge.dataset.hasParams = 'true';
+            badge.title = params;
+            const id = parsed.ref || parsed.speaker || '';
+            const label = engine === 'fish' && /^[\da-f]{32}$/i.test(id) ? 'Fish' : id;
+            const caption = documentTarget.createElement('span');
+            caption.textContent = '♪ ' + [label || engine, parsed.emotion, parsed.context].filter(Boolean).join(' · ');
+            badge.append(caption);
+            replacement.append(badge);
             cursor = candidate.index + candidate[0].length;
-            changed = true;
         }
-        if (!changed) return;
-        replacement.append(documentTarget.createTextNode(current.slice(cursor)));
+        if (!cursor) return;
+        append(current.slice(cursor));
         node.replaceWith(replacement);
     });
 }
 
 function hasTtsMessageMarkup(container) {
-    return createTtsDirectiveRegex().test(container?.textContent || '') || hasMessageVoiceMarker(container);
+    return directivePattern().test(container?.textContent || '') || hasMessageVoiceMarker(container);
 }
 
 function enhanceTtsMessageContent(container) {
@@ -590,13 +560,15 @@ function enhanceAllTtsDirectives() {
 
 
 function handleDirectiveEnhance(data) {
+    const messageId = typeof data === 'object'
+        ? (data?.messageId ?? data?.id ?? data?.index ?? data?.mesId)
+        : data;
+    if (Number.isFinite(messageId)) studio?.syncFloor(messageId);
+    else studio?.refresh();
     if (!runtimeOptions.ownsMessageDom) return;
     if (!isModuleEnabled()) return;
     setTimeout(() => {
         if (!isModuleEnabled()) return;
-        const messageId = typeof data === 'object' 
-            ? (data.messageId ?? data.id ?? data.index ?? data.mesId) 
-            : data;
         if (!Number.isFinite(messageId)) {
             enhanceAllTtsDirectives();
             return;
@@ -631,10 +603,10 @@ function renderExistingMessageUIs() {
     
     const context = getContext();
     const chat = context.chat || [];
-    chat.forEach((message, messageId) => {
-        if (!message || message.is_user) return;
-        const messageEl = getMessageElement(messageId);
-        if (!messageEl) return;
+    document.querySelectorAll('#chat .mes[mesid]').forEach(messageEl => {
+        const messageId = Number(messageEl.getAttribute('mesid'));
+        const message = chat[messageId];
+        if (!message || message.is_user || message.is_system) return;
         
         ensureTtsPanel(messageEl, messageId, handleMessagePlayClick);
         
@@ -652,7 +624,7 @@ function prepareCharacterMessageUi(messageId) {
     const context = getContext();
     const chat = context.chat;
     const message = chat?.[messageId];
-    if (!message || message.is_user) return false;
+    if (!message || message.is_user || message.is_system) return false;
     if (!runtimeOptions.ownsMessageDom) return true;
 
     const messageEl = getMessageElement(messageId);
@@ -682,7 +654,7 @@ function notifyTtsAfterAi(data, source) {
     if (!Number.isFinite(messageId) || messageId < 0) return;
 
     const message = chat[messageId];
-    if (!message || message.is_user) return;
+    if (!message || message.is_user || message.is_system) return;
 
     notifyAfterAiHint({
         chatId,
@@ -698,14 +670,17 @@ function onCharacterMessageRendered(data) {
     try {
         const context = getContext();
         const chat = context.chat;
-        const messageId = data.messageId ?? (chat.length - 1);
+        const messageId = Number.isFinite(data) ? data : data?.messageId ?? (chat.length - 1);
         if (!Number.isFinite(messageId)) return;
+        studio?.syncFloor(messageId);
         if (!prepareCharacterMessageUi(messageId)) return;
         notifyTtsAfterAi(data, 'character_message_rendered');
     } catch (caughtError) { console.warn({ source: import.meta.url, operation: "onCharacterMessageRendered" }, caughtError); }
 }
 
 function onChatChanged() {
+    closeAdvanced();
+    studio?.reset();
     const operationEpoch = lifecycleEpoch;
     abortBatches();
     backend?.clearQueues?.();
@@ -718,6 +693,7 @@ function onChatChanged() {
     setTimeout(() => {
         if (!isCurrentLifecycle(operationEpoch)) return;
         renderExistingMessageUIs();
+        studio?.refresh();
     }, 100);
 }
 
@@ -769,7 +745,38 @@ async function saveConfig(updates) {
 // ============ 设置面板 ============
 
 function openSettings() {
+    return studio?.settings.open();
+}
+
+function refreshPanels(previous) {
+    if (previous.studio?.mode === 'legacy' && studio.enabled) {
+        abortBatches();
+        backend?.clearQueues?.();
+        player.clear();
+        messageStateMap.clear();
+    }
+    updateButtonVisibility(config.showFloorButton, !studio?.enabled && config.showFloatingButton);
+    if (config.showFloorButton) renderExistingMessageUIs();
+    updateAutoSpeakAll();
+    updateSpeedAll();
+    updateVoiceAll();
+}
+
+async function openAdvanced(id) {
     if (document.getElementById(OVERLAY_ID)) return;
+    const epoch = lifecycleEpoch;
+    const selected = getTtsProvider(id);
+    const adapter = await selected.load();
+    if (!isCurrentLifecycle(epoch) || overlay) return;
+    frameBackend = adapter;
+    const frameConfig = () => readTtsConfig(config, adapter).config;
+    settingsPreview = createSettingsPreview({
+        ownership: playbackOwnership,
+        synthesize: (text, options, purpose, append) => adapter.synthesize(text, options, frameConfig(), previewCache, purpose, append),
+        pcmSampleRate: adapter.previewPcmSampleRate,
+        describeError: adapter.describeError,
+        enqueueLegacy: audioBlob => player.playNow({ id: 'test-' + Date.now(), audioBlob }),
+    });
 
     overlay = document.createElement('div');
     overlay.id = OVERLAY_ID;
@@ -796,7 +803,7 @@ function openSettings() {
     `;
 
     const iframe = document.createElement('iframe');
-    iframe.src = `${extensionFolderPath}/${backend.settingsPath}`;
+    iframe.src = `${extensionFolderPath}/${ttsSettingsPath(selected)}`;
     iframe.style.cssText = `
         width: min(1300px, 96vw); 
         height: min(1050px, 94vh);
@@ -828,6 +835,11 @@ function openSettings() {
 }
 
 function closeSettings() {
+    studio?.settings.close();
+    closeAdvanced();
+}
+
+function closeAdvanced() {
     stopSettingsPreview();
     window.removeEventListener('message', handleIframeMessageEvent);
     const overlayEl = document.getElementById(OVERLAY_ID);
@@ -836,12 +848,17 @@ function closeSettings() {
         overlayEl.remove();
     }
     overlay = null;
+    frameBackend = null;
+    settingsPreview = null;
 }
 
 async function handleIframeMessage(ev) {
     const iframe = overlay?.querySelector('iframe');
     if (!isTrustedIframeEvent(ev, iframe)) return;
     if (!ev.data?.type?.startsWith('xb-tts:')) return;
+    const adapter = frameBackend;
+    const key = adapter.settingsKey;
+    const frameConfig = () => readTtsConfig(config, adapter).config;
 
     const messageEpoch = lifecycleEpoch;
     const { type, payload } = ev.data;
@@ -854,23 +871,28 @@ async function handleIframeMessage(ev) {
                 return null;
             });
             if (!isCurrentLifecycle(messageEpoch)) return;
-            postToIframe(iframe, { type: 'xb-tts:config', payload: { ...settingsView(config, backend.settingsKey), cacheStats } });
+            postToIframe(iframe, { type: 'xb-tts:config', payload: { ...settingsView(frameConfig(), key), cacheStats } });
             break;
         }
         case 'xb-tts:close':
-            closeSettings();
+            closeAdvanced();
+            await studio?.settings.open('audio', { provider: key === 'volc' ? 'doubao' : key });
             break;
         case 'xb-tts:save-config': {
             const { requestId, patch } = payload;
-            const ok = await saveConfig(settingsView(patch, backend.settingsKey));
+            const filtered = settingsView(patch, key);
+            const ok = await saveConfig(current => ({
+                ...filtered, [key]: { ...current[key], ...filtered[key] },
+            }));
             if (!isCurrentLifecycle(messageEpoch)) return;
             if (ok) {
-                postToIframe(iframe, { type: 'xb-tts:config-saved', payload: { ...settingsView(config, backend.settingsKey), requestId } });
+                postToIframe(iframe, { type: 'xb-tts:config-saved', payload: { ...settingsView(frameConfig(), key), requestId } });
+                studio?.refresh();
                 updateAutoSpeakAll();
                 updateSpeedAll();
                 updateVoiceAll();
                 if (Object.hasOwn(patch, 'showFloorButton') || Object.hasOwn(patch, 'showFloatingButton')) {
-                    updateButtonVisibility(config.showFloorButton, config.showFloatingButton);
+                    updateButtonVisibility(config.showFloorButton, !studio?.enabled && config.showFloatingButton);
                     if (config.showFloorButton) renderExistingMessageUIs();
                 }
             } else {
@@ -884,7 +906,7 @@ async function handleIframeMessage(ev) {
             else toastr.info(payload.message);
             break;
         case 'xb-tts:test-speak':
-            await settingsPreview.start(payload, config, (type, result) => {
+            await settingsPreview.start(payload, frameConfig(), (type, result) => {
                 if (isCurrentLifecycle(messageEpoch)) postToIframe(iframe, { type: `xb-tts:${type}`, payload: result });
             });
             break;
@@ -892,6 +914,7 @@ async function handleIframeMessage(ev) {
             stopSettingsPreview();
             break;
         case 'xb-tts:clear-queue':
+            studio?.transport.stop();
             abortBatches();
             player.clear();
             break;
@@ -952,10 +975,14 @@ async function initializeTts(selected, initEpoch) {
         synthesize: (text, options, purpose, onChunk) => implementation.synthesize(text, options, config,
             purpose === 'preview' ? previewCache : cacheForCurrentRun(), purpose, onChunk),
     });
-    settingsPreview = createSettingsPreview({
-        ownership, synthesize: externalSpeech.synthesize, pcmSampleRate: implementation.previewPcmSampleRate,
-        describeError: implementation.describeError,
-        enqueueLegacy: audioBlob => player.enqueue({ id: 'test-' + Date.now(), audioBlob }),
+    studio = createStudio({
+        native: selected.id, getConfig: () => config, getContext, ownership, base: extensionFolderPath,
+        getCache: cacheForCurrentRun, advanced: openAdvanced, changed: refreshPanels,
+        saveConfig: patch => isCurrentLifecycle(initEpoch) && saveConfig(patch),
+        panel: (id, updates) => {
+            if (!isCurrentLifecycle(initEpoch)) return;
+            updateTtsPanel(id, Object.assign(ensureMessageState(id), updates));
+        },
     });
     initTtsPanelStyles();
     moduleInitialized = true;
@@ -969,13 +996,14 @@ async function initializeTts(selected, initEpoch) {
             const message = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
             if (message) enhanceTtsMessageContent(message);
         }
-        if (!config?.autoSpeak) return;
+        if (!config?.autoSpeak || !supportsAutoSpeak(config.studio)) return;
         observeBackgroundTask(speakMessage(messageId, { mode: 'auto' }), { source: import.meta.url, operation: "callback" });
     });
 
     setPanelConfigHandlers({
-        getConfig: () => config && ({ ...implementation.playbackPreferences(config), autoSpeak: config.autoSpeak,
-            showFloorButton: config.showFloorButton, showFloatingButton: config.showFloatingButton }),
+        getConfig: () => config && ({ ...implementation.playbackPreferences(config), studio: studio?.enabled,
+            autoSpeak: config.autoSpeak && supportsAutoSpeak(config.studio),
+            showFloorButton: config.showFloorButton, showFloatingButton: !studio?.enabled && config.showFloatingButton }),
         selectVoice: async speaker => {
             const notice = implementation.changeVoiceNotice?.(config, speaker);
             if (notice && !confirm(notice)) return false;
@@ -998,20 +1026,22 @@ async function initializeTts(selected, initEpoch) {
             const context = getContext();
             const chat = context.chat || [];
             for (let i = chat.length - 1; i >= 0; i--) {
-                if (chat[i] && !chat[i].is_user) return i;
+                if (chat[i] && !chat[i].is_user && !chat[i].is_system) return i;
             }
             return -1;
         },
         speakMessage: (messageId) => handleMessagePlayClick(messageId),
         seekPlayback: (messageId, seconds) => {
+            if (studio?.enabled) return studio.transport.state?.messageId === messageId && studio.transport.seek(seconds);
             const currentMessageId = player.currentItem?.messageId;
             if (currentMessageId !== messageId) return false;
             return player.seek(seconds);
         },
-        setPlaybackRate: (rate) => implementation.setLiveSpeed?.(player, rate),
+        setPlaybackRate: (rate) => studio?.enabled ? studio.transport.setRate(rate) : implementation.setLiveSpeed?.(player, rate),
     });
 
-    initFloatingPanel();
+    if (!studio.enabled) initFloatingPanel();
+    studio.refresh();
 
     player.onStateChange = (state, item, info) => {
         if (!isModuleEnabled()) return;
@@ -1103,6 +1133,11 @@ async function initializeTts(selected, initEpoch) {
     events.on(event_types.MESSAGE_EDITED, handleDirectiveEnhance);
     events.on(event_types.MESSAGE_UPDATED, handleDirectiveEnhance);
     events.on(event_types.MESSAGE_SWIPED, handleDirectiveEnhance);
+    if (event_types.MESSAGE_DELETED) events.on(event_types.MESSAGE_DELETED, () => studio?.refresh());
+    if (event_types.MORE_MESSAGES_LOADED) events.on(event_types.MORE_MESSAGES_LOADED, () => {
+        renderExistingMessageUIs();
+        studio?.refresh();
+    });
     events.on(event_types.GENERATION_STOPPED, onGenerationEnd);
     events.on(event_types.GENERATION_ENDED, (data) => {
         notifyTtsAfterAi(data, 'generation_ended');
@@ -1163,6 +1198,8 @@ export function cleanupTts() {
     lifecycleEpoch++;
     pendingInit = null;
     abortBatches();
+    studio?.dispose();
+    studio = null;
     moduleInitialized = false;
     externalSpeech?.dispose();
     externalSpeech = null;

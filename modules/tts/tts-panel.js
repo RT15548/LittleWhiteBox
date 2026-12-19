@@ -555,10 +555,18 @@ const STYLES = `
     user-select: none;
     transition: color 0.3s ease;
 }
-.xb-tts-tag:hover { color: rgba(255, 255, 255, 0.45); }
+.xb-tts-tag:hover { opacity: 1; }
 .xb-tts-tag-icon { font-style: normal; font-size: 10px; opacity: 0.7; }
 .xb-tts-tag-dot { opacity: 0.4; }
-.xb-tts-tag[data-has-params="true"] { color: rgba(255, 255, 255, 0.3); }
+.xb-tts-tag[data-has-params="true"] {
+    max-width: 100%; overflow: hidden; vertical-align: middle;
+    color: inherit; opacity: .78; margin-inline-end: .4em; border-radius: .6em;
+    background: color-mix(in srgb, currentColor 8%, transparent);
+    padding: .12em .5em; font-style: normal;
+}
+.xb-tts-tag[data-has-params="true"] > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.xb-tts-tag[data-has-params="true"]:hover { opacity: 1; }
+::highlight(xb-tts-reading) { color: #251f13; background: #ffda83; }
 `;
 
 function injectStyles() {
@@ -907,6 +915,10 @@ function bindFloorPanelEvents(panelData, onPlay) {
 
     $cache.expandBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (getConfigFn?.()?.studio) {
+            openSettingsFn?.();
+            return;
+        }
         el.classList.toggle('expanded');
         if (el.classList.contains('expanded')) {
             fillVoiceSelect($cache.voiceSelect);

@@ -1,9 +1,25 @@
+const readingModes = ['agent', 'script', 'local', 'legacy'];
+export function readingMode(studio) {
+    return readingModes.includes(studio?.mode) ? studio.mode : 'agent';
+}
+
+// Only a deliberate switch to scripted or legacy playback allows hands-free reading.
+export function supportsAutoSpeak(studio) {
+    return ['script', 'legacy'].includes(readingMode(studio));
+}
+
 // Import boundary for the original TTS file. Audio entries and keys stay untouched.
 export function readTtsConfig(stored, provider) {
     const nextConfig = structuredClone(stored);
     const old = nextConfig.volc;
     const cache = nextConfig.cache ?? {};
     let migrated = false;
+    // Apply the new default once, then respect explicit choices across restarts and providers.
+    const studio = nextConfig.studio;
+    if (studio?.modeVersion !== 1 || studio.mode !== readingMode(studio)) {
+        nextConfig.studio = { ...studio, mode: 'agent', modeVersion: 1 };
+        migrated = true;
+    }
     for (const [key, legacy, min, initial] of [['days', 'cacheDays', 1, 7], ['maxEntries', 'cacheMaxEntries', 10, 200], ['maxMB', 'cacheMaxMB', 10, 200]]) {
         const value = cache[key] ?? old?.[legacy];
         cache[key] = Math.max(min, Number.isFinite(value) ? value : initial);
