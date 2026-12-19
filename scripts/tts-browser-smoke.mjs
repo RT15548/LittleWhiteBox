@@ -87,18 +87,27 @@ async function verify(width, height) {
     const shot = name => page.screenshot({ path: path.join(output, width + '-' + name + '.png') });
     const button = (scope, name) => scope.getByRole('button', { name, exact: true }).first();
     const modal = page.locator('#xb-tts-settings');
+    const mode = modal.getByRole('combobox', { name: '朗读方式' });
     const lines = page.locator('#xb-tts-lines');
     const floor = page.locator('#xb-tts-floor');
     const status = state => page.locator('.xb-tts-panel[data-status="' + state + '"]').first().waitFor({ state: 'attached' });
     try {
         assert.equal(await page.evaluate(() => globalThis.app.initTts()), true);
+        await page.evaluate(() => globalThis.after({ messageId: 0, chatId: globalThis.context.chatId }));
         await page.evaluate(() => globalThis.xiaobaixTts.openSettings());
+        assert.equal(await mode.inputValue(), 'agent');
+        assert.equal(await mode.locator('option').first().getAttribute('value'), 'agent');
+        await button(modal, '配置场景 Agent').click();
+        await modal.getByRole('heading', { name: '场景 Agent', exact: true }).waitFor();
         for (const name of ['朗读设置', '角色与音色', '场景 Agent', '提示词', '录音库']) {
             await button(modal.locator('nav'), name).click();
             await modal.locator('.workspace > *').first().waitFor();
             await shot(name);
             assert.equal(await modal.locator('.workspace').evaluate(n => n.scrollWidth <= n.clientWidth + 1), true, name + ' overflow');
         }
+        await button(modal.locator('nav'), '朗读设置').click();
+        await mode.selectOption('script');
+        await modal.getByText('自动朗读新回复', { exact: true }).waitFor();
         await button(modal, '关闭').click();
         assert.deepEqual(calls, []);
         await page.locator('.play-btn').first().click();
@@ -156,7 +165,8 @@ async function verify(width, height) {
         await button(lines, '收起台词').click();
         assert.equal(await page.evaluate(() => globalThis.context.chat[0].mes), original);
         await page.evaluate(() => globalThis.xiaobaixTts.openSettings());
-        await modal.locator('.home select').filter({ has: page.locator('option[value=agent]') }).selectOption('agent');
+        assert.equal(await mode.inputValue(), 'script');
+        await mode.selectOption('agent');
         await modal.getByText('包含旁白', { exact: true }).waitFor();
         await button(modal, '关闭').click();
         await page.evaluate(() => {

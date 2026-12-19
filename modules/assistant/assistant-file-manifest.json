@@ -13013,7 +13013,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/studio/drafts.js",
       "relativePath": "modules/tts/studio/drafts.js",
       "extension": ".js",
-      "sizeBytes": 4315
+      "sizeBytes": 4390
     },
     {
       "source": "littlewhitebox",
@@ -13041,7 +13041,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/studio/index.js",
       "relativePath": "modules/tts/studio/index.js",
       "extension": ".js",
-      "sizeBytes": 5205
+      "sizeBytes": 5261
     },
     {
       "source": "littlewhitebox",
@@ -13104,7 +13104,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/studio/settings.js",
       "relativePath": "modules/tts/studio/settings.js",
       "extension": ".js",
-      "sizeBytes": 15650
+      "sizeBytes": 15883
     },
     {
       "source": "littlewhitebox",
@@ -13118,7 +13118,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/studio/transport.js",
       "relativePath": "modules/tts/studio/transport.js",
       "extension": ".js",
-      "sizeBytes": 14269
+      "sizeBytes": 14308
     },
     {
       "source": "littlewhitebox",
@@ -13209,7 +13209,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/tests/provider-upgrade.test.js",
       "relativePath": "modules/tts/tests/provider-upgrade.test.js",
       "extension": ".js",
-      "sizeBytes": 6589
+      "sizeBytes": 8383
     },
     {
       "source": "littlewhitebox",
@@ -13328,7 +13328,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/tts-config.js",
       "relativePath": "modules/tts/tts-config.js",
       "extension": ".js",
-      "sizeBytes": 2420
+      "sizeBytes": 3105
     },
     {
       "source": "littlewhitebox",
@@ -13426,7 +13426,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/modules/tts/tts.js",
       "relativePath": "modules/tts/tts.js",
       "extension": ".js",
-      "sizeBytes": 44799
+      "sizeBytes": 44838
     },
     {
       "source": "littlewhitebox",
@@ -24458,7 +24458,7 @@
       "publicPath": "scripts/extensions/third-party/LittleWhiteBox/scripts/tts-browser-smoke.mjs",
       "relativePath": "scripts/tts-browser-smoke.mjs",
       "extension": ".mjs",
-      "sizeBytes": 11927
+      "sizeBytes": 12575
     },
     {
       "source": "littlewhitebox",

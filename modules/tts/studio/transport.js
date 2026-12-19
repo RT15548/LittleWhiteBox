@@ -1,5 +1,6 @@
 import { lyric, sourceKey, digest, speechSource } from './script.js';
 import { draftKey, replyKey } from './drafts.js';
+import { supportsAutoSpeak } from '../tts-config.js';
 
 export const busy = state => ['extracting', 'sending', 'playing', 'paused', 'blocked'].includes(state?.status);
 const interrupted = () => new DOMException('已取消', 'AbortError');
@@ -211,7 +212,7 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
 
     async function start(messageId, { regenerate = false, automatic = false, review = false, expectedDraft } = {}) {
         const current = snapshot(messageId);
-        if (!current || (automatic && (busy(state) || ['local', 'agent'].includes(current.config.studio?.mode)))) return;
+        if (!current || (automatic && (busy(state) || !supportsAutoSpeak(current.config.studio)))) return;
         const { config, message, chatId } = current;
         const key = sourceKey(current);
         const draftId = draftKey(key, config);

@@ -1,10 +1,12 @@
 import { digest, sourceKey, speechSource } from './script.js';
+import { readingMode } from '../tts-config.js';
 
 // Independent of message.mes. Only extracted lines and manual corrections leave memory.
 export function draftKey(sourceId, config) {
-    const { mode, provider, includeNarration, agent } = config.studio || {};
+    const { provider, includeNarration, agent } = config.studio || {};
+    const mode = readingMode(config.studio);
     const api = agent?.apiPresets?.[agent.apiIndex ?? 0];
-    return digest([sourceId, mode || 'script', includeNarration === true, config.skipRanges,
+    return digest([sourceId, mode, includeNarration === true, config.skipRanges,
         mode === 'agent' ? [provider, agent?.templates?.[agent.templateIndex ?? 0], agent?.tavern, agent?.tavernName, api?.name, api?.model, api?.provider, api?.sharedName]
             : [config.readRangesEnabled, config.readRanges]]);
 }

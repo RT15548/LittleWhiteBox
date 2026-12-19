@@ -12,7 +12,7 @@ import { createTtsPlaybackOwnership } from './tts-playback-ownership.js';
 import { createTtsExternalSynthesis } from './tts-external.js';
 import { createSettingsPreview } from './settings/host-preview.js';
 import { getTtsProvider, ttsSettingsPath, unconfiguredTtsVoices } from './providers/registry.js';
-import { readTtsConfig, mergeTtsConfig, settingsView } from './tts-config.js';
+import { readTtsConfig, mergeTtsConfig, settingsView, supportsAutoSpeak } from './tts-config.js';
 import { MediaApiError } from '../../shared/media-api.js';
 import { playTransientVoice } from "./tts-playback-runtime.js";
 import {
@@ -996,13 +996,13 @@ async function initializeTts(selected, initEpoch) {
             const message = document.querySelector(`#chat .mes[mesid="${messageId}"] .mes_text`);
             if (message) enhanceTtsMessageContent(message);
         }
-        if (!config?.autoSpeak) return;
+        if (!config?.autoSpeak || !supportsAutoSpeak(config.studio)) return;
         observeBackgroundTask(speakMessage(messageId, { mode: 'auto' }), { source: import.meta.url, operation: "callback" });
     });
 
     setPanelConfigHandlers({
         getConfig: () => config && ({ ...implementation.playbackPreferences(config), studio: studio?.enabled,
-            autoSpeak: config.autoSpeak && !['agent', 'local'].includes(config.studio?.mode),
+            autoSpeak: config.autoSpeak && supportsAutoSpeak(config.studio),
             showFloorButton: config.showFloorButton, showFloatingButton: !studio?.enabled && config.showFloatingButton }),
         selectVoice: async speaker => {
             const notice = implementation.changeVoiceNotice?.(config, speaker);

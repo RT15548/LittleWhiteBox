@@ -7,6 +7,7 @@ import { splitParagraph } from './segments.js';
 import { notify } from './ui.js';
 import { getCharacters, resolveVoice } from './voices/index.js';
 import { extractDialogue } from './agent/index.js';
+import { readingMode } from '../tts-config.js';
 import * as recordings from './recordings/index.js';
 import * as drafts from './drafts.js';
 
@@ -40,7 +41,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
     const saveChild = (child, value) => preferences({ [child]: value });
     async function prepare({ message, config }, signal) {
         const prefs = config.studio || {};
-        if (prefs.mode !== 'agent') return parseScript(message.mes, config, characters());
+        if (readingMode(prefs) !== 'agent') return parseScript(message.mes, config, characters());
         try {
             return await extractDialogue({
                 source: speechSource(message.mes), provider: provider(), model: modelFor(provider(), config),
@@ -50,7 +51,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
         } catch (error) {
             signal.throwIfAborted();
             if (!prefs.fallback || error.name === 'AbortError') throw error;
-            notify('智能抽取失败，改用本地规则 · ' + error.message, true);
+            notify('智能拉取失败，改用本地规则 · ' + error.message, true);
             return parseScript(message.mes, { ...config, readRangesEnabled: false, studio: { ...prefs, mode: 'local' } }, characters());
         }
     }

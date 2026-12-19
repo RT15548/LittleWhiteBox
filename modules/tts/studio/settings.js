@@ -6,6 +6,7 @@ import { defaultVoice, mountVoices, mountPicker } from './voices/index.js';
 import { mountRecordings } from './recordings/index.js';
 import { mountAgent, mountPrompts } from './agent/index.js';
 import { clearDrafts } from './drafts.js';
+import { readingMode, supportsAutoSpeak } from '../tts-config.js';
 import { validModel, resolveApiBase } from '../providers/fish/protocol.js';
 import { resolveApiBase as geminiBase } from '../providers/gemini/protocol.js';
 
@@ -123,7 +124,7 @@ function connection(ctx, provider, switchView) {
         }), small(provider === 'doubao' ? '试用音色无需密钥，复刻音色请核对资源。' : '只影响未指定引擎的台词。')),
         controls,
         routing ? el('div', 'group',
-            el('label', 'switch', routing, '智能抽取时逐句选模型'),
+            el('label', 'switch', routing, '智能拉取时逐句选模型'),
             small('开启后，新抽取的 Fish 台词常规用 S2 Pro，只有失控哭喊、剧烈喘息等才用 Drama 3。两者均计费。关闭后使用上方固定模型。旧台本保留原选择。')) : null,
         row(button('保存连接', async () => { await persist(); status.textContent = '已保存'; }, '', 'primary'),
             button(provider === 'doubao' ? '火山引擎音色与高级设置' : '高级设置', async () => { await persist(); await advanced(provider); }, 'settings'), status),
@@ -138,16 +139,18 @@ function home(root, ctx) {
     const { provider, getConfig, preferences, save, open } = ctx;
     const config = getConfig();
     const prefs = config.studio || {};
-    const mode = prefs.mode || 'script';
+    const mode = readingMode(prefs);
     const picked = mode === 'agent';
     const main = el('div', 'group');
     function switchView(id) { main.replaceChildren(connection(ctx, id, switchView)); }
     switchView(ctx.view || provider());
-    const method = select([['script', '原生标记 · 多引擎混读'], ['local', '本地规则 · 对话识别'], ['agent', '智能抽取 · 场景 Agent'], ['legacy', '原版单引擎 · 流式播放']], mode,
+    const method = select([['agent', '智能拉取 · 场景 Agent（默认）'], ['script', '原生标记 · 多引擎混读'], ['local', '本地规则 · 对话识别'], ['legacy', '原版单引擎 · 流式播放']], mode,
         async value => { await preferences({ mode: value }); open('audio'); });
+    method.setAttribute('aria-label', '朗读方式');
     const read = section('朗读方式', method,
-        small(({ script: '可直接朗读正文。使用 <vic> 包裹台词时只读台词。', local: '点击播放后识别引号、角色名和语音标记。', agent: '点击播放后才发送当前楼层。智能抽取忽略只读区间。', legacy: '使用扩展主菜单选定的引擎及原版播放队列。' })[mode]),
-        row(...(mode === 'script' || mode === 'legacy'
+        small(({ script: '可直接朗读正文。使用 <vic> 包裹台词时只读台词。', local: '点击播放后识别引号、角色名和语音标记。', agent: '点击播放后才将本楼正文发送给 Agent，自动识别说话人和语气。', legacy: '使用扩展主菜单选定的引擎及原版播放队列。' })[mode]),
+        picked ? button('配置场景 Agent', () => open('scene'), 'scene') : null,
+        row(...(supportsAutoSpeak(prefs)
             ? [toggle('自动朗读新回复', config.autoSpeak, autoSpeak => save({ autoSpeak }))]
             : [toggle('包含旁白', !!prefs.includeNarration, includeNarration => preferences({ includeNarration }))]),
         ...(picked ? [toggle('抽取失败时用本地规则', !!prefs.fallback, fallback => preferences({ fallback }))] : [])),
@@ -159,7 +162,7 @@ function home(root, ctx) {
         mode !== 'legacy' ? row(toggle('均衡音量', prefs.normalize !== false, normalize => preferences({ normalize })),
             small('逐句调整播放和合并 WAV 的响度。分段下载与录音原件保持原声。')) : null);
     const rules = el('details', 'section', el('summary', '', '区间与本地台本'),
-        el('div', 'group', picked ? small('智能抽取只应用跳过区间。') :
+        el('div', 'group', picked ? small('智能拉取只应用跳过区间，忽略只读区间。') :
             toggle('只朗读匹配区间', config.readRangesEnabled, readRangesEnabled => save({ readRangesEnabled })),
         !picked ? ranges('只读区间', config.readRanges, readRanges => save({ readRanges })) : null,
         ranges('跳过区间', config.skipRanges, skipRanges => save({ skipRanges })),
