@@ -12,7 +12,7 @@ import { parseHTML } from 'linkedom';
 const host = {};
 globalThis.__paramsPresetDeleteTest = host;
 const stubs = {
-    'novel-prompts.js': 'exports.DEFAULT_PROMPT_CONFIG={topSystem:"fixture",topSystemPov:"fixture",sceneRules:"fixture"};exports.PROMPT_TEMPLATE_VERSION=1;exports.normalizeNovelPromptGuideOverrides=()=>({});',
+    'novel-prompts.js': 'exports.DEFAULT_PROMPT_CONFIG={topSystem:"fixture",topSystemPov:"fixture",sceneRules:"fixture",physicalTopSystem:"eyes",physicalSceneRules:"physics",physicalV5Guide:"guide"};exports.PROMPT_TEMPLATE_VERSION=15;exports.normalizeNovelPromptGuideOverrides=()=>({});',
     'extensions.js': 'exports.getContext=()=>({chat:[],characters:[]});',
     'script.js': 'exports.getRequestHeaders=()=>({});',
     'utils.js': 'exports.uuidv4=()=>"fixture-id";',

@@ -1,5 +1,6 @@
 import { getVibeModelKey as getVibeModelKeyLocal, clampVibeInfoExtracted as clampVibeInfoLocal, vibeEncodingKey as vibeEncodingKeyLocal, normalizeVibeEncodings as sanitizeVibeEncodings, clampVibeStrength, resolvePresetVibes } from './vibe.js';
 import { isNovelV45Model } from './novel-model-capabilities.js';
+import { promptPresetKind } from '../../shared/scene-planner-presets.js';
 import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_SAVE_ACK_MS } from './character-reference-files.js';
 import { createCharacterReferenceEditor } from '../../shared/character-reference-editor.js';
 import { setCharacterReference } from '../../shared/character-reference.js';
@@ -5011,9 +5012,11 @@ function resetActivePromptPresetToDefaults() {
         alert('没有可恢复的提示词预设');
         return;
     }
-    const isPov = ['默认-第一人称完整规则', '新版-第一人称完整规则'].includes(activePreset.name);
-    const topSystemVal = isPov ? (defaults.topSystemPov || '') : (defaults.topSystem || '');
-    const sceneRulesVal = defaults.sceneRules || '';
+    const kind = promptPresetKind(activePreset);
+    const physical = kind === 'physicalPov';
+    const topSystemVal = (physical ? defaults.physicalTopSystem : kind === 'pov' ? defaults.topSystemPov : defaults.topSystem) || '';
+    const sceneRulesVal = (physical ? defaults.physicalSceneRules : defaults.sceneRules) || '';
+    const guides = physical ? { ...state.modelGuideDefaults, v5: defaults.physicalV5Guide } : state.modelGuideDefaults;
     $('nd_prompt_system').value = topSystemVal;
     $('nd_prompt_format').value = sceneRulesVal;
     promptTextDraftsByPreset.set(activePreset.id, new Map([
@@ -5021,7 +5024,7 @@ function resetActivePromptPresetToDefaults() {
         ['sceneRules', sceneRulesVal],
     ]));
     modelGuideDraftsByPreset.set(activePreset.id, new Map(
-        Object.entries(state.modelGuideDefaults || {})
+        Object.entries(guides || {})
             .filter(([, content]) => typeof content === 'string'),
     ));
     applyModelGuideForCurrentModel();
@@ -6379,20 +6382,28 @@ function initializePage() {
     // 恢复默认只改表单；点保存才落盘
     $('nd_prompt_reset_system').addEventListener('click', () => {
         const activePreset = (state.promptPresets || []).find(p => p.id === state.selectedPromptPresetId);
-        const isPov = ['默认-第一人称完整规则', '新版-第一人称完整规则'].includes(activePreset?.name);
-        const defaultTopSystem = isPov ? (state._defaultPrompts?.topSystemPov || '') : (state._defaultPrompts?.topSystem || '');
+        const defaults = state._defaultPrompts || {};
+        const kind = promptPresetKind(activePreset);
+        const defaultTopSystem = (kind === 'physicalPov' ? defaults.physicalTopSystem : kind === 'pov' ? defaults.topSystemPov : defaults.topSystem) || '';
         $('nd_prompt_system').value = defaultTopSystem;
         setCurrentPromptTextDraft('topSystem', defaultTopSystem);
         refreshLayoutSummaries();
     });
     $('nd_prompt_reset_format').addEventListener('click', () => {
-        const defaultSceneRules = state._defaultPrompts?.sceneRules || '';
+        const defaults = state._defaultPrompts || {};
+        const activePreset = (state.promptPresets || []).find(p => p.id === state.selectedPromptPresetId);
+        const defaultSceneRules = (promptPresetKind(activePreset) === 'physicalPov' ? defaults.physicalSceneRules : defaults.sceneRules) || '';
         $('nd_prompt_format').value = defaultSceneRules;
         setCurrentPromptTextDraft('sceneRules', defaultSceneRules);
         refreshLayoutSummaries();
     });
     $('nd_prompt_reset_guide').addEventListener('click', () => {
-        const defaultContent = state.modelGuideDefaults?.[getCurrentModelGuideId()] ?? '';
+        const defaults = state._defaultPrompts || {};
+        const activePreset = (state.promptPresets || []).find(p => p.id === state.selectedPromptPresetId);
+        const guideDefaults = promptPresetKind(activePreset) === 'physicalPov'
+            ? { ...state.modelGuideDefaults, v5: defaults.physicalV5Guide }
+            : state.modelGuideDefaults;
+        const defaultContent = guideDefaults?.[getCurrentModelGuideId()] ?? '';
         $('nd_prompt_guide').value = defaultContent;
         setCurrentModelGuideDraft(defaultContent);
         refreshLayoutSummaries();
