@@ -7,7 +7,7 @@ import { collectSourceFiles } from './workspace-files.mjs';
 import { root, entries, discoverPages } from './build/browser-entries.mjs';
 
 const rootConfigurations = new Set(['eslint.config.mjs', '.sourceignore', 'vite.plugin.config.mjs', 'tsconfig.json']);
-const qualityCommands = new Set(['build', 'check', 'lint', 'lint:fix', 'test']);
+const qualityCommands = new Set(['build', 'check', 'lint', 'lint:local', 'lint:fix', 'test']);
 
 export function checkProject(directory = root, browserEntries = entries) {
     const files = collectSourceFiles(directory, new Set(['', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.json', '.jsonc', '.yaml', '.yml', '.css', '.html']));

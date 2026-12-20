@@ -7,7 +7,8 @@ import { naturalPlannerOptions } from './planning-input.js';
 const { validateReferenceImages, MAX_REFERENCE_BYTES, MAX_REFERENCE_IMAGES, MIME_TYPES } = referenceContract;
 const LIMIT_NOTE = COPY.referenceLimit(MAX_REFERENCE_IMAGES, MAX_REFERENCE_BYTES / 1024 ** 2);
 
-export function bindTestView({ document, provider, getSettings, report, onPreviewChange, isSaving = () => false, loadRuntime = () => import('./runtime.js'),
+export function bindTestView({ document, provider, getSettings, report, onPreviewChange, isSaving = () => false,
+    hasUnsavedAuth = () => false, loadRuntime = () => import('./runtime.js'),
     readBlob = async blob => (await import('../../shared/gallery-cache.js')).blobToDataUrl(blob) }) {
     const $ = id => document.getElementById(id);
     const picker = $('mm-reference-files');
@@ -52,9 +53,10 @@ export function bindTestView({ document, provider, getSettings, report, onPrevie
         figure.append(image, bar);
         return figure;
     }
-    const busy = () => adding || Boolean(active) || isSaving();
     function refreshSubmit() {
-        submit.disabled = busy();
+        const unsaved = hasUnsavedAuth();
+        submit.disabled = adding || Boolean(active) || isSaving() || unsaved;
+        $('mm-review-auth').hidden = !unsaved;
     }
     function setControls() {
         upload.disabled = adding;
@@ -137,7 +139,8 @@ export function bindTestView({ document, provider, getSettings, report, onPrevie
     // The scene Agent sees reference count, not bytes or image-service credentials.
     const previewKey = (input, settings) => JSON.stringify([input.prompt, naturalPlannerOptions(provider, settings, input)]);
     async function generate() {
-        if (busy()) return;
+        refreshSubmit();
+        if (submit.disabled) return;
         if (!prompt.value.trim()) { testStatus('error', COPY.missingPrompt); prompt.focus(); return; }
         const controller = new AbortController();
         const { signal } = controller;

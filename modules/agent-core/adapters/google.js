@@ -708,8 +708,10 @@ export class GoogleAdapter {
             const thoughtMap = new Map();
             let streamedText = '';
             let lastChunk = null;
+            let usageMetadata;
             for await (const chunk of stream) {
                 lastChunk = chunk;
+                if (chunk.usageMetadata) usageMetadata = chunk.usageMetadata;
                 if (chunk?.candidates?.[0]?.finishReason) { finishReason = chunk.candidates[0].finishReason; }
                 const chunkContent = chunk?.candidates?.[0]?.content;
                 if (chunkContent?.parts?.length && !streamFunctionCalls.finish) {
@@ -741,6 +743,7 @@ export class GoogleAdapter {
 
             response = {
                 ...(lastChunk || {}),
+                usageMetadata,
                 functionCalls: finalFunctionCalls,
             };
             const assembled = streamFunctionCalls.finish?.();
@@ -762,6 +765,7 @@ export class GoogleAdapter {
             text = extractVisibleText(response);
         }
 
+        task.onModelUsage?.(response?.usageMetadata);
         const normalizedToolCalls = shouldUseStreaming
             ? finalFunctionCalls
             : extractFunctionCalls(response, internalIdPrefix);

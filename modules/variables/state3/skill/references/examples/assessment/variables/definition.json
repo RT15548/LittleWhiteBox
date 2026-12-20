@@ -1,0 +1,46 @@
+{
+    "format": 1,
+    "name": "生命判定",
+    "updates": ["after"],
+    "schema": {
+        "type": "object",
+        "properties": {
+            "hero": {
+                "type": "object",
+                "properties": { "health": { "type": "integer", "title": "生命" } },
+                "required": ["health"],
+                "additionalProperties": false
+            },
+            "score": { "type": "integer", "title": "分数" }
+        },
+        "required": ["hero", "score"],
+        "additionalProperties": false
+    },
+    "initial": { "hero": { "health": 40 }, "score": 0 },
+    "access": [],
+    "actions": [{
+        "id": "assess",
+        "title": "判定生命",
+        "description": "每次判定将生命改为本次输入。恰好为 40 时在已有分数上加 10 分，其他数值不加分。",
+        "parameters": {
+            "type": "object",
+            "properties": { "hp": { "type": "integer", "title": "本次生命" } },
+            "required": ["hp"],
+            "additionalProperties": false
+        },
+        "conversions": [],
+        "requires": { "literal": true },
+        "effects": [
+            { "path": ["hero", "health"], "value": { "param": ["hp"] } },
+            { "path": ["score"], "value": { "op": "if", "args": [
+                { "op": "eq", "args": [{ "param": ["hp"] }, { "literal": 40 }] },
+                { "op": "add", "args": [{ "get": ["score"] }, { "literal": 10 }] },
+                { "get": ["score"] }
+            ] } }
+        ]
+    }],
+    "rules": [],
+    "constraints": [],
+    "functions": {},
+    "views": {}
+}

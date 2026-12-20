@@ -1,3 +1,4 @@
+import { revise, revisionTask } from '../model/revision.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -25,7 +26,7 @@ import { checkOperands, needsModel } from '../model/tools.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
 import { createUpdateRetries } from '../model/retry.js';
 import type { ChatMessage } from '../runtime/host.js';
-import type { Result } from '../types.js';
+import type { Bundle, Result } from '../types.js';
 import type { AgentChatInput } from '../../../agent-core/public-api.js';
 
 const source = (file: string) => ts.transpileModule(readFileSync(new URL('../' + file, import.meta.url), 'utf8'), {
@@ -38,10 +39,13 @@ function mounted(task: AgentChatInput, name: string) {
     return JSON.parse(description.slice(description.lastIndexOf('\n\n') + 2));
 }
 
-async function harness() {
-    const f = fixture(), bundle = equipmentExample(); bundle.definition.updates = ['before', 'after'];
-    bundle.definition.actions.forEach(action => {action.stages = ['before'];});
-    bundle.definition.access.filter(entry => entry.direct).forEach(entry => {entry.stages = ['after'];});
+async function harness(bundle?: Bundle) {
+    const f = fixture();
+    if (!bundle) {
+        bundle = equipmentExample(); bundle.definition.updates = ['before', 'after'];
+        bundle.definition.actions.forEach(action => {action.stages = ['before'];});
+        bundle.definition.access.filter(entry => entry.direct).forEach(entry => {entry.stages = ['after'];});
+    }
     accepted(await f.service.enable(bundle));
     let chat: ChatMessage[] = [{ mes: 'opening', name: 'Hero' }], generating = false, prompt = '', selected = true, composer = '';
     let interceptor: (...args: unknown[]) => Promise<void>;
@@ -59,11 +63,11 @@ async function harness() {
         toolCalls: [{ name: 'write', arguments: JSON.stringify({ state: [{ action: 'unequip', params: {} }] }) }] });
     const env = {
         getContext: ctx, latestUserIndex, digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, beforeProsePrompt, captureReplyVersion,
-        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, needsModel, checkOperands, TOOL_ARGUMENTS_INVALID,
+        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, needsModel, checkOperands, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
         AbortController, setTimeout, structuredClone, Promise, isGenerating: () => generating, inGroup: () => false,
         document: { getElementById: () => ({ value: composer }) },
         state3Selected: () => selected, passageText: (text: string) => text, exposeVariableReads: () => () => {},
-        readSettings: () => ({ auto: false, source: 'main' }), SUBMIT_TOOL: 'write',
+        variableModel: async () => ({ modelId: 'm', label: 'main' }), SUBMIT_TOOL: 'write',
         captureContext: async (_ctx: unknown, target: { message: ChatMessage }) => {
             assert.equal(generating, false); captures.push(target.message.mes!);
             return { messages: [{ role: target.message.is_user ? 'user' : 'assistant', content: target.message.mes }] };
@@ -155,6 +159,7 @@ test('model boundary classifies arbitrary provider codes and session setup failu
         Object.assign(new Error('Connection error.'), { code: 'AGENT_REQUEST_FAILED' }),
         Object.assign(new Error('Invalid API key'), { code: 'invalid_api_key', status: 401 }),
         Object.assign(new Error('quota exhausted'), { code: 'insufficient_quota', status: 429 }),
+        Object.assign(new Error('account exhausted'), { code: 'insufficient_user_quota', status: 429 }),
         new Error('Failed to fetch'),
     ];
     for (const stage of ['before', 'after'] as const) {
@@ -166,7 +171,7 @@ test('model boundary classifies arbitrary provider codes and session setup failu
             h.answer(() => {throw error;});
             const result = await h.updater.update({ stage, index: h.chat().length - 1 });
             assert.equal(result.ok, false);
-            assert.deepEqual(result.diagnostics[0], { code: 'model-request', cause: diagnostic(error) });
+            assert.deepEqual(result.diagnostics[0], { code: 'model-request', api: 'main', cause: diagnostic(error) });
             assert.deepEqual(h.f.saved(), start);
             assert.equal(h.requests.length, 1);
             assert.equal(h.disposedSessions(), 1);
@@ -180,7 +185,7 @@ test('model boundary classifies arbitrary provider codes and session setup failu
         const start = h.f.saved();
         const result = await h.updater.update({ stage, index: h.chat().length - 1 });
         assert.equal(result.ok, false);
-        assert.deepEqual(result.diagnostics[0], { code: 'model-request', cause: diagnostic(error) });
+        assert.deepEqual(result.diagnostics[0], { code: 'model-request', api: 'main', cause: diagnostic(error) });
         assert.deepEqual(h.f.saved(), start);
         assert.equal(h.requests.length, 0);
         assert.equal(h.disposedSessions(), 0);
@@ -188,17 +193,40 @@ test('model boundary classifies arbitrary provider codes and session setup failu
     }
 });
 
-// An unknown delivery outcome must never buy a second request (duplicate billing).
-test('lost acknowledgements stop automatic billing after a single send', async t => {
-    for (const error of [{ code: 'ECONNRESET' }, { code: 'ETIMEDOUT' }, { status: 408 }, { status: 503 }, { status: 504 }]) {
+// Retry only the outstanding API turn. A recovered reply applies once; exhausting
+// the limit keeps the last error and writes nothing (lost or duplicated progress).
+test('transport failures use the assistant retry policy without replaying the settlement', async t => {
+    for (const error of [{ code: 'ECONNRESET' }, { code: 'ETIMEDOUT' }, { status: 408 }, { status: 500 }, { status: 503 }, { status: 504 }]) {
         const h = await harness(); t.after(() => h.dispose());
         h.append({ mes: 'Completed passage' });
-        h.answer(() => {throw { ...error, headers: { 'retry-after-ms': '1' } };});
+        h.answer(() => {
+            if (h.requests.length === 4 && error.status !== 504) {
+                return { completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[{"op":"inc","path":["hero","health"],"delta":-1}]}' }] };
+            }
+            throw { ...error, message: 'failure ' + h.requests.length, headers: { 'retry-after-ms': '1' } };
+        });
         const result = await h.updater.update({ index: 1 });
-        assert.equal(result.diagnostics[0]?.code, 'model-delivery-unknown');
-        assert.equal(h.requests.length, 1);
-        assert.equal(h.f.saved().records[1].entries.length, 0);
+        assert.equal(h.requests.length, 4);
+        assert.equal(result.ok, error.status !== 504);
+        assert.equal(h.f.saved().records[1].entries.length, result.ok ? 1 : 0);
+        if (!result.ok) {
+            assert.equal(result.diagnostics[0].api, 'main');
+            assert.equal((result.diagnostics[0].cause as { message: string }).message, 'failure 4');
+        }
     }
+});
+
+// Ignoring a long provider cooldown wastes requests and hides the actual failure.
+test('server wait beyond the assistant limit stops immediately and keeps the original diagnostic', async t => {
+    const h = await harness(); t.after(() => h.dispose());
+    h.append({ mes: 'Completed passage' });
+    const error = Object.assign(new Error('overloaded'), { status: 503, headers: { 'retry-after': '60' } });
+    h.answer(() => {throw error;});
+    const result = await h.updater.update({ index: 1 });
+    assert.equal(h.requests.length, 1);
+    assert.equal(result.diagnostics[0].retryAfterMs, 60000);
+    assert.deepEqual(result.diagnostics[0].cause, diagnostic(error));
+    assert.equal(h.f.saved().records[1].entries.length, 0);
 });
 
 // Mixed failures share one budget. A valid empty write ends it immediately;
@@ -339,6 +367,40 @@ test('F7: before and after carry precise correction results and bound repeated i
         assert.equal(h.requests.length, 4);
         assert.deepEqual(h.f.saved(), saved); assert.deepEqual(h.f.counts(), counts);
         h.dispose();
+    }
+});
+
+// A wrong target or duplicate join rejects the full batch; only a corrected replacement can save.
+test('model retries unknown members and duplicate joins using the exact scoped diagnostic', async t => {
+    for (const [invalid, code, path] of [
+        [{ action: 'equip', params: { who: { scope: 'team', key: 'missing' } } }, 'target-missing-member', ['party', 'missing']],
+        [{ action: 'join', params: { id: '甲', member: { amulet: true } } }, 'target-exists', ['party', '甲']],
+    ] as const) {
+        const definition = JSON.parse(readFileSync(new URL('../skill/references/examples/party/variables/definition.json', import.meta.url), 'utf8'));
+        const h = await harness({ definition, functions: {} }); t.after(() => h.dispose());
+        h.append({ mes: 'A new member joins.', name: 'Hero' });
+        const saved = h.f.saved(), counts = h.f.counts();
+        const valid = { action: 'join', params: { id: 'new', member: { amulet: true } } };
+        const batch = [valid, invalid];
+        h.answer(() => {
+            if (h.requests.length === 2) {
+                assert.deepEqual(h.f.saved(), saved); assert.deepEqual(h.f.counts(), counts);
+                const content = String(h.requests[1].messages.at(-1)!.content);
+                const report = JSON.parse(content.split('\n\n').at(-1)!);
+                const items = report.errors[0].items;
+                assert.deepEqual(items.map((entry: { item: unknown }) => entry.item), batch);
+                assert.deepEqual(items.map((entry: { status: string }) => entry.status), ['passed', 'rejected']);
+                assert.equal(items[1].diagnostics[0].code, code);
+                assert.deepEqual(items[1].diagnostics[0].path, path);
+            }
+            return { completion: 'complete', toolCalls: [{ name: 'write',
+                arguments: JSON.stringify({ state: h.requests.length === 1 ? batch : [valid] }) }] };
+        });
+        const result = accepted(await h.updater.update({ index: 1, stage: 'after' }));
+        assert.deepEqual(result.actions.map(({ id }) => id), ['join']);
+        assert.equal(h.requests.length, 2);
+        assert.equal(h.f.counts().saves, counts.saves + 1);
+        assert.equal(h.f.saved().records[1].entries.length, 1);
     }
 });
 
@@ -601,6 +663,29 @@ test('B10: actions without net changes and empty submissions with rule changes b
         assert.deepEqual(JSON.parse(h.prose.at(-1)!.prompt.split('\n').slice(1).join('\n')), result);
         assert.equal(h.requests.length, 1);
     }
+});
+
+// Prose and the after updater must both receive the real cost, even when manual edits cancel the whole floor.
+test('panel edits outside a before action are not attributed to it after reload', async t => {
+    const h = await harness(); t.after(() => h.dispose());
+    const bundle = h.f.saved().card;
+    bundle.definition.access.filter(entry => entry.direct).forEach(entry => {entry.stages = ['before', 'after'];});
+    h.f.setCard(bundle);
+    h.append({ is_user: true, mes: 'Take one damage.', name: 'Player' });
+    const path = ['hero', 'health'];
+    await h.f.service.editPanel(1, [{ path, value: 35 }]);
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write',
+        arguments: JSON.stringify({ state: [{ op: 'inc', path, delta: -1 }] }) }] }));
+    accepted(await h.updater.update({ index: 1, stage: 'before' }));
+    await h.f.service.editPanel(1, [{ path, value: 80 }]);
+    h.reopen(); await h.generate('regenerate');
+    const outcome = JSON.parse(h.prose.at(-1)!.prompt.split('\n').slice(1).join('\n'));
+    assert.deepEqual(outcome.changes, [{ path, before: 35, after: 34, removed: false }]);
+    h.append({ mes: 'One hit landed.', name: 'Hero' });
+    h.answer(() => ({ completion: 'complete', toolCalls: [{ name: 'write', arguments: '{"state":[],"noChangeReason":"No new changes."}' }] }));
+    accepted(await h.updater.update({ stage: 'after', index: 2 }));
+    assert.deepEqual(mounted(h.requests[1], 'read_manuscript').beforeUpdate, outcome);
+    assert.equal(mounted(h.requests[1], 'read_writing_guide').state.hero.health, 80);
 });
 
 // B11: accepted before actions retain their executed parameters in prose and

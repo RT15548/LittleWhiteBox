@@ -2,13 +2,12 @@
 
 ## Choose the position by its job
 
-Simple story-driven edits use `access.direct`; complete consequences use actions. A pure reusable formula goes in `functions`. The extension positions are optional:
+Start with [the event and its consequences](<../SKILL.md#who-submits-an-event-and-what-settles-it>). A function can express a complex calculation for a single action. Choose an extension by when the missing information or result is needed:
 
-- Facts needed only to calculate an already chosen submission belong in prepare, including dice. If the model must inspect a result before deciding what to submit, use a tool, for example reading current prices before selecting goods to sell.
-- State, rules and the current passage are already in the model request. A tool that returns those same values adds cost without new information.
-- A simple consequence expressible as an action effect stays in that action. Calculate is for a batch-level algorithm that needs the completed candidate state, such as integrating an existing pure combat routine.
-- A story fact recorded alongside the final submission uses a direct field. It needs neither a tool call nor a script.
-- Sound, animation and other new-settlement effects use committed. A before-stage committed script runs before prose is generated; it cannot voice prose that does not yet exist. Reading completed prose belongs to the after stage or the host's actual generation-completed facility.
+- **Before the model chooses:** a tool can look up a market price the model needs to decide what to sell. The request already includes state, rules and the passage.
+- **After the model chooses:** prepare obtains facts such as dice for the submitted batch. If the sale must honor the price the model saw, match the successful lookup in `run.tools` by name and input and pass its result through preparation. A second lookup could return a different price.
+- **After all ordinary operations:** calculate can use the combined result, for example to run a combat routine across the whole group. A cost already charged by an action or a reward already granted by an action trigger is part of that result. Calculate can edit the same field again; it does not replay action triggers.
+- **After publication:** committed can play a sound or animation. A before-stage committed script runs before prose exists. Reading completed prose belongs to the after stage or the host's generation-completed facility.
 
 | Job | Declaration | Source |
 | --- | --- | --- |
@@ -30,15 +29,15 @@ Tools, prepare and committed files contain an async JavaScript **function body**
 - `run.rules`, `run.target`, `run.text`, `run.stage`, `run.signal`: card definition, target `{floor,swipeId}`, target passage, optional update stage and cancellation signal.
 - `run.prepared`: prepared JSON or null; `run.tools`: successful tool calls as `{name,input,output}` entries.
 - `ctx` and `getContext()`: the real SillyTavern context. Host globals such as `window` and `document` are available.
-- `run.apply(operations)`, in committed code: start a separate checked settlement on the same target, inheriting the current stage and cancellation. Await it and check its returned `ok`. It runs preparation and calculation, but does not invoke committed again. In a single-entry test it is a draft trial instead (see below).
+- `run.apply(operations)` in committed code: submit a separate follow-up event on the same target, inheriting the current stage and cancellation. Await it and check its returned `ok`. It runs preparation and calculation again when enabled, without invoking committed again. Failure leaves the first settlement in place. Keep costs and rewards that must succeed together in the original batch. In a single-entry test the follow-up is a draft trial (see below).
 
 Query the actual installed interface before calling another plugin or global task. Use the assistant's API search/inspection tools and inspect the owner's source when needed. The card may call a documented public global supplied by that owner; it does not acquire ownership of that plugin/task's lifetime. Report a missing required interface as an error. Return JSON; a body with no return yields null.
 
-Code executes with the player's authority after confirmation. Use `run.signal` for cancellable network requests. Cancellation is checked at every await; the target and cancellation are checked again before the returned value is accepted. Host operations that already happened are not undone. Managed variable changes belong in a settlement; committed code uses `run.apply` for a follow-up batch while the current update is finishing. Other callers use `st.state3.apply` or `window.LWB_StateV3.apply`.
+Code executes with the player's authority after confirmation. Use `run.signal` for cancellable network requests. Cancellation is checked at every await; the target and cancellation are checked again before the returned value is accepted. A rejected batch cannot undo a host operation already performed by a tool or prepare. Use them to read external facts and reserve success feedback for committed. Card panels and tasks submit variable changes through `window.LWB_StateV3.apply`; the assistant uses `st.state3.apply`.
 
 ## Preparation and calculation
 
-Prepare runs after the first structurally valid submission. Correction and local calculation retry reuse the successful prepared value. A deliberate new update starts a new run. Tool results and prepared data are temporary, not saved in message history.
+Prepare runs once after the first structurally valid submission. Keep facts independent of the current choice: prepare the price table, then let an action function select a price using the submitted item ID. A revised submission and a local calculation retry share the same facts. Referencing `input` in prepare binds the result to the whole submission. Changing that submission, or adding a successful tool result when prepare depends on `run.tools`, stops the update with `prepared-stale`. A deliberate new update starts a new run. Tool results and prepared data are temporary.
 
 An action expression `{ "prepared": ["roll"] }` reads the prepared object's roll. It can be used in action conversions, requirements and effects, or passed as a function argument. Derived rules, corrections, triggers and constraints read durable game state. When prose needs a fact again after regeneration, copy it into an action parameter through `conversions`, as the example does, or into real game state. The model's before-stage record retains converted action parameters; ordinary API settlements record only action ids.
 
@@ -48,15 +47,17 @@ Ordinary operations and action-level triggers finish first. Calculate edits then
 
 ## Model turns and testing
 
-The updater supplies context, starting state, rules and the enabled stage's tools. A stage with no direct write scope, action or custom tool runs locally with an empty operations array, including normal calculations and scripts.
+For [stages that use the model](<../SKILL.md#when-each-result-becomes-known>), the updater supplies context, starting state, rules and the tools available in that stage.
 
 Custom tools can be called five times per stage across all retries. A batch exceeding this limit fails with `extension-limit` before running any of its tools. Tool results continue the same conversation. A custom tool and write in one batch execute neither. The four platform handoff receipts are already supplied; repeating them alone uses the correction budget, and repeating them alongside a single write leaves that write to be checked.
 
 Temporary request failures, transport fallbacks and rejected submissions share three additional model attempts, including at most two retries for explicit refusal. A valid before-stage action that still fails its precondition after correction is reported as rejected to the story.
 
-An empty write or a batch of direct edits that all leave values unchanged needs a nonblank top-level `noChangeReason`. This explanation belongs to the live result only. Scripts and the public API receive just the operations array. A corrected write replaces the entire rejected batch and follows the same card rules as the first write.
+For ordinary updates, an empty write or a batch of direct edits that all leave values unchanged needs a nonblank top-level `noChangeReason`. This explanation belongs to the live result only. Scripts and the public API receive just the operations array. After a rejection with item feedback the updater can revise individual items or replace the draft. The complete batch is validated again from its original starting state.
 
-`checkDraft` and `tryDefinition` ([signatures](<../SKILL.md#how-to-check-the-actual-draft>)) are pure trials. `preview(input,{prepared})` uses the chat's saved rules and changes no variables, history or `lastResult()`. Supply simulated preparation explicitly. Use the returned state for the next trial. These calls do not ask the host for data or run committed feedback.
+Player-requested correction uses the selected reply's receipts. The model submits brief `findings` first, then `state`. An empty array reports findings only. A proposal runs the ordinary after-stage settlement starting from current values, including for `before`. Confirmation appends the approved result to that reply and runs committed feedback. Undoing the latest correction also removes its consecutive `run.apply` changes. Findings stay in the preview.
+
+`checkDraft` and `tryDefinition` ([signatures](<api.md#checking-the-actual-draft>)) are pure trials. `preview(input,{prepared})` uses the chat's saved rules and changes no variables, history or `lastResult()`. Supply simulated preparation explicitly. Use the returned state for the next trial. These calls do not ask the host for data or run committed feedback.
 
 Actual submissions obtain preparation from the card's enabled prepare script. Passing `prepared` to a real commit is rejected. An action that references prepared data requires an enabled prepare script at check/save time.
 

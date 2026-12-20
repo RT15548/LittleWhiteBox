@@ -7,8 +7,7 @@ const ACTIONS = Object.freeze({ ...UPDATE_BUTTONS, details: UPDATE_BUTTONS.resul
 export const COPY = Object.freeze({
     ...ACTIONS,
     title: '变量 2.0', resultTitle: '变量更新结果',
-    close: '关闭', source: AGENT_API_COPY.execution, pluginUpdate: '插件更新', auto: '回复后自动更新',
-    sources: AGENT_API_LABELS,
+    close: '关闭', pluginUpdate: '插件更新', auto: '回复后自动更新',
     noChat: '请先进入角色卡', noReply: '请先生成一条 AI 回复',
     enable: '请在变量控制中启用变量管理，并选择 2.0',
     unavailable: '请先启用并配置 Agent API',
@@ -31,4 +30,3 @@ export const COPY = Object.freeze({
     failedSave: '变量状态保存失败，请重试保存，不要重复更新',
     saveUnconfirmed: '未能确认这次变量更新已保存到酒馆', initialValue: '初始值',
 });
-import { AGENT_API_LABELS, AGENT_API_COPY } from '../../agent-core/api-roles.js';

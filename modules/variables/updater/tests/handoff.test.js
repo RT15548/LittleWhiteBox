@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as agentCore from '../../../agent-core/browser-entry.js';
+import { AGENT_SETTINGS_CONFIG_VERSION } from '../../../agent-core/config.js';
 import { createPublicAgentApi } from '../../../agent-core/public-api.js';
 import { scanAssistantText, decodeTextToolCalls } from '../../../agent-core/adapters/text-tool-protocol.js';
 import { APPROVAL, buildUpdateTask, GUIDE_RESULT, HANDOFF, MANUSCRIPT_RESULT, REQUIREMENTS_RESULT, WORK_REQUIREMENTS } from '../handoff.js';
@@ -18,7 +19,7 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
         t.mock.method(globalThis, 'fetch', async (input, init) => {
             const request = new Request(input, init);
             assert.equal(new URL(request.url).hostname, 'offline.invalid');
-            requests.push(await request.json());
+            requests.push({ url: request.url, body: await request.json() });
             const args = { state: provider === 'openai-responses' ? { ops: [] } : submitted };
             const body = provider === 'google'
                 ? { candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: HANDOFF.write, args } }] }, finishReason: 'STOP' }] }
@@ -32,13 +33,12 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
                 } }] } : {}) }, finish_reason: toolMode === 'native' ? 'tool_calls' : 'stop' }] };
             return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
         });
-        const config = { provider, model: 'offline-model', apiKey: 'offline-fixture',
-            baseUrl: 'https://offline.invalid', toolMode, maxTokens: 256 };
-        const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'offline', presets: { offline: config },
-            delegatePresetName: 'offline', logisticsPresetName: 'offline' });
+        const models = ['a', 'b', 'c'].map(id => ({ id, model: 'offline-' + id, toolMode, maxTokens: 256 }));
+        const settings = agentCore.normalizeAgentSettings({ configVersion: AGENT_SETTINGS_CONFIG_VERSION, mainModelId: models[0].id,
+            services: [{ id: 'offline', name: 'Offline', provider, apiKey: 'offline-fixture', baseUrl: 'https://offline.invalid', models }] });
         const { api } = createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: () => agentCore });
-        for (const source of ['main', 'delegate', 'logistics']) {
-            const session = await api.openSession({ api: source });
+        for (const { id, model } of (await api.getStatus()).models) {
+            const session = await api.openSession({ modelId: id });
             try {
                 const task = buildUpdateTask(material, getStateInputSchema());
                 assert.equal(task.toolChoice, 'auto');
@@ -53,7 +53,9 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
                 assert.throws(() => parseSubmission({ ...response, completion: 'incomplete' }));
                 assert.throws(() => parseSubmission({ ...response, truncated: true }));
                 assert.deepEqual(task, before);
-                const sent = requests.at(-1);
+                const { body: sent, url } = requests.at(-1);
+                if (provider === 'google') assert.ok(new URL(url).pathname.includes('/models/' + model + ':'));
+                else assert.equal(sent.model, model);
                 const names = [HANDOFF.manuscript, HANDOFF.guide, HANDOFF.requirements, HANDOFF.approval];
                 if (provider === 'google') {
                     assert.equal(sent.toolConfig.functionCallingConfig.mode, 'AUTO');
@@ -88,6 +90,6 @@ for (const [provider, toolMode] of [['openai-compatible', 'native'], ['openai-co
                 }
             } finally { session.dispose(); }
         }
-        assert.equal(requests.length, 3);
+        assert.equal(requests.length, models.length);
     });
 }

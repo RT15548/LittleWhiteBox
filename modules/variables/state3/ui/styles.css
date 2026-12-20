@@ -17,6 +17,13 @@
 .lwb-state3-consent details{margin-bottom:16px}
 .lwb-state3-dialog label{display:block;margin:12px 0}
 .lwb-state3-dialog .lwb-state3-check{display:flex;gap:8px;align-items:center}
+.lwb-state3-review{width:min(620px,94vw)}
+.lwb-state3-review label[hidden],.lwb-state3-review output:empty{display:none}
+.lwb-state3-review textarea{resize:vertical;font:inherit}
+.lwb-state3-review .lwb-state3-actions{justify-content:flex-end;margin-top:16px}
+.lwb-state3-review output{overflow-wrap:anywhere;line-height:1.5}
+.lwb-state3-review output strong{display:block;margin-bottom:6px}
+.lwb-state3-review .lwb-state3-change{padding:6px 0;overflow-wrap:anywhere}
 .lwb-state3-dialog section>h3{font-size:16px;margin:0 0 8px}
 .lwb-state3-dialog main>section+section{margin-top:20px}
 .lwb-state3-intro,.lwb-state3-intro p{line-height:1.7;margin:0 0 10px}
@@ -43,6 +50,7 @@
 .lwb-state3-result-dialog[open]{display:flex;flex-direction:column}
 .lwb-state3-result-dialog header{padding:16px 20px;margin:0;border-bottom:1px solid var(--SmartThemeBorderColor,#666);flex:none}
 .lwb-state3-result-dialog main{overflow:auto;padding:0 20px 16px;min-height:0}
+.lwb-state3-result-dialog main p{white-space:pre-wrap;overflow-wrap:anywhere}
 .lwb-state3-result-dialog main h3{display:none}
 .lwb-state3-result-dialog output{padding:0 20px 12px;margin:0;flex:none}
 .lwb-state3-result-dialog output:empty{padding:0}

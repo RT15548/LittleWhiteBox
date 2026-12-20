@@ -1,6 +1,5 @@
-// One week, settled in one place: sessions, slips, departures, rent and standing.
-// Interviews refresh after the week's rewards, through the cross-week trigger.
-// Every roll comes from the prepared dice in a fixed order, so recomputation gives the same week.
+// The same starting state and prepared dice give the same weekly result.
+// Range corrections and the reward and interview triggers run outside this function.
 ([club, dice]) => {
   let next = 0;
   const roll = () => dice[next++ % dice.length];
@@ -10,11 +9,10 @@
   const week = { week: club.week, rooms: {}, roomMembers: {}, gains: {}, graduated: [], quit: [], incidents: [], income: 0, rent: 2000 };
   let held = 0, idle = 0, erupted = 0;
   for (const room of ['一号室', '二号室', '三号室']) {
-    // Membership and pair relations come from the derived rooms, so the matching rule lives in room_report only.
-    const { members: names, pairs } = club.rooms[room];
+    const { members: names, open, pairs } = club.rooms[room];
     week.roomMembers[room] = [...names];
     if (!names.length) { week.rooms[room] = '空'; continue; }
-    if (names.length < 3) {
+    if (!open) {
       idle++;
       week.rooms[room] = '人数不足';
       for (const name of names) {
@@ -54,11 +52,9 @@
   incidents.push(...week.incidents);
   const reputation = club.reputation + 2 * held + 5 * week.graduated.length - 3 * idle - 5 * erupted;
   const exposure = club.exposure + 10 * openBefore + 5 * week.incidents.length - (incidents.some(item => item.open) ? 0 : 5);
-  const boundedReputation = Math.max(0, Math.min(100, reputation));
   return { ...club, members, incidents,
     week: club.week + 1,
     funds: club.funds + week.income - week.rent,
-    reputation: boundedReputation,
-    exposure: Math.max(0, Math.min(100, exposure)),
+    reputation, exposure,
     lastWeek: week };
 }

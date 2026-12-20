@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { collectSourceFiles } from './workspace-files.mjs';
+import { collectSourceFiles, gitChanges } from './workspace-files.mjs';
 
 const extensions = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.tsx', '.vue']);
 const typed = /\.[cm]?tsx?$/;
@@ -56,16 +55,6 @@ export function typescriptTests(tests, graph) {
         }
     }
     return tests.filter(file => needs.has(file));
-}
-
-export function gitChanges(root) {
-    const read = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
-    // --no-renames retains both sides of moves; deleted source still selects its owner.
-    return [...new Set([
-        ...read(['diff', '--name-only', '--no-renames', '-z']),
-        ...read(['diff', '--cached', '--name-only', '--no-renames', '-z']),
-        ...read(['ls-files', '--others', '--exclude-standard', '-z']),
-    ])];
 }
 
 export function selectTests(root, tests, scopes, { changes, graph } = {}) {

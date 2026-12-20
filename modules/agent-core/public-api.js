@@ -1,5 +1,6 @@
 import { NATIVE_SIMPLE, resolveActiveProviderConfig } from './provider-resolution.js';
-import { AGENT_API_ROLES, isAgentApiRole, rolePreset } from './api-roles.js';
+import { findModel } from './models.js';
+import { normalizeAgentSettings } from './config.js';
 import { vertexSecrets } from './vertex-config.js';
 import { buildProviderAssistantToolCallMessage, buildProviderToolResultMessage, resolveResultToolCalls } from './runtime/protocol.js';
 import { isWebConfigured, resolveWebProvider } from './web/settings.js';
@@ -8,6 +9,7 @@ import { buildWebSearchToolResult, getWebFetchToolDefinition, getWebSearchToolDe
 import { getToolResultReadDefinition, withPagedToolResult } from './runtime/tool-result-contract.js';
 import { createWebResults } from './runtime/web-results.js';
 import { takeModelAttempt } from './runtime/model-retry.js';
+import { redactProviderText } from './runtime/provider-error.js';
 
 // References are local to a module lifetime and a single owning session, not reusable IDs.
 const webReferenceScope = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -20,8 +22,6 @@ const ERRORS = Object.freeze({
     AGENT_SESSION_DISPOSED: 'The session is closed.',
     AGENT_SESSION_BUSY: 'The session already has a request in progress.',
     AGENT_INVALID_INPUT: 'Invalid public Agent API input.',
-    AGENT_DELEGATE_NOT_CONFIGURED: 'The delegate API is not configured.',
-    AGENT_LOGISTICS_NOT_CONFIGURED: 'The logistics API is not configured.',
     AGENT_NOT_CONFIGURED: 'The selected API has no model configured.',
     AGENT_REQUEST_FAILED: 'The Agent request failed.',
 });
@@ -155,20 +155,11 @@ function collectSecrets(value, secrets, seen = new Set()) {
     }
 }
 
-function redact(text, secrets) {
-    let result = text;
-    const values = [...secrets].flatMap(secret => [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]);
-    for (const secret of [...new Set(values)].sort((left, right) => right.length - left.length)) {
-        result = result.split(secret).join('[redacted]');
-    }
-    return result;
-}
-
 function publicError(error, secrets) {
     const rawCode = typeof error?.code === 'string' ? error.code : '';
-    const safeCode = redact(rawCode, secrets);
+    const safeCode = redactProviderText(rawCode, secrets);
     const code = /^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(safeCode) ? safeCode : 'AGENT_REQUEST_FAILED';
-    const message = redact(typeof error?.message === 'string' ? error.message : ERRORS.AGENT_REQUEST_FAILED, secrets);
+    const message = redactProviderText(typeof error?.message === 'string' ? error.message : ERRORS.AGENT_REQUEST_FAILED, secrets);
     const result = failure(code, message);
     const status = error?.status ?? error?.httpStatus;
     if (Number.isInteger(status) && status >= 100 && status <= 599) result.status = status;
@@ -266,7 +257,7 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
 
     async function readSettings(op, secrets) {
         op.check();
-        const settings = await op.wait(loadSettings);
+        const settings = normalizeAgentSettings(await op.wait(loadSettings));
         collectSecrets(settings, secrets);
         return settings;
     }
@@ -281,38 +272,38 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
         const op = operation([], true);
         try {
             const settings = await readSettings(op, secrets);
-            const apis = Object.fromEntries(AGENT_API_ROLES.map(({ value: role }) => {
-                const preset = rolePreset(settings, role);
-                const config = preset?.model.trim() ? resolveActiveProviderConfig(settings, { role }) : null;
-                return [role, { configured: !!config, provider: preset?.provider || '', model: preset?.model || '',
-                    ...(config ? simpleNativeCapability(config) : {}) }];
-            }));
+            const models = settings.services.flatMap(service => service.models.filter(item => item.model).map(item => ({
+                id: item.id, model: item.model, displayName: item.displayName || item.model,
+                service: service.name, provider: service.provider,
+            })));
+            const main = models.find(model => model.id === settings.mainModelId);
             op.check();
             return {
                 enabled: enabled(),
-                ...apis,
+                main: { configured: !!main, provider: main?.provider ?? '', model: main?.model ?? '', id: main?.id ?? '',
+                    ...(main ? simpleNativeCapability(resolveActiveProviderConfig(settings)) : {}) },
+                models,
                 web: { configured: isWebConfigured(settings), provider: resolveWebProvider(settings).id },
             };
         } catch (error) { throw publicError(error, secrets); }
         finally { op.finish(); }
     }
 
-    function sessionConfig(settings, role = 'main') {
-        if (!rolePreset(settings, role)?.model.trim()) throw failure(role === 'delegate' ? 'AGENT_DELEGATE_NOT_CONFIGURED'
-            : role === 'logistics' ? 'AGENT_LOGISTICS_NOT_CONFIGURED' : 'AGENT_NOT_CONFIGURED');
-        return resolveActiveProviderConfig(settings, { role });
+    function sessionConfig(settings, modelId) {
+        if (!findModel(settings, modelId ?? settings.mainModelId)) throw failure('AGENT_NOT_CONFIGURED');
+        return resolveActiveProviderConfig(settings, { modelId });
     }
 
     async function previewWireTools(input, options = {}) {
         const secrets = new Set();
         let op;
         try {
-            validateOptions(options, ['api', 'signal']);
-            requireInput(options.api === undefined || isAgentApiRole(options.api));
+            validateOptions(options, ['modelId', 'signal']);
+            requireInput(options.modelId === undefined || (typeof options.modelId === 'string' && options.modelId.trim() !== ''));
             validateSignal(options.signal);
             op = operation([options.signal], true);
             const settings = await readSettings(op, secrets);
-            const config = sessionConfig(settings, options.api);
+            const config = sessionConfig(settings, options.modelId);
             if (config.toolMode !== NATIVE_SIMPLE) return undefined;
             const task = validateChat(input);
             if (!task.tools.length) return undefined;
@@ -327,13 +318,13 @@ export function createPublicAgentApi({ isEnabled, loadSettings, loadCore }) {
         const secrets = new Set();
         let op;
         try {
-            validateOptions(options, ['api', 'signal']);
-            requireInput(options.api === undefined || isAgentApiRole(options.api));
+            validateOptions(options, ['modelId', 'signal']);
+            requireInput(options.modelId === undefined || (typeof options.modelId === 'string' && options.modelId.trim() !== ''));
             validateSignal(options.signal);
             op = operation([options.signal]);
             op.check();
             const settings = await readSettings(op, secrets);
-            const resolved = sessionConfig(settings, options.api);
+            const resolved = sessionConfig(settings, options.modelId);
             collectSecrets(resolved, secrets);
             // Resolution may contain undefined temperature; JSON snapshots retain its omission.
             const config = JSON.parse(JSON.stringify(resolved));

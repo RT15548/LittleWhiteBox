@@ -1,11 +1,10 @@
-import { rolePreset } from '../../../agent-core/api-roles.js';
 import { normalizeAgentConfig } from '../../../agent-core/config.js';
 import { resolveActiveProviderConfig } from '../../../agent-core/provider-config.js';
 import { getProviderLabel } from '../../../agent-core/provider-resolution.js';
 import { vertexConfigFields, type normalizeVertexConfig } from '../../../agent-core/vertex-config.js';
 
 export type XbTavernProviderRole = 'main' | 'delegate';
-export const TAVERN_DELEGATE_REQUIRED_MESSAGE = '请先配置分身模型。';
+export const TAVERN_DELEGATE_REQUIRED_MESSAGE = '请先配置后台维护模型。';
 
 export interface XbTavernProviderResolveOptions {
     role?: XbTavernProviderRole;
@@ -30,7 +29,10 @@ export interface XbTavernResolvedProvider {
     model: string;
     apiKey: string;
     vertex?: ReturnType<typeof normalizeVertexConfig>;
-    temperature: number;
+    temperature?: number;
+    sampling?: Record<string, unknown>;
+    responsesInstructionRole?: string;
+    contextWindow?: number;
     maxTokens: number | null;
     timeoutMs: number;
     toolMode: string;
@@ -52,9 +54,13 @@ export function resolveXbTavernProviderConfig(
 ): XbTavernResolvedProvider {
     const role = options.role === 'delegate' ? 'delegate' : 'main';
     const normalizedAgentConfig = normalizeAgentConfig(agentConfig || {});
-    if (role === 'delegate' && !rolePreset(normalizedAgentConfig, role)?.model.trim()) {
+    const providerConfig = resolveActiveProviderConfig(normalizedAgentConfig, {
+        scope: role === 'delegate' ? 'tavernMaintenance' : 'tavern', allowEmpty: true,
+        timeoutMs: Number(options.timeoutMs) || 15 * 60 * 1000,
+    });
+    if (role === 'delegate' && !providerConfig.model) {
         return {
-            currentPresetName: String(normalizedAgentConfig.delegatePresetName || ''),
+            currentPresetName: '',
             provider: '',
             providerLabel: getXbTavernProviderLabel(''),
             baseUrl: '',
@@ -72,24 +78,18 @@ export function resolveXbTavernProviderConfig(
             },
             readiness: {
                 ok: false,
-                missing: ['分身模型'],
+                missing: ['后台维护模型'],
                 message: TAVERN_DELEGATE_REQUIRED_MESSAGE,
             },
         };
     }
-    const providerConfig = resolveActiveProviderConfig(normalizedAgentConfig, {
-        ...(role === 'delegate' ? { role: 'delegate' as const } : {}),
-        timeoutMs: Number(options.timeoutMs) || 15 * 60 * 1000,
-    });
     const provider = String(providerConfig.provider || '');
     const model = String(providerConfig.model || '').trim();
     const apiKey = String(providerConfig.apiKey || '').trim();
     const missing: string[] = [];
     if (!model) {missing.push('模型');}
     const message = missing.length
-        ? role === 'delegate'
-            ? `请先在 API 配置里配置分身模型：缺少 ${missing.join('、')}`
-            : `请先在 API 配置里选择模型：缺少 ${missing.join('、')}`
+        ? '请先在 API 配置里选择对话模型。'
         : 'API 配置可用';
     return {
         currentPresetName: String(providerConfig.currentPresetName || ''),
@@ -99,7 +99,10 @@ export function resolveXbTavernProviderConfig(
         model,
         apiKey,
         ...vertexConfigFields(provider, providerConfig.vertex),
-        temperature: Number(providerConfig.temperature ?? 1),
+        temperature: providerConfig.temperature,
+        sampling: providerConfig.sampling,
+        responsesInstructionRole: providerConfig.responsesInstructionRole,
+        contextWindow: providerConfig.contextWindow,
         maxTokens: providerConfig.maxTokens === null || providerConfig.maxTokens === undefined
             ? null
             : Number(providerConfig.maxTokens),
@@ -120,7 +123,7 @@ export function assertXbTavernProviderReady(
 ): XbTavernResolvedProvider {
     const resolved = resolveXbTavernProviderConfig(agentConfig, options);
     if (!resolved.readiness.ok) {
-        throw new Error(resolved.readiness.message);
+        throw Object.assign(new Error(resolved.readiness.message), { code: 'tavern_model_required' });
     }
     return resolved;
 }

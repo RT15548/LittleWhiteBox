@@ -453,17 +453,19 @@ test('manual edits keep the normal receipts and pending ranges; clearing chat do
         ? { text: '', toolCalls: [{ id: 'edit', name: 'EditMemory', arguments: JSON.stringify({ edits: [
             { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: '人工指示修正' } },
         ] }) }] }
-        : { text: '已修正指定记忆。' };
+        : { text: '已修正指定记忆。', usage: { prompt_tokens: 5000, prompt_cache_hit_tokens: 4000 } };
     await host.maintenance.chat.send(chatRequest('修改这一条记忆'));
     assert.equal(store().json.facts[0].o, '人工指示修正');
     const snapshot = host.maintenance.chat.snapshot();
     assert.equal(snapshot.turns[0].status, 'completed');
     assert.equal(snapshot.turns[0].saved, 1);
+    assert.equal(snapshot.modelUsage.total.cachedInputTokens, 4000);
     assert.deepEqual(snapshot.ranges.pending, [{ from: 1, to: 24 }]);
     const saved = structuredClone(store());
     const writes = host.writes;
     await host.maintenance.chat.clear(chatRequest());
     assert.equal(host.maintenance.chat.snapshot().turns.length, 0);
+    assert.equal(host.maintenance.chat.snapshot().modelUsage, null);
     assert.deepEqual(store(), saved);
     assert.equal(host.writes, writes);
 });

@@ -82,6 +82,9 @@ uniform vec3 uLight;uniform float uTime,uDim;uniform sampler2D uAtlas;uniform ve
 in vec2 vUV;in float vR,vCoc,vK;in vec3 vC;flat in vec4 vMeta;out vec4 o;
 void main(){
  float r=length(vUV),w=(1.+vCoc)/vR;
+ if(vMeta.z<0.){
+  float glow=exp(-5.*r*r)*vMeta.w;
+  o=vec4(vec3(.46,.68,.89)*glow,glow*.55);return;}
  float body=1.-smoothstep(1.-w,1.+w,r);
  float rc=min(r,.999);vec2 nxy=r>0.?vUV/r*rc:vec2(0);float nz=sqrt(1.-rc*rc);
  vec3 N=normalize(uRight*nxy.x-uUp*nxy.y-uFront*nz),V=-uFront,Rf=reflect(-V,N);
@@ -117,7 +120,7 @@ void main(){
    c+=mix(vec3(.86,.88,.85),col,.25)*min(1.,a*1.2)*vMeta.y*1.25*body*(1.-blur*.7);}}
  float farField=smoothstep(14.,52.,vK);
  c+=vec3(.16,.29,.39)*farField*(rim*body+.08*body);
- float atm=mix(exp(-vK/94.),1.,uDim)*smoothstep(.9,2.4,vK);
+ float atm=mix(max(.80,exp(-vK/94.)),1.,uDim)*smoothstep(.9,2.4,vK);
  float shade=body*(.12+.43*vMeta.y)*min(1.,vMeta.w)*atm;
  o=vec4(c*atm*vMeta.w,shade);}`;
 const PERSON_VS=`

@@ -25,7 +25,7 @@ export function canMaintainMemory(current, enabled, commitState) {
 export async function executeMemoryTask(task, {
     read, enabled, automaticEnabled, filterRules: currentFilterRules, summaryStyle, invalidateRecall, refreshSummary,
     signal, phase = () => {}, mode = 'auto', question, history, shortcut, readMaintenance, graphWriter,
-    onCall, onStream, onContext, onProgress,
+    onCall, onStream, onContext, onProgress, onUsage,
 }) {
     const identity = task.identity ?? read().identity;
     const assertIdentity = () => {
@@ -197,7 +197,7 @@ export async function executeMemoryTask(task, {
             }
             return { ...await readMaintenance(args), ...(saveState ? { saveState } : {}) };
         },
-        readCurrent, onCall, onStream, onContext,
+        readCurrent, onCall, onStream, onContext, onUsage,
         onProgress: progress => { phase('running', progress); onProgress?.(progress); },
         onFinish: save, onRecover: recover,
     });

@@ -87,6 +87,7 @@ export function createStreamingMessageController(deps) {
     /** @param {import('./conversation.js').AgentMessage} message */
     function finalizeStreamingAssistantMessage(message, patch = {}) {
         if (!message) return;
+        if (patch.turnUsage) message.turnUsage = patch.turnUsage;
         updateStreamingAssistantMessage(message, {
             ...patch,
             streaming: false,

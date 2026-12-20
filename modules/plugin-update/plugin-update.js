@@ -10,6 +10,7 @@ const UPDATE_BUTTON_ID = 'littlewhitebox-update-extension';
 const UPDATE_NOTICE_CLASS = 'littlewhitebox-update-text';
 const UPDATE_STYLESHEET_ID = 'littlewhitebox-plugin-update-style';
 const RELOAD_DELAY_MS = 1000;
+const AVAILABLE_NOTICE = '(有可用更新)';
 
 const updateService = createPluginUpdateService({
     extensionFolderId: EXT_FOLDER_ID,
@@ -48,7 +49,7 @@ async function loadReleaseNotes(dialog, signal) {
         const release = await updateService.releaseNotes(availableUpdate, manifest.version, signal);
         if (release) dialog.querySelector('h2').textContent = `小白X ${release.version}`;
         if (!release?.body) {
-            article.textContent = '发现新版本，暂无更新说明。';
+            article.textContent = '暂无更新说明。';
             return;
         }
         const html = new showdown.Converter().makeHtml(release.body);
@@ -61,13 +62,28 @@ async function loadReleaseNotes(dialog, signal) {
             link.rel = 'noopener noreferrer';
         }
     } catch (error) {
-        if (!dialog.open) return;
+        if (!dialog.isConnected) return;
         console.warn('[LittleWhiteBox] 读取更新说明失败', error);
-        article.textContent = '暂时无法读取更新说明，仍可直接更新。';
+        article.textContent = '暂时无法读取更新说明。';
     }
 }
 
-function confirmUpdate() {
+function setUpdateEntry(button, running) {
+    button.title = running ? '查看小白X更新进度' : '查看小白X更新说明';
+    button.setAttribute('aria-label', button.title);
+    button.firstElementChild.className = running
+        ? 'fa-solid fa-spinner fa-spin fa-fw'
+        : 'fa-solid fa-cloud-arrow-down fa-fw';
+    const notice = document.querySelector(`.${UPDATE_NOTICE_CLASS}`);
+    if (notice) notice.textContent = running ? '(更新中…)' : AVAILABLE_NOTICE;
+}
+
+function showUpdateDialog(button) {
+    const existing = document.querySelector('.lwb-update-dialog');
+    if (existing) {
+        existing.showModal();
+        return;
+    }
     const dialog = document.createElement('dialog');
     dialog.className = 'lwb-update-dialog';
     dialog.setAttribute('aria-labelledby', 'lwb-update-title');
@@ -78,49 +94,73 @@ function confirmUpdate() {
             <button type="button" aria-label="关闭"><i class="fa-solid fa-xmark"></i></button>
         </header>
         <article aria-live="polite" tabindex="0">正在读取更新说明…</article>
-        <form method="dialog">
-            <button value="later">稍后再说</button>
-            <button value="install"><i class="fa-solid fa-cloud-arrow-down"></i> 立即更新</button>
-        </form>`;
+        <footer>
+            <div id="lwb-update-status" role="status" tabindex="-1"></div>
+            <progress aria-labelledby="lwb-update-status" hidden></progress>
+            <button type="button" value="later">稍后再说</button>
+            <button type="button" value="install"><i class="fa-solid fa-cloud-arrow-down"></i> 立即更新</button>
+        </footer>`;
+    const close = dialog.querySelector('header button');
+    const later = dialog.querySelector('button[value="later"]');
+    const install = dialog.querySelector('button[value="install"]');
+    const status = dialog.querySelector('[role="status"]');
+    const progress = dialog.querySelector('progress');
     dialog.querySelector('header span').textContent = `当前版本 ${manifest.version}`;
-    dialog.querySelector('header button').addEventListener('click', () => dialog.close());
+    close.addEventListener('click', () => dialog.close());
+    later.addEventListener('click', () => dialog.close());
+    install.addEventListener('click', () => observeBackgroundTask(runUpdate(), { operation: '更新小白X' }));
     document.body.append(dialog);
     dialog.showModal();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     observeBackgroundTask(loadReleaseNotes(dialog, controller.signal), { operation: '读取更新说明' });
-    return new Promise(resolve => {
-        dialog.addEventListener('close', () => {
-            clearTimeout(timeout);
-            controller.abort();
-            dialog.remove();
-            resolve(dialog.returnValue === 'install');
-        }, { once: true });
-    });
-}
+    dialog.addEventListener('close', removeIfIdle);
 
-async function handleUpdateClick(button) {
-    button.disabled = true;
-    try {
-        if (!await confirmUpdate()) return;
-        button.classList.add('updating');
-        const result = await updateService.install();
-        if (result.status === PLUGIN_UPDATE_STATUS.UPDATED) {
-            hideUpdateNotice();
-            toastr.success('即将重新加载页面以使插件生效', '小白X更新成功');
+    function removeIfIdle() {
+        if (dialog.open || !progress.hidden) return;
+        clearTimeout(timeout);
+        controller.abort();
+        dialog.remove();
+    }
+
+    async function runUpdate() {
+        if (!progress.hidden) return;
+        setUpdateEntry(button, true);
+        install.hidden = true;
+        later.hidden = true;
+        status.textContent = '正在更新小白X，完成后将自动刷新页面…';
+        progress.hidden = false;
+        close.title = '关闭后仍会继续更新';
+        status.focus();
+        const result = await updateService.install(availableUpdate.currentCommitHash);
+        progress.hidden = true;
+        removeIfIdle();
+        close.removeAttribute('title');
+        later.textContent = '关闭';
+        if (result.status === PLUGIN_UPDATE_STATUS.FAILED) {
+            setUpdateEntry(button, false);
+            if (result.errorText) console.warn('[LittleWhiteBox] 更新失败', result.errorText);
+            const message = `小白X 更新失败：${result.message}`;
+            if (!dialog.open) {
+                toastr.error(message);
+                return;
+            }
+            status.textContent = message;
+            later.hidden = false;
+            install.textContent = '重新尝试';
+            install.hidden = false;
+            install.focus();
+            return;
+        }
+        hideUpdateNotice();
+        const updated = result.status === PLUGIN_UPDATE_STATUS.UPDATED;
+        const message = updated ? '小白X 更新成功，即将自动刷新页面…' : '小白X 已是最新版本';
+        if (dialog.open) status.textContent = message;
+        else toastr.success(message);
+        if (updated) {
             setTimeout(() => window.location.reload(), RELOAD_DELAY_MS);
-            return;
-        }
-        if (result.status === PLUGIN_UPDATE_STATUS.CURRENT) {
-            hideUpdateNotice();
-            toastr.success('小白X已是最新版本');
-            return;
-        }
-        toastr.error(result.errorText || '请稍后重试', '小白X更新失败', { timeOut: 5000 });
-    } finally {
-        if (button.isConnected) {
-            button.disabled = false;
-            button.classList.remove('updating');
+        } else {
+            later.hidden = false;
         }
     }
 }
@@ -130,13 +170,9 @@ function createUpdateButton() {
     button.id = UPDATE_BUTTON_ID;
     button.type = 'button';
     button.className = 'menu_button interactable has-update';
-    button.title = '查看小白X更新说明';
-    button.setAttribute('aria-label', button.title);
-
-    const icon = document.createElement('i');
-    icon.className = 'fa-solid fa-cloud-arrow-down fa-fw';
-    button.appendChild(icon);
-    button.addEventListener('click', () => observeBackgroundTask(handleUpdateClick(button), { operation: '更新小白X' }));
+    button.appendChild(document.createElement('i'));
+    setUpdateEntry(button, false);
+    button.addEventListener('click', () => showUpdateDialog(button));
     return button;
 }
 
@@ -150,7 +186,7 @@ function renderUpdateNotice() {
     if (header && !header.querySelector(`.${UPDATE_NOTICE_CLASS}`)) {
         const notice = document.createElement('small');
         notice.className = UPDATE_NOTICE_CLASS;
-        notice.textContent = '(有可用更新)';
+        notice.textContent = AVAILABLE_NOTICE;
         header.appendChild(notice);
     }
     if (masterLabel && !document.getElementById(UPDATE_BUTTON_ID)) {

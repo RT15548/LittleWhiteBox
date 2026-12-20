@@ -12,6 +12,8 @@ import { CARD_EXTENSION } from '../variables/state3/definition/format.js';
 import { projectVariableFiles } from '../variables/state3/definition/card-files.js';
 import { variableCardHost } from '../variables/state3/definition/card-host.js';
 import { readDesign, writeDesign } from './design.js';
+import { readWorkFile, saveWorkFile } from './work-files.js';
+import { isPrivateFile } from './project-paths.js';
 import { compileAssetTask } from './asset-task.js';
 import { readWorkspaceImage } from '../assistant/shared/workspace-images.js';
 
@@ -80,6 +82,7 @@ function readValue(target, card) {
 
 export async function readTarget(target, signal) {
     if (target.kind === 'design') return await readDesign(target.avatar, signal) ?? '';
+    if (target.kind === 'work') return readWorkFile(target.avatar, target.relative, signal);
     if (target.kind === 'world') return projectItem(target, (await readBook(target.book, signal))?.entries?.[target.id]);
     const card = (await readCharacter(target.avatar, signal)).data;
     if (target.kind === 'variables') return projectVariableFiles(target.root, card.extensions?.[CARD_EXTENSION]).find(file => file.path === target.root + target.relative)?.content ?? null;
@@ -91,7 +94,7 @@ export async function readTarget(target, signal) {
 export async function saveFile(target, file, signal, companions = [], overwrite = false) {
     assertCard(target.avatar);
     const needsWrite = overwrite ? (draft, actual, settings) => !equalText(actual, draft.content, settings) : assertUnchanged;
-    if (target.kind === 'design') return saveDesign(target, file, signal, needsWrite);
+    if (isPrivateFile(target)) return savePrivateFile(target, file, signal, needsWrite);
     if (target.kind === 'world') return saveWorldFile(target, file, signal, needsWrite);
     if (target.kind === 'variables') return variableFiles.save(target, file, signal, companions);
     const card = (await readCharacter(target.avatar, signal)).data;
@@ -145,15 +148,16 @@ export async function saveFile(target, file, signal, companions = [], overwrite 
     return { content: projectItem(target, next) };
 }
 
-// Missing and emptied designs have the same empty baseline. An old nonempty
+// Missing and emptied notes have the same empty baseline. An old nonempty
 // baseline therefore conflicts with a remote deletion, just like any other edit.
-async function saveDesign(target, file, signal, needsWrite) {
-    const before = await readDesign(target.avatar, signal) ?? '';
+async function savePrivateFile(target, file, signal, needsWrite) {
+    if (target.kind === 'work') return saveWorkFile(target, file, signal, needsWrite);
+    const before = await readTarget(target, signal);
     const contentToSave = file.content.trim() ? file.content : '';
     if (!needsWrite({ ...file, content: contentToSave }, before, false, file.originalContent ?? '')) return { content: before, unchanged: true };
-    await writeDesign(target.avatar, file.content, signal);
-    const content = await readDesign(target.avatar, signal) ?? '';
-    if (!equalText(content, file.content.trim() ? file.content : '')) throw new Error(COPY.unconfirmed);
+    await writeDesign(target.avatar, contentToSave, signal);
+    const content = await readTarget(target, signal);
+    if (!equalText(content, contentToSave)) throw new Error(COPY.unconfirmed);
     return { content };
 }
 

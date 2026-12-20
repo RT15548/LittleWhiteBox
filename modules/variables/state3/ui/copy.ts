@@ -1,21 +1,54 @@
 import { diagnostic } from '../engine/diagnostics.js';
-import { AGENT_API_LABELS, AGENT_API_COPY } from '../../../agent-core/api-roles.js';
 import { CONTEXT_COPY } from '../../shared/context-copy.js';
 import { UPDATE_BUTTONS } from '../../shared/update-buttons.js';
 import { EXTENSION_COPY } from '../extensions/copy.js';
 import { fieldName } from '../definition/schema-fields.js';
 import type { RollbackTarget } from '../runtime/host.js';
 import type { RetryProgress } from '../model/retry.js';
-import type { Condition, ConditionValue, Definition, Diagnostic, Json, ParameterIssue, Path, Success, UpdateStage } from '../types.js';
+import type { Condition, ConditionValue, Definition, Diagnostic, Finding, Json, ParameterIssue, Path, Success, UpdateStage } from '../types.js';
 const settlementFailed = '结算失败';
 export const COPY = {
     ...UPDATE_BUTTONS,
     title: '变量 3.0', author: '制作规则', play: '当前聊天', close: '关闭',
-    noRules: '还没有变量规则', fields: '记录什么', actions: '可以做什么', editSource: '编辑规则源码', sharing: '规则包分享',
+    noRules: '还没有变量规则', scopeLocations: '规则应用位置', fields: '记录什么', actions: '可以做什么', editSource: '编辑规则源码', sharing: '规则包分享',
     packageHelp: '规则包包含这张卡的变量规则、工具和脚本。导出的是已存入角色卡的版本。',
     file: '文件',
     draft: '规则草稿', saveDraft: '保存草稿', savedDraft: '草稿已保存', check: '检查规则',
-    checkTitle: '检查规则', checkPassed: '规则检查通过。以下是主开场的开局变量：', checkFailed: '规则还不能使用：',
+    checkTitle: '检查规则', checkPassed: '规则基础检查通过', checkFailed: '规则还不能使用：',
+    reviewCount: (count: number) => `基础检查通过 · 有 ${count} 处需要核对`,
+    changedDraft: '草稿已修改，请重新检查。',
+    reviewErrors: (count: number) => `规则中有 ${count} 处确定错误，请查看下方原因。`,
+    finding: { error: '确定错误', conflict: '写入冲突', risk: '条件风险' },
+    checkOperand: (operation: string, n: number) => `${operation} 的第 ${n} 项`,
+    checkMismatch: (where: string, actual: string, expected: string) => `${where}需要${expected}，这里可能得到${actual}。`,
+    checkConstraint: (where: string, { keyword, params, actual, otherActuals }: NonNullable<Finding['constraint']>): string => {
+        if (keyword === 'additionalProperties') {return `写入的对象不允许包含「${where}」。`;}
+        const expected = COPY.parameterErrors[keyword](where, params);
+        const values = [actual, ...otherActuals ?? []].map(displayValue).join(COPY.typeChoice);
+        return `${expected}，这里可能得到 ${values}${keyword === 'minItems' || keyword === 'maxItems' ? ' 项' : ''}。`;
+    },
+    checkDivision: '除数为 0，无法计算。',
+    checkFunction: '这里缺少要调用的函数名称。',
+    checkValue: '这里',
+    checkReview: '修正写回后再次检查时：',
+    checkAction: (id: string) => `动作「${id}」`,
+    checkEffect: (index: number) => `第 ${index} 个效果`,
+    checkParameter: (path: string) => `动作参数：${path}`,
+    checkSource: (path: string) => `来源：${path}`,
+    checkUse: (path: string) => `同一个值还用在：${path}`,
+    checkBinding: (path: string) => `适用对象：${path}`,
+    checkBranch: (path: string, truth: boolean) => `条件：${path} ${truth ? '成立' : '不成立'}`,
+    checkConflict: '请核对这个值在使用前是否会修复。',
+    checkTypes: { missing: '缺失值', unknown: '未知类型', json: '有效的值' } as Record<string, string>,
+    typeChoice: '或',
+    review: '请助手核对', reviewRequest: '请根据玩法要求核对这些疑点，用独立预期试算。保留有意的写法，修正确认的错误后用原场景复验。',
+    reviewField: (field: string, names: string[]) => `没有找到「${field}」的定义或写入来源。${names.length ? '可核对的字段：' + names.join('、') : ''}`,
+    reviewContext: '这里直接读取动作参数会得到空值。请核对判断条件。',
+    reviewTypes: (op: string, types: string) => `请核对 ${op} 的参数类型：${types}。`,
+    reviewLocation: '查看定义位置',
+    checkScope: '已检查规则结构与引用、函数和扩展脚本语法，以及各开场的初始化。',
+    checkNext: '本次未试算具体玩法，也未在酒馆试玩。可请助手继续验证关键操作和边界情况。',
+    checkOpening: '主开场的开局变量',
     saveCard: '存入角色卡', savedCard: '规则已保存到角色卡',
     enable: '启用规则',
     importRules: '导入规则包到此卡', exportRules: '导出卡上规则包',
@@ -49,14 +82,12 @@ export const COPY = {
     conditionAny: (items: string[]) => `以下条件至少满足一项：${items.join('；')}`,
     conditionFunction: (name: string, expected: boolean) => expected ? `函数 ${name} 判定不成立` : `函数 ${name} 判定成立，需要不成立`,
     conditionUnavailable: '当前条件下无法执行',
-    providerStatus: (status: number) => `服务错误 ${status}`,
-    providerReason: (message: string) => `（${message}）`,
     conditionBefore: (name: string) => `本次操作前的${name}`,
     computedValue: '计算结果', trueValue: '是', falseValue: '否',
     comparisonSymbols: { eq: '=', ne: '≠', lt: '<', lte: '≤', gt: '>', gte: '≥' },
     sourceGroup: (name: string, count: number) => `${name} · ${count} 项`,
     restoredChanges: '恢复的变化',
-    pluginUpdate: '更新方式', auto: '回复后自动更新', model: AGENT_API_COPY.execution,
+    pluginUpdate: '更新方式', auto: '回复后自动更新',
     updateModes: { before: '回复前更新', after: '回复后更新', both: '回复前＋回复后更新' },
     cardUpdateMode: (mode: string) => `这张卡使用${mode}。`,
     beforeAuto: '回复前由卡的规则自动执行。',
@@ -75,20 +106,29 @@ export const COPY = {
     beforeEdited: '正文已修改，以下是修改前的结算结果。',
     messageEdited: '正文已修改', retryCalculation: '重试结算',
     settle: '手动结算', unsettled: '未结算', recompute: '重新结算', skipBefore: '跳过结算',
+    reconcile: '核对并校正这条回复的变量', reviewEntry: 'AI 校正', reviewFocus: '重点核对什么？（选填）',
+    reviewHint: '留空则核对整条回复，例如有没有漏记物品、算错数量。',
+    startReview: '开始核对', reviewing: '正在核对本条回复和已生效的变化…', applyReview: '确认校正',
+    reviewFindings: '核查结果', reviewUnchanged: '本次未修改变量', reviewSaved: '已校正', undoReview: '撤销上一次校正',
+    reviewActions: (names: string[]) => '待执行：' + names.join('、'),
+    reviewFollowUp: (title: string) => '确认后还会执行「' + title + '」。',
+    undoReviewConfirm: '撤销上一次校正，保留原结算和之前的修改？',
     floorButtons: {
-        settle: '结算', recompute: '重算', result: '结果', retryCalculation: '重试', skipBefore: '跳过', retrySave: '保存',
+        settle: '结算', recompute: '重算', reconcile: '校正', result: '结果', retryCalculation: '重试', skipBefore: '跳过', retrySave: '保存',
         cancel: UPDATE_BUTTONS.cancel, settings: UPDATE_BUTTONS.settings,
     },
-    sources: AGENT_API_LABELS,
-    undoReply: '撤销结算',
+    undoReply: '撤销整楼结算',
+    manualEdit: '玩家手动修改',
+    floorTotal: '本楼合计', changeLog: '修改明细', cardOperation: '卡片操作', modelOperation: 'AI 结算', scriptOperation: '脚本操作',
     recomputeConfirm: (targets: RollbackTarget[]): string => {
         const floors = targets.map(({ index, current, alternatives }) => {
             const floor = COPY.floorResult(index);
             return alternatives ? floor + (current ? '（含其他回复）' : '的其他回复') : floor;
         });
-        return `将撤销${floors.join('、')}的结算。继续吗？`;
+        return `将撤销${floors.join('、')}的变量变化，包括手动修改。继续吗？`;
     },
-    undoConfirm: '将撤销本条及之后的全部变量变化。继续吗？',
+    undoConfirm: '将清除本楼及之后所有回复版本的结算记录。继续吗？',
+    rollbackChanged: '涉及的楼层或回复记录已变化，请重新确认撤销范围。',
     added: '新增', removed: '删除', annotation: '提交说明',
     previewTitle: '试算结果', empty: '变量没有变化', success: '结算成功', previewLabel: '已试算', previewed: '执行后变量会这样变化：',
     noResult: '还没有结算结果', floorResult: (index: number) => `第 ${index + 1} 楼`,
@@ -106,7 +146,7 @@ export const COPY = {
     phases: {
         received: '收到回复', queued: '排队中', waiting: '等待中', interrupted: '等待重读', capturing: '读取正文', rewinding: '撤销旧结算',
         ready: '', local: '本地结算', preparing: '准备中', requesting: '等 AI', correcting: '纠错中',
-        processing: '处理中', submitted: '检查提交', tool: '执行工具', calculating: '计算中', saving: '保存中',
+        processing: '处理中', submitted: '检查提交', tool: '执行工具', calculating: '计算中', confirming: '待确认', saving: '保存中',
         prepare: '结算前脚本', committed: '结算后脚本',
         success: '已更新', unsaved: '保存待确认', failed: settlementFailed, cancelled: '已取消',
     } as Record<string, string>,
@@ -125,14 +165,15 @@ export const COPY = {
         calculating: '计算变量变化', saving: '保存结算结果', success: '结算完成', unsaved: '保存未确认', failed: settlementFailed,
     } as Record<string, string>,
     elapsed: (step: string, seconds: number) => `${step} · 已用 ${seconds} 秒`,
-    retryPaid: '重试需要重新请求 AI，可能产生费用。',
+    providerStatus: (status: number) => `HTTP ${status}`,
+    providerCooldown: (ms: number) => `服务要求等待 ${ms / 1000} 秒`,
     retryLocal: '重试会沿用 AI 的回复，无需再次请求。',
     retryDisk: '只需重试保存，不会再次请求 AI。',
     retryReasons: {
         'invalid-arguments': 'AI 提交的工具参数有误', 'conflicting-operands': 'AI 同时提交了互相矛盾的操作',
         'repeated-handoff': 'AI 重复读取资料，未提交结果',
         'missing-write': 'AI 没有单独提交结算结果', 'truncated': 'AI 回复不完整',
-        'empty-response': 'AI 回复为空', 'missing-no-change-reason': 'AI 未说明无变化的原因',
+        'empty-response': 'AI 回复为空', 'missing-no-change-reason': 'AI 未说明无变化的原因', 'missing-findings': 'AI 未提交核查结果',
         'invalid-json': 'AI 提交的格式有误', 'invalid-shape': 'AI 提交的内容格式不符',
         AGENT_RESPONSE_REFUSED: 'AI 拒绝回复', 'model-submission': 'AI 未提交有效结果',
         function_startup_failed: '计算环境未能启动', function_worker_unresponsive: '计算环境未响应',
@@ -141,28 +182,28 @@ export const COPY = {
     } as Record<string, string>,
     retryRules: '提交未通过规则检查',
     retryFormat: '切换请求格式',
-    retryReason: (status?: number) => status === 429 ? '请求过于频繁' : status === 408 ? '请求超时'
-        : status && status >= 500 ? '服务暂时不可用' : '请求失败',
     phaseLabel: ({ phase, progress }: { phase: string; progress?: RetryProgress }): string => {
         if (!progress) {return COPY.phases[phase];}
         const name = phase === 'saving' ? '重存' : phase === 'calculating' ? '重算' : phase === 'correcting' ? '纠错' : '重试';
         return `${name} ${progress.attempt}/${progress.limit}`;
     },
-    reasons: { input: '直接修改', action: '动作', derive: '关联计算', correct: '规则修正', trigger: '状态触发', script: '计算脚本' },
-    modelErrors: {
-        AGENT_PROVIDER_ERROR: '模型服务返回错误，请检查供应商或中转服务。',
-        AGENT_NOT_CONFIGURED: '小白助手当前 API 没有选模型，请先在助手设置里选好模型。',
-        AGENT_DELEGATE_NOT_CONFIGURED: AGENT_API_COPY.missing('delegate'),
-        AGENT_LOGISTICS_NOT_CONFIGURED: AGENT_API_COPY.missing('logistics'),
-        AGENT_DISABLED: '小白X 已关闭，无法更新变量。',
-        AGENT_RESPONSE_REFUSED: '模型拒绝了这次更新请求，本次变量没有生效。',
-    },
+    diagnosticStep: (index: number) => `第 ${index + 1} 条操作`,
+    diagnosticRule: (rule: string) => `规则「${rule}」`,
+    diagnosticMember: (member: string) => `对象 ${member}`,
+    diagnosticField: (field: string) => `字段 ${field}`,
+    diagnosticDefinitionHelp: '请将这条结果交给制卡者检查规则。',
+    diagnosticInputHelp: '请检查这一项的输入后重试。',
+    diagnosticTargetHelp: '请换成当前存在且允许选择的目标后重试。',
+    diagnosticKeyHelp: '请使用未被占用的成员键后重试。',
+    diagnosticConflictHelp: '请选择不会写到同一位置的目标后重试。',
+    diagnosticConstraint: '规则检查',
+    reasons: { init: '新建时赋值', input: '直接修改', action: '动作', derive: '关联计算', correct: '规则修正', trigger: '状态触发', script: '计算脚本' },
     openingName: (index: number) => `第 ${index + 1} 条开场`,
     openingHelp: '各开场的不同初值写在 openings，顺序与开场白一致；共用值写在 initial。',
     errors: {
-        'model-delivery-unknown': '请求中断，可能已计费。已停止自动重试。',
+        'model-delivery-unknown': '请求中断，未收到确认。',
         'opening-start-required': '这张卡按开场设置初值，请在只有开场白的新聊天中启用规则。',
-        'source-reserved': '此来源名称由开场初始化使用，请为卡内提交选择其他名称。',
+        'source-reserved': '此来源名称由系统使用，请为卡内提交选择其他名称。',
         'opening-index': '开场序号需要是从 0 开始的整数。',
         ...EXTENSION_COPY.errors,
         'stage-missing': '前后都更新的卡，需要给每个动作和可直接修改的字段指定阶段。',
@@ -185,10 +226,15 @@ export const COPY = {
         'path': '路径需要由字段名组成的数组。', 'json': '提交中有不能保存的值。',
         'missing-parent': '要写入的父对象不存在，请先创建它。', 'array-index': '数组位置不合法。',
         'function_exception': '自定义函数执行失败。', 'target-missing': '找不到要更新的回复。',
-        'model-request': '请求模型服务失败，本次变量没有生效。请检查小白助手的 API 地址、密钥和网络后重试。',
+        'model-request': '请求模型服务失败，本次变量没有生效。',
         'nothing-to-save': '没有等待重试保存的结果。',
         'state-schema': '结算后的状态不符合定义。', 'constraint': '结算未通过规则检查。',
         'action-precondition': '动作的前提不成立。', 'action-parameters': '动作参数不符合要求。', 'action-missing': '找不到这个动作。',
+        'scope-container': '此位置的数据与规则要求的对象或列表不符。',
+        'scope-missing': '找不到引用的规则或位置。', 'scope-cycle': '局部规则循环引用。',
+        'scope-target': '请按动作指定的范围选择目标。', 'scope-structure': '请用指定的动作新增或移除成员。',
+        'target-exists': '该成员已存在。', 'target-missing-member': '找不到选中的成员。',
+        'effect-conflict': '同一步的多个效果写到了重叠的位置。',
         'derived-write': '此字段由规则计算，不能直接修改。',
         'stale-target': '聊天、回复、变量或卡上规则已变化，请重新更新。', 'cancelled': '已取消，状态未改变。',
         'context-unavailable': '请先在酒馆的 API 连接中选择聊天补全，再点重算。',
@@ -198,6 +244,8 @@ export const COPY = {
         'dependency-cycle': '规则存在循环依赖。',
         'rule-write-conflict': '多条关联规则同时负责同一字段。', 'correction-unstable': '修正规则不能得到稳定结果。',
         'function-missing': '缺少规则引用的函数。', 'function-undeclared': '函数没有在定义中声明。',
+        'function-shape': '请只写一个同步函数或箭头函数，不能使用 async 或生成器（function*）。',
+        'function-syntax': '规则函数存在语法错误。',
         'function_work_limit': '函数计算量超过上限，本次未生效，请检查函数是否会结束。', 'function_aborted': '函数计算已取消。',
         'function_startup_failed': '计算环境未能启动，可以重试结算。',
         'function_worker_error': '计算环境发生错误，可以重试结算。',
@@ -212,28 +260,60 @@ export const COPY = {
         'async-schema': '结构校验应是同步规则；领域自定义计算请使用规则函数。',
     },
 };
+export function diagnosticLocation(issue: Diagnostic, definition?: Definition) {
+    if (!issue.blame && !issue.source && !issue.member) {return '';}
+    const action = issue.actionTitle || definition?.actions.find(action => action.id === issue.action)?.title || issue.action;
+    const stage = issue.stage ? COPY.stageNames[issue.stage as keyof typeof COPY.stageNames] : undefined;
+    const source = issue.source === 'constraint' ? COPY.diagnosticConstraint : issue.source && COPY.reasons[issue.source as keyof typeof COPY.reasons];
+    const member = Array.isArray(issue.member) && issue.member.length ? issue.member.join(' → ') : undefined;
+    const field = Array.isArray(issue.path) && issue.path.every(part => typeof part === 'string') ? issue.path.join(' → ') : undefined;
+    return [stage, typeof issue.operation === 'number' ? COPY.diagnosticStep(issue.operation) : undefined,
+        action, source, issue.rule && issue.rule !== issue.action ? COPY.diagnosticRule(issue.rule) : undefined,
+        member ? COPY.diagnosticMember(member) : undefined, field && field !== member ? COPY.diagnosticField(field) : undefined].filter(Boolean).join(' · ');
+}
+export function diagnosticHelp(issue: Diagnostic) {
+    if (issue.blame === 'definition') {return COPY.diagnosticDefinitionHelp;}
+    if (issue.blame !== 'input') {return '';}
+    switch (issue.code) {
+        case 'target-missing-member': case 'scope-target': return COPY.diagnosticTargetHelp;
+        case 'target-exists': return COPY.diagnosticKeyHelp;
+        case 'effect-conflict': return COPY.diagnosticConflictHelp;
+        default: return COPY.diagnosticInputHelp;
+    }
+}
+// The Agent boundary already redacts credentials. Preserve the returned message
+// verbatim; neither HTTP status nor provider prose identifies a unique cause.
+export function providerErrorText(cause: Diagnostic, api?: unknown) {
+    const role = typeof api === 'string' && api ? api : undefined;
+    const status = typeof cause.status === 'number' ? COPY.providerStatus(cause.status) : undefined;
+    const code = cause.code !== 'execution' && cause.code !== cause.message ? cause.code : undefined;
+    const header = [role, status, code].filter(Boolean).join(' · ');
+    return [header, cause.message].filter(Boolean).join('\n');
+}
+function rangeChanged(detail: Diagnostic) {
+    return detail.code === 'stale-target' && (detail.reason ?? (detail.details as Diagnostic | undefined)?.reason) === 'rollback-range';
+}
 export function playerErrorText(error: unknown, definition?: Definition): string {
     const detail = error && typeof error === 'object' && 'code' in error ? error as Diagnostic : diagnostic(error);
+    if (rangeChanged(detail)) {return COPY.rollbackChanged;}
     if (detail.code === 'model-submission' && typeof detail.reason === 'string' && Object.hasOwn(COPY.retryReasons, detail.reason)) {
         return COPY.retryReasons[detail.reason];
     }
     if (detail.code === 'extension-execution') {return detail.extension === 'prepare' ? COPY.prepareFailed : COPY.toolFailed;}
     if (detail.code === 'extension-after-failed') {return EXTENSION_COPY.afterFailureNotice;}
-    if (detail.code === 'model-request') {
-        const cause = detail.cause as Diagnostic;
-        const label = Object.hasOwn(COPY.modelErrors, cause.code)
-            ? COPY.modelErrors[cause.code as keyof typeof COPY.modelErrors] : COPY.errors['model-request'];
-        return [label,
-            typeof cause.status === 'number' ? COPY.providerStatus(cause.status) : undefined,
-            cause.message ? COPY.providerReason(cause.message) : undefined].filter(Boolean).join(' ');
+    if ((detail.code === 'model-request' || detail.code === 'model-delivery-unknown') && detail.cause) {
+        const text = providerErrorText(detail.cause as Diagnostic, detail.api) || COPY.errors[detail.code];
+        return typeof detail.retryAfterMs === 'number' ? [text, COPY.providerCooldown(detail.retryAfterMs)].join('\n') : text;
     }
     if (detail.code === 'action-precondition' && detail.condition) {
         return [detail.actionTitle || definition?.actions.find(action => action.id === detail.action)?.title,
             COPY.conditionFailed(conditionText(detail.condition, false))].filter(Boolean).join(' · ');
     }
     if (['action-precondition', 'action-parameters', 'direct-other-stage', 'action-other-stage', 'derived-write', 'direct-not-allowed'].includes(detail.code)) {return errorText(detail, definition);}
-    const path = Array.isArray(detail.path) && detail.path.every(part => typeof part === 'string') ? detail.path : undefined;
-    return [path && fieldName(definition?.schema ?? {}, path), (COPY.errors as Record<string, string>)[detail.code] || COPY.technicalFailure].filter(Boolean).join(' · ');
+    const address = detail.target ?? detail.path;
+    const path = Array.isArray(address) && address.every(part => typeof part === 'string') ? address : undefined;
+    const label = path && (detail.target || detail.scope ? path.join(' → ') : fieldName(definition?.schema ?? {}, path));
+    return [label, (COPY.errors as Record<string, string>)[detail.code] || COPY.technicalFailure].filter(Boolean).join(' · ');
 }
 function displayValue(value: unknown): string {
     if (value === undefined) {return COPY.missingValue;}
@@ -271,8 +351,15 @@ export function restorationText(issue: Diagnostic): string {
 }
 export function errorText(error: unknown, definition?: Definition): string {
     const detail = error && typeof error === 'object' && 'code' in error ? error as Diagnostic : diagnostic(error);
-    const path = Array.isArray(detail.blockedPath) ? detail.blockedPath : Array.isArray(detail.path) ? detail.path : undefined;
+    if (rangeChanged(detail)) {return COPY.rollbackChanged;}
+    const path = Array.isArray(detail.blockedPath) && detail.blockedPath.every(part => typeof part === 'string') ? detail.blockedPath : Array.isArray(detail.path) ? detail.path : undefined;
     const name = path ? fieldName(definition?.schema ?? {}, path) : undefined;
+    if (detail.code === 'function-syntax' || detail.code === 'function-shape') {
+        const position = typeof detail.line === 'number' && typeof detail.column === 'number'
+            ? `第 ${detail.line} 行第 ${detail.column} 列` : '';
+        const label = detail.engine === 'QuickJS' ? '当前 QuickJS 引擎不支持这段语法。' : COPY.errors[detail.code];
+        return [label, detail.path, position, detail.message].filter(Boolean).join(' · ');
+    }
     if (detail.code === 'direct-not-allowed') {
         return [name, COPY.errors['direct-not-allowed']].filter(Boolean).join(' · ');
     }
@@ -290,6 +377,6 @@ export function errorText(error: unknown, definition?: Definition): string {
         return [detail.actionTitle || detail.action || detail.rule, detail.parameters.map(parameterIssueText).join('；')].filter(Boolean).join(' · ');
     }
     const label = (COPY.errors as Record<string, string>)[detail.code] || detail.message || detail.code || COPY.failed;
-    return [typeof detail.opening === 'number' ? COPY.openingName(detail.opening) : '', typeof detail.operation === 'number' ? '第 ' + (detail.operation + 1) + ' 条操作' : '', Array.isArray(detail.path) ? detail.path.join(' → ') : typeof detail.path === 'string' ? detail.path : '', detail.rule,
+    return [typeof detail.opening === 'number' ? COPY.openingName(detail.opening) : '', typeof detail.operation === 'number' ? '第 ' + (detail.operation + 1) + ' 条操作' : '', Array.isArray(detail.path) ? detail.path.map(part => typeof part === 'string' ? part : part?.scope).join(' → ') : typeof detail.path === 'string' ? detail.path : '', detail.rule,
         Array.isArray(detail.rules) ? detail.rules.join(' → ') : '', detail.functionId, label, detail.errorName, detail.message !== label ? detail.message : ''].filter(Boolean).join(' · ');
 }

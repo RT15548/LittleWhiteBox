@@ -74,14 +74,12 @@
       </div>
     </details>
     <details class="lwb-group" name="littlewhitebox-settings">
-      <summary>小白 Agent</summary>
+      <summary>小白应用</summary>
       <div class="lwb-body">
-        <div class="lwb-apps" role="group" aria-label="打开应用">
-          <button type="button" class="menu_button" id="xiaobaix_assistant_open_settings">小白助手</button>
-          <button type="button" class="menu_button" id="xiaobaix_ebook_open_settings">电纸书</button>
-          <button type="button" class="menu_button" id="xiaobaix_tavern_open_settings">小白酒馆</button>
-        </div>
-        <label class="lwb-check"><input type="checkbox" role="switch" id="xiaobaix_os_enabled">启用小白OS</label>
+        <button type="button" class="lwb-row lwb-app" id="xiaobaix_assistant_open_settings">写角色卡、查问题<span class="lwb-end">小白助手</span></button>
+        <button type="button" class="lwb-row lwb-app" id="xiaobaix_ebook_open_settings">写小说、读小说<span class="lwb-end">电纸书</span></button>
+        <button type="button" class="lwb-row lwb-app" id="xiaobaix_tavern_open_settings">和角色聊天<span class="lwb-end">小白酒馆</span></button>
+        <label class="lwb-row lwb-app lwb-divider">聊天平板<span class="lwb-end">小白 OS</span><input type="checkbox" role="switch" id="xiaobaix_os_enabled"></label>
       </div>
     </details>
     <footer class="lwb-foot"><a id="xiaobaix_docs_link" target="_blank" rel="noopener noreferrer">功能文档</a><button type="button" class="lwb-link" id="xiaobaix_reset_btn">恢复默认开关</button></footer>

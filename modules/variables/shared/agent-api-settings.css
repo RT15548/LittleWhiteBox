@@ -20,7 +20,6 @@
     min-width: 0;
 }
 
-.xb-variable-api-settings .xb-assistant-runtime,
 .xb-variable-api-settings [role="status"],
 .xb-variable-api-settings .xb-assistant-toast {
     overflow-wrap: anywhere;

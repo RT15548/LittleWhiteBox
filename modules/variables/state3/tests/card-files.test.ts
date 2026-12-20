@@ -35,6 +35,7 @@ test('A4: actual save boundary rejects unknown access keys, including unchanged 
     });
     const save = (draft: unknown) => {
         const files = projectVariableFiles(root, draft);
+        files[0].content = JSON.stringify(JSON.parse(files[0].content));
         files[0].originalGroupHash = digest(JSON.parse(card.data.extensions[CARD_EXTENSION]));
         return host.save({ avatar: card.avatar, root }, files[0], undefined, files.slice(1).map(file => ({ file })));
     };
@@ -52,6 +53,7 @@ test('A4: actual save boundary rejects unknown access keys, including unchanged 
     await assert.rejects(save(invalid)); assert.equal(writes, 0);
     const saved = await save(valid);
     assert.equal(saved.unchanged, false); assert.equal(writes, 1);
+    assert.equal(saved.contents[0], JSON.stringify(valid.definition));
     assert.deepEqual(JSON.parse(card.data.extensions[CARD_EXTENSION]), valid);
     assert.deepEqual(card.data.extensions.other, { keep: true });
     assert.deepEqual(variableBundleFromFiles(root, await host.read({ avatar: card.avatar, root })), valid);
@@ -73,8 +75,12 @@ async function remove(path: string) {
 
 test('whole rule-package projection preserves unfinished authoring and unrelated extensions', () => {
     const data = { name: 'isolated', extensions: { other: { keep: true }, [CARD_EXTENSION]: original } };
-    const files = cardFiles('isolated.png', data, []);
+    // Private authoring material must neither travel with the rules nor
+    // change their version (privacy and spurious save conflicts).
+    const files = cardFiles('isolated.png', data, [], 'private design',
+        new Map([['work.md', 'private notes'], ['checks/trade.json', 'private trial']]));
     assert.deepEqual(variableBundleFromFiles(root, files), original);
+    assert.equal(prepareVariableWrite(root, files, original).unchanged, true);
     assert.equal((locateFile(root + FUNCTION_DIRECTORY + 'old.js') as { name: string }).name, 'old');
     assert.equal(locateFile(root + 'variables/functions/nested/old.js'), null);
     assert.equal(locateFile(root + 'variables/functions/../old.js'), null);

@@ -1,12 +1,15 @@
 import OpenAI from 'openai';
+import { Stream } from 'openai/core/streaming';
 import { buildSamplingParameters } from '../sampling.js';
 import { resolveAgentAuth } from '../provider-auth.js';
 import { readResponseCompletion } from '../runtime/response-completion.js';
+import { inBandProviderError } from '../runtime/provider-error.js';
 import {
     buildEffectiveReasoningConfig,
     buildSdkRequestInspection,
 } from './request-inspection.js';
 import {
+    resolveResponsesInstructionRole,
     resolveTaskReasoning,
     shouldOmitTemperatureForReasoning,
 } from '../reasoning-capabilities.js';
@@ -128,18 +131,6 @@ function extractThoughts(output = []) {
     return thoughts;
 }
 
-function resolveInstructions(task) {
-    const parts = [
-        String(task.systemPrompt || '').trim(),
-        ...(stripToolProtocolMarker(task.messages || [])
-            .filter((message) => message.role === 'system')
-            .map((message) => String(message.content || '').trim())),
-    ].filter(Boolean);
-
-    if (!parts.length) return '';
-    return [...new Set(parts)].join('\n\n');
-}
-
 function extractResponseText(response) {
     if (typeof response?.output_text === 'string' && response.output_text.trim()) {
         return response.output_text.trim();
@@ -183,81 +174,22 @@ function assertResponsesResponseShape(response) {
     throw error;
 }
 
-function responsesTerminationError(status, reason) {
+function responsesTerminationError(status) {
     const error = new Error(status === 'failed' ? 'Responses 生成失败。' : 'Responses 生成已取消。');
     error.name = 'OpenAIResponsesTerminationError';
     error.code = status === 'failed' ? 'OPENAI_RESPONSES_FAILED' : 'OPENAI_RESPONSES_CANCELLED';
-    error.reason = reason;
     return error;
 }
 
-function buildInputMessages(task) {
-    const input = [];
+function buildInputMessages(task, instructionRole) {
+    const messages = stripToolProtocolMarker(task.messages || []);
+    // The same prompt can arrive both as systemPrompt and in the budgeted history.
+    const parts = [task.systemPrompt, ...messages.filter(message => message.role === 'system').map(message => message.content)]
+        .map(text => String(text || '').trim()).filter(Boolean);
+    const input = parts.length ? [{ role: instructionRole, content: [...new Set(parts)].join('\n\n') }] : [];
 
-    for (const message of stripToolProtocolMarker(task.messages || [])) {
-        if (message.role === 'system') {
-            continue;
-        }
-
-        if (message.role === 'tool') {
-            input.push({
-                type: 'function_call_output',
-                call_id: message.tool_call_id || 'missing_tool_call_id',
-                output: message.content,
-            });
-            continue;
-        }
-
-        if (message.role === 'assistant'
-            && Array.isArray(message?.providerPayload?.openAIResponseOutput)
-            && message.providerPayload.openAIResponseOutput.length) {
-            input.push(...buildReplayableResponseOutput(message.providerPayload.openAIResponseOutput));
-            continue;
-        }
-
-        if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
-            if (message.content?.trim()) {
-                input.push(buildAssistantMessage(message.content));
-            }
-            message.tool_calls.forEach((toolCall, index) => {
-                input.push({
-                    type: 'function_call',
-                    call_id: toolCall.id || `function_call_${index + 1}`,
-                    name: toolCall.function?.name || '',
-                    arguments: toolCall.function?.arguments || '{}',
-                    status: 'completed',
-                });
-            });
-            continue;
-        }
-
-        if (message.role === 'assistant') {
-            input.push(buildAssistantMessage(message.content || ''));
-            continue;
-        }
-
-        input.push(message.role === 'user'
-            ? buildUserOrSystemMessage(message.role, message.content || '')
-            : {
-                role: message.role,
-                content: typeof message.content === 'string' ? message.content : '',
-            });
-    }
-
-    return input;
-}
-
-function buildInputMessagesWithSystem(task) {
-    const input = [];
-
-    for (const message of stripToolProtocolMarker(task.messages || [])) {
-        if (message.role === 'system') {
-            input.push({
-                role: 'system',
-                content: typeof message.content === 'string' ? message.content : '',
-            });
-            continue;
-        }
+    for (const message of messages) {
+        if (message.role === 'system') continue;
 
         if (message.role === 'tool') {
             input.push({
@@ -307,22 +239,22 @@ function buildInputMessagesWithSystem(task) {
     return input;
 }
 
-function isOfficialOpenAIBaseUrl(baseUrl) {
-    try {
-        const url = new URL(String(baseUrl || 'https://api.openai.com/v1'));
-        return url.hostname === 'api.openai.com';
-    } catch {
-        return false;
-    }
-}
-
-function shouldRetryWithLegacySystem(error) {
-    if (error?.status === 401 || error?.status === 403) return false;
-    const text = String(error?.message || error || '').toLowerCase();
-    return text.includes('instructions')
-        || text.includes('unsupported')
-        || text.includes('unknown parameter')
-        || text.includes('invalid input');
+// ResponseStream validates events before notifying listeners. Keep the SDK's SSE
+// decoder and cancellation handling, filtering only relay metadata before aggregation.
+function responseEventStream(cursor) {
+    return class extends Stream {
+        static fromSSEResponse(...args) {
+            const source = super.fromSSEResponse(...args);
+            return new Stream(async function* () {
+                for await (const event of source) {
+                    if (event?.type === 'response.metadata' && !event.error) continue;
+                    cursor.type = event?.type;
+                    cursor.sequence = event?.sequence_number;
+                    yield event;
+                }
+            }, source.controller, args[2]);
+        }
+    };
 }
 
 function emitStreamProgress(task, payload) {
@@ -355,16 +287,10 @@ export class OpenAIResponsesAdapter {
         });
     }
 
-    buildRequestBody(
-        task,
-        legacySystemInInput = false,
-        effectiveReasoning = resolveTaskReasoning('openai-responses', this.config, task.reasoning),
-    ) {
-        const reasoning = effectiveReasoning;
+    buildRequestBody(task, reasoning = resolveTaskReasoning('openai-responses', this.config, task.reasoning)) {
         const body = {
             model: this.config.model,
-            instructions: legacySystemInInput ? undefined : (resolveInstructions(task) || undefined),
-            input: legacySystemInInput ? buildInputMessagesWithSystem(task) : buildInputMessages(task),
+            input: buildInputMessages(task, resolveResponsesInstructionRole(this.config)),
             ...(Array.isArray(task.tools) && task.tools.length
                 ? {
                     tools: task.tools.map((tool) => ({
@@ -406,11 +332,10 @@ export class OpenAIResponsesAdapter {
 
     inspectRequest(task, options = {}) {
         const stream = typeof task.onStreamProgress === 'function';
-        const legacySystemInInput = options.legacySystemInInput === true;
         const baseUrl = String(this.config.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '');
         const effectiveReasoning = options.effectiveReasoning
             || resolveTaskReasoning('openai-responses', this.config, task.reasoning);
-        const body = options.body || this.buildRequestBody(task, legacySystemInInput, effectiveReasoning);
+        const body = options.body || this.buildRequestBody(task, effectiveReasoning);
         return buildSdkRequestInspection({
             provider: 'openai-responses',
             model: this.config.model,
@@ -430,33 +355,24 @@ export class OpenAIResponsesAdapter {
         });
     }
 
-    async chat(task, transport) {
+    async chat(task) {
         const effectiveReasoning = resolveTaskReasoning('openai-responses', this.config, task.reasoning);
-        const requestAttempts = [];
-        const buildRequestInspection = () => {
-            const latest = requestAttempts.at(-1)?.inspection || {};
-            return {
-                ...latest,
-                requestCount: requestAttempts.length,
-                fallbackCount: Math.max(0, requestAttempts.length - 1),
-                requests: requestAttempts.map(({ reason, inspection }, index) => ({
-                    index: index + 1,
-                    reason,
-                    request: inspection.request,
-                    effectiveConfig: inspection.effectiveConfig,
-                })),
-            };
-        };
-        const attachRequestInspection = (error) => {
-            if (error && typeof error === 'object') {
-                error.requestInspection = buildRequestInspection();
-            }
-            return error;
+        const body = this.buildRequestBody(task, effectiveReasoning);
+        const inspection = this.inspectRequest(task, { body, effectiveReasoning });
+        const requestInspection = {
+            ...inspection,
+            requestCount: 1,
+            fallbackCount: 0,
+            requests: [{ index: 1, reason: 'initial', request: inspection.request, effectiveConfig: inspection.effectiveConfig }],
         };
         const parseResponse = (response) => {
+            task.onModelUsage?.(response?.usage);
+            if (response?.error && response.status !== 'cancelled') {
+                throw inBandProviderError(response.error, this.auth.apiKey);
+            }
             assertResponsesResponseShape(response);
             if (response.status === 'failed' || response.status === 'cancelled') {
-                throw responsesTerminationError(response.status, response.error?.code);
+                throw responsesTerminationError(response.status);
             }
             const output = response.output;
             const thoughts = isReasoningOutputVisible(effectiveReasoning) ? extractThoughts(output) : [];
@@ -468,37 +384,18 @@ export class OpenAIResponsesAdapter {
                     arguments: item.arguments ?? '',
                 }));
             const text = extractResponseText(response);
-            return { output, thoughts, toolCalls, text };
+            const refused = output.some(item => item?.type === 'message' && Array.isArray(item.content)
+                && item.content.some(part => part?.type === 'refusal'));
+            const finish = readResponseCompletion('responses', response.incomplete_details?.reason || response.status, refused);
+            return { output, thoughts, toolCalls, text, finish, refused };
         };
 
-        const recordRequest = (body, legacySystemInInput, reason) => {
-            const inspection = this.inspectRequest(task, {
-                body,
-                legacySystemInInput,
-                effectiveReasoning,
-            });
-            requestAttempts.push({ reason, inspection });
-            task.onModelDispatch?.();
-        };
-
-        const createRequest = async (legacySystemInInput = false, reason = 'initial') => {
-            const body = this.buildRequestBody(task, legacySystemInInput, effectiveReasoning);
-            recordRequest(body, legacySystemInInput, reason);
-            try {
-                return await this.client.responses.create(body, {
-                    signal: task.signal,
-                });
-            } catch (error) {
-                throw attachRequestInspection(error);
-            }
-        };
-
-        const createStreamRequest = async (legacySystemInInput = false, reason = 'initial') => {
-            const body = this.buildRequestBody(task, legacySystemInInput, effectiveReasoning);
-            recordRequest(body, legacySystemInInput, reason);
+        const createStreamRequest = async () => {
+            const cursor = {};
             try {
                 const stream = this.client.responses.stream(body, {
                     signal: task.signal,
+                    __streamClass: responseEventStream(cursor),
                 });
                 const textByPart = new Map();
                 const reasoningByPart = new Map();
@@ -508,7 +405,10 @@ export class OpenAIResponsesAdapter {
                 let activeOutput;
                 let terminal;
                 for (const type of ['response.completed', 'response.incomplete', 'response.failed']) {
-                    stream.on(type, event => { terminal = event; });
+                    stream.on(type, event => {
+                        // A malformed stream must not turn a failure into a successful tool call.
+                        if (terminal?.type !== 'response.failed') terminal = event;
+                    });
                 }
 
                 const emitSnapshot = (nextActivity, outputIndex) => {
@@ -588,51 +488,31 @@ export class OpenAIResponsesAdapter {
                 const response = await stream.finalResponse();
                 // The SDK only installs completed terminal snapshots. Incomplete/failed
                 // events carry the actual final output and status in their own response.
+                if (terminal?.type === 'response.failed') return { ...terminal.response, status: 'failed' };
                 return terminal?.response || response;
             } catch (error) {
-                throw attachRequestInspection(error);
+                // Even a missing response object can make the SDK reject before the listener runs.
+                if (cursor.type === 'response.failed') throw responsesTerminationError('failed');
+                if (error?.message === 'Unhandled response stream event: unknown') {
+                    const type = typeof cursor.type === 'string' && /^[\w.-]{1,100}$/.test(cursor.type) ? cursor.type : 'unknown';
+                    const sequence = Number.isSafeInteger(cursor.sequence) ? ` (sequence_number=${cursor.sequence})` : '';
+                    error.code = 'OPENAI_RESPONSES_UNKNOWN_EVENT';
+                    error.message = `Unhandled response stream event: ${type}${sequence}`;
+                }
+                throw error;
             }
         };
 
-        const allowCompatibilityFallback = !isOfficialOpenAIBaseUrl(this.config.baseUrl);
-        const sendRequest = typeof task.onStreamProgress === 'function'
-            ? createStreamRequest
-            : createRequest;
-        let response;
-        let parsed;
-        const legacy = transport?.legacySystemInInput === true;
-        const claimFallback = () => {
-            if (!transport) return true;
-            if (!transport.claimFallback()) return false;
-            transport.legacySystemInInput = true;
-            return true;
-        };
-
+        let response, parsed;
         try {
-            response = await sendRequest(legacy, 'initial');
+            task.onModelDispatch?.();
+            response = typeof task.onStreamProgress === 'function'
+                ? await createStreamRequest()
+                : await this.client.responses.create(body, { signal: task.signal });
             parsed = parseResponse(response);
         } catch (error) {
-            if (legacy || !allowCompatibilityFallback || !shouldRetryWithLegacySystem(error) || !claimFallback()) {
-                throw attachRequestInspection(error);
-            }
-            response = await sendRequest(true, 'legacy_system_error');
-            try {
-                parsed = parseResponse(response);
-            } catch (retryError) {
-                throw attachRequestInspection(retryError);
-            }
-        }
-
-        if (!legacy && allowCompatibilityFallback
-            && requestAttempts.length < 2
-            && !parsed.text
-            && !parsed.toolCalls.length && claimFallback()) {
-            response = await sendRequest(true, 'empty_response');
-            try {
-                parsed = parseResponse(response);
-            } catch (retryError) {
-                throw attachRequestInspection(retryError);
-            }
+            if (error && typeof error === 'object') error.requestInspection = requestInspection;
+            throw error;
         }
 
         return {
@@ -640,19 +520,15 @@ export class OpenAIResponsesAdapter {
             toolCalls: parsed.toolCalls,
             toolCallsAreNative: true,
             thoughts: parsed.thoughts,
-            ...readResponseCompletion('responses', response.incomplete_details?.reason || response.status,
-                parsed.output.some(item => item?.type === 'message' && Array.isArray(item.content)
-                    && item.content.some(part => part?.type === 'refusal'))),
-            // A completed response can still explicitly refuse all or part of the request.
-            refused: parsed.output.some(item => item?.type === 'message' && Array.isArray(item.content)
-                && item.content.some(part => part?.type === 'refusal')),
+            ...parsed.finish,
+            refused: parsed.refused,
             ...(response.usage ? { usage: response.usage } : {}),
             model: response.model || this.config.model,
             provider: 'openai-responses',
             providerPayload: parsed.output.length
                 ? { openAIResponseOutput: buildReplayableResponseOutput(parsed.output) }
                 : undefined,
-            requestInspection: buildRequestInspection(),
+            requestInspection,
         };
     }
 }

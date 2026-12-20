@@ -1,8 +1,10 @@
 import { loadSharedAgentSettings } from '../../agent-core/settings-repository.js';
 import { resolveExecutionProviderConfig, isSillyTavernProvider } from '../../agent-core/provider-resolution.js';
+import { VERTEX_PROVIDER } from '../../agent-core/vertex-config.js';
 import { SUMMARY_AGENT_SCOPE } from './settings.js';
 import { buildProviderAssistantToolCallMessage, buildProviderToolResultMessage, resolveResultToolCalls } from '../../agent-core/runtime/protocol.js';
 import { replayAfterPrefixChange } from '../../agent-core/runtime/history-replay.js';
+import { chatWithUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
 import { createDeliveryExecutor, isDeliveryTool, TOOL_DELIVER, DELIVERY_FINAL_STEP } from '../../agent-core/runtime/response-delivery.js';
 import { memoryBrief, MEMORY_RESPONSE_REPAIR, MEMORY_SAVE_RECOVERY } from './prompt.js';
 import { memoryChatTools, MEMORY_TOOLS, READ_MAINTENANCE_TOOL, RECOVER_MAINTENANCE_SAVE_TOOL, GRAPH_VISIBILITY_TOOL } from './tools.js';
@@ -20,7 +22,10 @@ export { estimateMemoryChatContext } from './conversation.js';
 export async function createSharedMemoryAgent() {
     const settings = await loadSharedAgentSettings();
     const config = resolveExecutionProviderConfig(settings, SUMMARY_AGENT_SCOPE);
-    requireMemory(config.model?.trim() && (isSillyTavernProvider(config.provider) || config.baseUrl?.trim()), 'not_configured');
+    // Vertex resolves official endpoints and validates relay URLs when its adapter is created.
+    if (config.provider !== VERTEX_PROVIDER && !isSillyTavernProvider(config.provider)) {
+        requireMemory(config.baseUrl?.trim(), 'not_configured');
+    }
     const core = await import('../../agent-core/browser-entry.js');
     const { getRequestHeaders } = await import('../../../../../../../script.js');
     core.setHostChatCompletionsRequestHeadersProvider(() => getRequestHeaders());
@@ -31,7 +36,7 @@ export const memoryRunId = () => Array.from(crypto.getRandomValues(new Uint8Arra
 
 /** A turn owns its provider session and write baseline; chat history is only material. */
 export async function runMemoryAgent(session, { adapter, config, signal, onCall = () => {}, onProgress = () => {},
-    onStream = () => {}, onContext = () => {}, mode = 'auto', question = '', history = [], review, readMaintenance,
+    onStream = () => {}, onContext = () => {}, onUsage, mode = 'auto', question = '', history = [], review, readMaintenance,
     onFinish, onRecover, readCurrent, setGraphVisibility, summaryStyle, limits: requestedLimits, runId = memoryRunId(), createSummaryAdapter, countTokens } = {}) {
     const limits = memoryRequestLimits(config, requestedLimits);
     const calls = [], receipts = [];
@@ -131,11 +136,11 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
         calls.push(call);
         try {
             if (kind === 'maintenance') session?.inputProvided();
-            const result = await target.chat({ temperature: config.temperature, maxTokens: config.maxTokens,
+            const result = await chatWithUsage(target, { temperature: config.temperature, maxTokens: config.maxTokens,
                 reasoning: config.reasoning, signal, captureRawAssistantMessage: true,
                 ...(kind === 'maintenance' ? { onStreamProgress: snapshot => {
                     if (!delivery && !pages && !session?.hasPending && !recovery) onStream(snapshot);
-                } } : {}), ...request });
+                } } : {}), ...request }, onUsage && (usage => onUsage(usage, kind)));
             recordMemoryResponse(call, result);
             return { result, call };
         } catch (error) {

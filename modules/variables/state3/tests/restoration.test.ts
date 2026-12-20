@@ -65,6 +65,40 @@ test('R2: recovery changes and validation diagnostics remain distinct from histo
     } finally { globalThis.document = prior; }
 });
 
+test('a historical selector lets JS check the batch start only during settlement, and still checks current values on restore', async () => {
+    const host = fixture(), bundle = equipmentExample();
+    const points = { of: { in: 'members', key: { get: ['current'] } }, path: ['points'] };
+    bundle.definition = { ...bundle.definition, schema: {}, initial: { current: 'A', team: { A: { points: 42 } }, reward: 0, flag: false },
+        access: [{ path: ['flag'], direct: true, description: 'Flag' }], scopes: { members: { each: ['team'], use: {} } },
+        rules: [], triggers: [], views: {}, actions: [{
+            id: 'leave', title: 'Leave', description: 'Cash out', conversions: [], requires: { literal: true },
+            parameters: { type: 'object', properties: { who: { target: ['members'] } }, required: ['who'] },
+            effects: [{ remove: { of: 'who' } }, { path: ['reward'], value: { get: points } }],
+        }],
+        functions: { valid: { reads: [points], description: 'Check payout' } },
+        constraints: [{ id: 'payout', description: 'Match starting points', test: { op: 'or', args: [
+            { op: 'eq', args: [{ get: ['reward'] }, { literal: 0 }] },
+            { call: 'valid', args: [{ get: ['current'] }, { get: ['reward'] }] },
+        ] } }],
+    };
+    bundle.functions = { valid: `([id, reward], {before}) => before(['team', id, 'points']) === reward` };
+    accepted(await host.service.enable(bundle));
+    accepted(await host.service.apply([{ op: 'set', path: ['flag'], value: true }]));
+    const first = host.saved();
+    first.records.push({ entries: [] });
+    host.load(first);
+    accepted(await host.service.apply([{ action: 'leave', params: { who: 'A' } }]));
+    const saved = host.saved(), previous = saved.records.flatMap(record => record.entries);
+    saved.records[0].entries = [];
+    host.load(saved);
+    const restored = accepted((await host.service.restoreSelection(previous, saved.records[1].entries, { check: true }))!);
+    assert.deepEqual(restored.state, { current: 'A', team: {}, reward: 42, flag: false });
+    assert.deepEqual(restored.restoration, []);
+    bundle.functions.valid = `([id, reward], {get}) => get(['team', id, 'points']) === reward`;
+    const issues = await validateState(compileDefinition(bundle), { bundle, state: restored.state, params: {} });
+    assert.deepEqual(issues.map(issue => issue.rule), ['payout']);
+});
+
 // R5: a historical restore cannot invent a batch baseline and report a valid transition as a conflict.
 // Cost: false rule failures that mislead the player into undoing correct state.
 test('R5: restoration skips unavailable before reads, but still checks current state and real batches', async () => {

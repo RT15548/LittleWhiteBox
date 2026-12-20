@@ -22,6 +22,28 @@ const description = 'A fully clothed traveler gazes out over a moonlit river.';
 const makeSettings = provider => ({ ...createDefaultSettings(provider), apiKey: 'test-key', apiBaseUrl: 'https://image.example.test/v1', sendMode: 'backend' });
 const wireText = (provider, item) => provider === 'gemini' ? item.payload.contents[0].parts[0].text : item.payload.prompt;
 
+// 鉴权协议错配：前后端只发选定的请求头，401 后不得换头重发。
+test('Gemini uses only the chosen credential header on the same endpoint in both transports', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 401 }));
+    const frontend = createMultimodalFrontendTransport('gemini');
+    const signal = new AbortController().signal;
+    for (const authMode of ['bearer', 'native']) {
+        const settings = { ...makeSettings('gemini'), apiBaseUrl: 'https://image.example.test/v1beta', authMode };
+        const { context, items, delay } = compileMultimodalBatch('gemini', [{ scene: description }], createGenerationRecipe('gemini', settings));
+        const job = service.normalizeImageJobRequest({ provider: 'gemini', requestId: 'auth-job', context, items, delay }, { gemini });
+        const before = fetch.mock.callCount();
+        await assert.rejects(frontend.requestImage(context, items[0], { signal }));
+        await assert.rejects(gemini.execute({ context: job.context, item: job.items[0], signal }));
+        assert.equal(fetch.mock.callCount(), before + 2);
+        for (const { arguments: [url, init] } of fetch.mock.calls.slice(before)) {
+            assert.equal(url.href, `${settings.apiBaseUrl}/models/${settings.paramsPresets[0].params.model}:generateContent`);
+            const headers = new Headers(init.headers);
+            assert.equal(headers.get('authorization'), authMode === 'bearer' ? `Bearer ${settings.apiKey}` : null);
+            assert.equal(headers.get('x-goog-api-key'), authMode === 'native' ? settings.apiKey : null);
+        }
+    }
+});
+
 test('the assistant can request GPT Image WebP for this call without changing the saved preset', async () => {
     const validate = new Ajv().compile(drawTools()[0].function.parameters);
     const request = { provider: 'openai', prompt: 'Draw a paper lantern', params: { outputFormat: 'webp' } };
@@ -110,7 +132,7 @@ for (const provider of ['gemini', 'openai']) {
                 stages.push('submit');
                 assert.equal(job.provider, provider);
                 assert.deepEqual(job.context, { url: settings.apiBaseUrl, key: settings.apiKey,
-                    ...(provider === 'openai' ? { imageApi: 'images', responsesModel: '' } : {}) });
+                    ...(provider === 'openai' ? { imageApi: 'images', responsesModel: '' } : { authMode: 'native' }) });
                 assert.equal(job.items.length, 1);
                 assert.equal(handlers.retryCreate, false);
                 const { request } = job.items[0];

@@ -19,14 +19,22 @@ const root = import.meta.dirname;
 // Type-aware lint shares the root compiler policy, but includes authored files only.
 fs.mkdirSync(path.join(root, 'output'), { recursive: true });
 const lintProjectDirectory = fs.mkdtempSync(path.join(root, 'output/eslint-project-'));
-const lintProject = path.join(lintProjectDirectory, 'tsconfig.json');
-fs.writeFileSync(lintProject, JSON.stringify({
-    extends: path.join(root, 'tsconfig.json'),
-    files: collectSourceFiles(root, new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.vue'])),
-    include: [],
-    exclude: [],
-}));
 process.once('exit', () => fs.rmSync(lintProjectDirectory, { recursive: true }));
+
+const scriptExtensions = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.vue']);
+export const lintSources = collectSourceFiles(root, new Set([...scriptExtensions, '.html']));
+const scripts = lintSources.filter(file => scriptExtensions.has(path.extname(file)));
+
+export function lintProject(selected) {
+    const project = path.join(lintProjectDirectory, selected ? 'local.json' : 'tsconfig.json');
+    // Include ambient declarations; TypeScript follows imports from the selected roots.
+    const files = selected ? scripts.filter(file => selected.has(file) || /\.d\.[cm]?ts$/.test(file)) : scripts;
+    fs.writeFileSync(project, JSON.stringify({ extends: path.join(root, 'tsconfig.json'), files, include: [], exclude: [] }));
+    return {
+        files: ['**/*.{js,mjs,cjs,ts,mts,cts,vue}'],
+        languageOptions: { parserOptions: { project, tsconfigRootDir: root, extraFileExtensions: ['.vue'] } },
+    };
+}
 
 const typedRules = {
     'curly': ['error', 'all'],
@@ -279,14 +287,7 @@ export default [
         },
     },
     {
-        files: ['**/*.{js,mjs,cjs,ts,mts,cts,vue}'],
-        languageOptions: {
-            parserOptions: {
-                project: lintProject,
-                tsconfigRootDir: root,
-                extraFileExtensions: ['.vue'],
-            },
-        },
+        ...lintProject(),
         rules: {
             '@typescript-eslint/no-floating-promises': ['error', {
                 ignoreVoid: false,

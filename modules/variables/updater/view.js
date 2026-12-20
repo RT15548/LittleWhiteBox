@@ -54,10 +54,6 @@ export function createUpdaterView(api) {
         const auto = element('input'); auto.type = 'checkbox'; auto.checked = settings.auto;
         auto.addEventListener('change', () => { settings.auto = auto.checked; save(); });
         const autoLabel = element('label', null, 'xb-variable-check'); autoLabel.append(auto, COPY.auto);
-        const source = element('select');
-        for (const [key, text] of Object.entries(COPY.sources)) { const option = element('option', text); option.value = key; source.append(option); }
-        source.value = settings.source; source.addEventListener('change', () => { settings.source = source.value; save(); });
-        const sourceLabel = element('label', COPY.source); sourceLabel.append(source);
         const help = element('section', null, 'xb-variable-help');
         paragraphs(help, COPY.help);
         const author = element('details', null, 'xb-variable-help'), content = element('pre');
@@ -67,8 +63,8 @@ export function createUpdaterView(api) {
         actions.append(button(COPY.preview, async () => { content.textContent = JSON.stringify(await api.preview(), null, 2); }, settingsView.notice),
             button(COPY.assistant, async () => { await api.openAssistant(); settingsView.dialog.close(); }, settingsView.notice));
         author.append(actions, content);
-        apiEditor = createVariableApiSettings(source);
-        main.append(element('h3', COPY.pluginUpdate), autoLabel, sourceLabel, apiEditor.element, help, author);
+        apiEditor = createVariableApiSettings('variables2');
+        main.append(element('h3', COPY.pluginUpdate), autoLabel, apiEditor.element, help, author);
     }
     function renderResult() {
         try { renderUpdateResult(api.result(), resultView.main); }

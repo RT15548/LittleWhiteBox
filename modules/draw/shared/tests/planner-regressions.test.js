@@ -77,14 +77,13 @@ for (const refused of [false, true]) {
                 return adapter;
             } },
         });
-        if (refused) await assert.rejects(invoke);
-        else {
-            const { result } = await invoke();
-            assert.equal(result.responseInfo.hasError, true);
-            assert.equal(result.responseInfo.choiceCount, 0);
-        }
+        await assert.rejects(invoke, { code: 'PROVIDER_REQUEST_FAILED' });
         const history = getDrawAgentDiagnosticHistory();
         assert.ok(history.length > 0);
+        if (!refused) {
+            assert.equal(history[0].attempts[0].responseInfo.hasError, true);
+            assert.equal(history[0].attempts[0].responseInfo.choiceCount, 0);
+        }
         assert.equal(JSON.stringify(history).includes(fakeKey), false);
         assert.match(JSON.stringify(history), refused ? /"refused":true/ : /"hasError":true/);
     });
@@ -155,9 +154,11 @@ for (const outcome of ['success', 'error', 'throw']) {
         });
         await surface.refresh();
         const pendingRefresh = surface.refresh({ background: true });
+        root.querySelector('[data-edit-model]').click();
         const input = root.querySelector('#xb-assistant-model');
         input.value = 'newer-model';
         input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        root.querySelector('#xb-assistant-apply-model').click();
         root.querySelector('#xb-assistant-save').dispatchEvent(new window.Event('click', { bubbles: true }));
         assert.equal(surface.getState().configSave.status, 'saving');
         await surface.refresh({ background: true });
@@ -173,9 +174,9 @@ for (const outcome of ['success', 'error', 'throw']) {
             await surface.refresh({ background: true });
             assert.equal(loads, 2);
         } else {
-            assert.equal(stored.presets.A.model, 'newer-model');
+            assert.equal(stored.services[0].models[0].model, 'newer-model');
         }
         assert.equal(root.querySelector('#xb-assistant-model').value, 'newer-model');
-        assert.equal(surface.getState().configDraft.model, 'newer-model');
+        assert.equal(surface.getState().configDraft.service.models[0].model, 'newer-model');
     });
 }

@@ -1,8 +1,8 @@
 import { collectFilterRuleRanges, normalizeMessageSceneSourceText } from './scene-source.js';
 import { createDrawImageSlotRegex } from './image-marker-syntax.js';
+import { mapDisplayedSelection } from './selection-alignment.js';
 
 export const MIN_SELECTION_LENGTH = 2;
-export const SELECTION_CONTEXT_CHARS = 80;
 
 const NAMED_HTML_ENTITIES = Object.freeze({
     amp: '&',
@@ -139,10 +139,13 @@ export function scanVisibleProjection(sourceText) {
 
     const pushChar = (ch, start, end) => {
         if (/\s/.test(ch)) {
+            const breakLine = ch === '\n' || ch === '\r';
             if (!lastWasSpace && visChars.length > 0) {
-                visChars.push(' ');
+                visChars.push(breakLine ? '\n' : ' ');
                 srcMap.push([start, end]);
                 lastWasSpace = true;
+            } else if (breakLine && lastWasSpace) {
+                visChars[visChars.length - 1] = '\n';
             }
             return;
         }
@@ -221,8 +224,9 @@ export function scanVisibleProjection(sourceText) {
                     }
                 }
                 index = raw ? skipRawElement(source, tag) : tag.end;
-                if (raw || tag.name === 'br' || tag.name === 'hr' || BLOCK_CLOSING_TAGS.has(tag.name)) {
-                    pushChar(' ', index, index);
+                if (raw) pushChar(' ', index, index);
+                else if (tag.name === 'br' || tag.name === 'hr' || BLOCK_CLOSING_TAGS.has(tag.name)) {
+                    pushChar('\n', index, index);
                 }
                 continue;
             }
@@ -283,7 +287,7 @@ export function scanVisibleProjection(sourceText) {
         index += 1;
     }
 
-    while (visChars.length > 0 && visChars[visChars.length - 1] === ' ') {
+    if (lastWasSpace) {
         visChars.pop();
         srcMap.pop();
     }
@@ -445,30 +449,39 @@ function advancePastTrailingParagraphSlots(rawSource, cleanOffset) {
     return nextCleanOffset;
 }
 
-export function locateSelectionInSource(sourceText, { selectionText, contextBefore = '', contextAfter = '' }, filterRules) {
-    const needle = String(selectionText ?? '').replace(SEARCH_SPACE, '');
-    if (needle.length < MIN_SELECTION_LENGTH) return null;
+export function resolveSelectionInSource(sourceText, selection, filterRules) {
+    const selectionText = String(selection.selectionText ?? '');
+    const needle = selectionText.replace(SEARCH_SPACE, '');
+    if (needle.length < MIN_SELECTION_LENGTH) return { reason: 'empty' };
 
     const rawSource = String(sourceText ?? '');
     const cleanSource = normalizeMessageSceneSourceText(rawSource);
-    if (!cleanSource.trim()) return null;
-
     const excluded = collectFilterRuleRanges(cleanSource, filterRules);
     const { vis, srcMap, paragraphs, inlineSpans } = scanVisibleProjection(cleanSource);
-    if (!vis) return null;
+    if (!vis) return { reason: 'empty' };
 
-    const match = findBestVisibleMatch(vis, needle, contextBefore, contextAfter);
-    if (!match || match.start < 0 || match.end <= match.start || match.end > srcMap.length) {
-        return null;
-    }
+    // Text-only callers of the public facade predate DOM snapshots. Never
+    // retry a failed positional mapping by searching for the displayed words.
+    const positioned = 'displayText' in selection || 'selectionStart' in selection || 'selectionEnd' in selection;
+    const intersectsFilter = (start, end) => excluded.some(([from, to]) => from < end && start < to);
+    const protectedGap = (before, after) => intersectsFilter(srcMap[before]?.[1] ?? 0, srcMap[after]?.[0] ?? cleanSource.length);
+    const match = positioned ? mapDisplayedSelection(vis, { ...selection, selectionText }, protectedGap)
+        : findBestVisibleMatch(vis, needle, selection.contextBefore ?? '', selection.contextAfter ?? '');
+    if (!match) return { reason: 'notFound' };
+    if (match.reason) return match;
 
     const selectionStart = srcMap[match.start][0];
     const selectionEnd = srcMap[match.end - 1][1];
-    if (excluded.some(([start, end]) => start < selectionEnd && end > selectionStart)) return null;
+    if (intersectsFilter(selectionStart, selectionEnd)) return { reason: 'protected' };
     const paragraphEnd = paragraphs.find(({ start, end }) => start <= selectionEnd && selectionEnd < end)?.end
         ?? advanceToParagraphEnd(cleanSource, selectionEnd, excluded, inlineSpans);
-    if (excluded.some(([start, end]) => start < paragraphEnd && paragraphEnd < end)) return null;
     const insertOffset = advancePastTrailingParagraphSlots(rawSource, paragraphEnd);
+    if (excluded.some(([start, end]) => start < insertOffset && paragraphEnd < end)) return { reason: 'protected' };
 
     return { cleanSource, insertOffset };
+}
+
+export function locateSelectionInSource(sourceText, selection, filterRules) {
+    const result = resolveSelectionInSource(sourceText, selection, filterRules);
+    return result.reason ? null : result;
 }

@@ -34,8 +34,11 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
     const latestUser = () => latestUserIndex(getContext().chat);
     const receiptAt = (index: number) => beforeReceipt(adapter.capture(index).records[index]);
     const supportsBefore = () => enabled() && adapter.bundle().definition.updates.includes('before');
-    function interrupt() { generation++; active?.controller.abort(); updater.interrupt(); }
-    function cancel() { interrupt(); updater.cancel(); }
+    function cancel() { generation++; active?.controller.abort(); updater.cancel(); }
+    function cancelTask(index: number) {
+        if (active && active.message === getContext().chat[index]) {active.controller.abort();}
+        updater.cancelTask(index);
+    }
     function changed() { cancel(); candidate = undefined; eligible = false; clearPrompt(); }
     async function waitForIdle(signal: AbortSignal) {
         while (isGenerating()) { signal.throwIfAborted(); await new Promise(resolve => setTimeout(resolve, 25)); }
@@ -53,21 +56,23 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         candidate = ctx.chat[index];
         await Generate('regenerate');
     }
-    async function run(index: number, autoResume: boolean) {
+    async function run(index: number, autoResume: boolean, automatic = false) {
         assertTarget(index);
         if (active || updater.status().busy) {reject('commit-busy');}
         let finish!: () => void;
         const finished = new Promise<void>(resolve => {finish = resolve;});
-        const ctx = getContext(), message = ctx.chat[index], own = { controller: new AbortController(), message, chatId: ctx.chatId, finished };
+        const ctx = getContext(), message = ctx.chat[index], turn = generation;
+        const owner = automatic ? undefined : adapter.capture(index, [], 'replace');
+        const own = { controller: new AbortController(), message, chatId: ctx.chatId, finished };
         active = own; refresh();
         const { signal } = own.controller, inputDigest = digest(message.mes), sameVersion = captureReplyVersion(message);
         const current = () => active === own && !signal.aborted && getContext().chatId === own.chatId
-            && getContext().chat[index] === message && sameVersion() && supportsBefore();
+            && getContext().chat[index] === message && latestUser() === index && sameVersion() && supportsBefore();
         let result: Result | undefined;
         try {
             await waitForIdle(signal);
-            if (!current()) {return;}
-            result = await retain(updater.update({ index, stage: 'before', signal }), index);
+            if (!current() || automatic && turn !== generation) {return;}
+            result = await retain(updater.update({ index, stage: 'before', signal, origin: automatic ? 'turn' : 'manual', owner }), index);
             if (!current()) {return;}
             if (!result.ok && result.diagnostics.some(issue => issue.code === 'stale-target' || issue.code === 'cancelled')) {return result;}
             const previous = receiptAt(index)?.beforeUpdate;
@@ -88,7 +93,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
             finish();
             if (active === own) {active = undefined; refresh();}
         }
-        if (!signal.aborted && result?.ok && result.saved !== false && result.receipt?.beforeUpdate?.outcome !== 'failed' && autoResume) {await resume(index);}
+        if (turn === generation && !signal.aborted && result?.ok && result.saved !== false && result.receipt?.beforeUpdate?.outcome !== 'failed' && autoResume) {await resume(index);}
         return result;
     }
     async function record(index: number, outcome: BeforeUpdate['outcome']) {
@@ -120,13 +125,22 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
             if (!eligible || !['normal', 'regenerate', '', undefined].includes(type) || ctx.chat.at(-1) !== message
                 || (candidate !== message && type !== 'regenerate') || !message.mes?.trim()) {return;}
             abort(true);
-            // A new player turn cancels the old request. Wait for that owner to
-            // release the updater; only the newest generation may take it next.
-            const turn = generation, previous = active?.finished;
+            // Let the host unwind first: both capture and the reply queue need
+            // an idle host. Never await either inside the generation interceptor.
+            const turn = generation, sameVersion = captureReplyVersion(message);
+            const current = () => turn === generation && getContext().chat[index] === message
+                && getContext().chat.at(-1) === message && sameVersion() && enabled();
             observeBackgroundTask(Promise.resolve(report((async () => {
-                await previous;
-                await drainReplies?.();
-                if (turn === generation && getContext().chat.at(-1) === message && enabled()) {await run(index, true);}
+                do {
+                    await active?.finished;
+                    if (!current()) {return;}
+                    await updater.released();
+                    if (!current()) {return;}
+                    await drainReplies?.();
+                } while (current() && (active || updater.status().busy));
+                if (!current()) {return;}
+                if (receiptAt(index)?.beforeUpdate) {await resume(index);}
+                else {await run(index, true, true);}
             })())), { source: import.meta.url, operation: 'before' });
         } catch (error) {
             abort(true);
@@ -135,14 +149,12 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         }
     }
     events.on(event_types.GENERATION_STARTED, (type: string, _options: unknown, dryRun: boolean) => {
-        if (!dryRun && !['quiet', 'impersonate', 'continue'].includes(type)) {
+        if (!dryRun && !['quiet', 'impersonate'].includes(type)) {
             const index = latestUser(), ctx = getContext();
-            // Regenerating the same unfinished player turn resumes its paid input.
-            // New messages and other generation modes discard it; retryIndex checks its basis.
-            if (updater.status().stage === 'after') {generation++; candidate = undefined;}
-            else if (type === 'regenerate' && ctx.chat[index] === ctx.chat.at(-1) && updater.status().retryIndex === index) {interrupt();}
-            else {cancel();}
-            clearPrompt(); eligible = false;
+            const resumeIndex = type === 'regenerate' && ctx.chat[index] === ctx.chat.at(-1) ? index : undefined;
+            updater.generationStarted(type === 'continue', resumeIndex);
+            if (type === 'continue') {return;}
+            generation++; candidate = undefined; clearPrompt(); eligible = false;
         }
     });
     events.on(event_types.GENERATION_AFTER_COMMANDS, (type: string, options: { automatic_trigger?: boolean }, dryRun: boolean) => {
@@ -160,7 +172,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
     return {
         run: (index: number) => run(index, getContext().chat[index] === getContext().chat.at(-1)),
         skip: (index: number) => record(index, 'skipped'), undo: (index: number) => record(index, 'undone'),
-        resume, cancel, changed,
+        resume, cancel, cancelTask, changed,
         status: () => active ? { ...updater.status(), busy: true, phase: updater.status().busy ? updater.status().phase : 'preparing', index: getContext().chat.indexOf(active.message) } : updater.status(),
         dispose() { changed(); events.cleanup(); unregisterGenerateInterceptor(ID); },
     };

@@ -3,6 +3,7 @@ import { REVIEW_LIMITS } from './limits.js';
 import { requireMemory } from './errors.js';
 import { memoryRunError } from './run-feedback.js';
 import { MEMORY_CHAT_COPY } from './chat-copy.js';
+import { recordModelUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
 
 export const MEMORY_CHAT_PAGE_SIZE = 20;
 export const MEMORY_CHAT_TOOL_LIMIT = 20;
@@ -17,6 +18,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
     let context = contextPending('loading'), estimateContext = createMemoryChatContextEstimator();
     let updateTimer = null, contextTimer = null;
     const emitted = new Map();
+    const conversation = {};
     const notify = (immediate = false) => {
         if (immediate) { clearTimeout(updateTimer); updateTimer = null; changed(); }
         else if (updateTimer === null) updateTimer = setTimeout(() => { updateTimer = null; changed(); }, 100);
@@ -38,6 +40,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
         generation++;
         clearTimeout(contextTimer); contextTimer = null;
         binding = identity();
+        conversation.modelUsage = null;
         turns = []; history = []; beforeLast = []; draft = ''; activeId = null; failure = '';
         pendingRun = null; pageOffset = 0; emitted.clear();
         context = contextPending(binding ? 'loading' : 'unavailable');
@@ -68,7 +71,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
                 newer: pageOffset > 0 ? Math.max(0, pageOffset - MEMORY_CHAT_PAGE_SIZE) : null },
             draft, activeId, activeStatus: activeId ? turns.at(-1)?.status : null,
             busy: activeId !== null, automatic: current.automatic, ranges: current.ranges, canMaintain: current.canMaintain,
-            context: structuredClone(context), error: failure };
+            context: structuredClone(context), modelUsage: conversation.modelUsage, error: failure };
     }
     function query(request = {}) {
         synchronize();
@@ -130,6 +133,9 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
                 } },
                 onStream: value => { if (current()) { receiveAnswer(value.text); update(); } },
                 onContext: value => { if (current()) { context = { ...value, status: 'ready' }; update(); } },
+                onUsage: (usage, kind) => {
+                    if (current()) recordModelUsage(conversation, turn, usage, { auxiliary: kind === 'compaction' });
+                },
                 onCall: ({ call, result, tools = [], plan, reviewed }) => {
                     if (!current() || call.kind === 'compaction') return;
                     receiveAnswer(result?.text);
@@ -196,6 +202,7 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
             // start() owns the terminal error; an explicit clear also completes after setup failure.
             await Promise.allSettled(pendingRun ? [pendingRun] : []);
             if (epoch === generation && binding === identity()) {
+                conversation.modelUsage = null;
                 turns = []; history = []; beforeLast = []; failure = ''; pageOffset = 0; emitted.clear();
                 refreshContext(); notify(true);
             }

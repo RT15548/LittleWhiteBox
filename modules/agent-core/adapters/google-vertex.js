@@ -71,7 +71,7 @@ export class GoogleVertexAdapter extends GoogleAdapter {
     }
 }
 
-export async function pullVertexModels(config, { signal } = {}) {
+export async function pullVertexModels(config, { signal, filter } = {}) {
     const endpoint = resolveVertexEndpoint(config, { modelRequired: false });
     const getHeaders = createVertexAuth(endpoint, config.apiKey);
     const models = [];
@@ -86,7 +86,7 @@ export async function pullVertexModels(config, { signal } = {}) {
         if (relay) models.push(...extractModelListIds(data));
         for (const item of data.publisherModels || []) {
             const id = String(item.name || '').split('/').at(-1);
-            if (/^gemini-/.test(id) && !/image|embedding|tts|live|audio/i.test(id)) models.push(id);
+            if (id && (filter === 'all' || (/^gemini-/.test(id) && !/image|embedding|tts|live|audio/i.test(id)))) models.push(id);
         }
         pageToken = data.nextPageToken || '';
     } while (pageToken);

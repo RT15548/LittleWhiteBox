@@ -1,6 +1,6 @@
 import { AGENT_IMAGE_INPUT_COPY } from '../../../agent-core/config.js';
 
-const API_ADDRESS_GUIDANCE = '找不到 API 接口，请检查 API 预设里的地址。';
+const API_ADDRESS_GUIDANCE = '找不到 API 接口，请检查 供应商的地址。';
 const MISSING_ROUTE = /\b(?:route|endpoint|path)\s+(?:was\s+)?not found\b|\bcannot\s+post\s+\/|\b404 page not found\b/i;
 const UNSUPPORTED_IMAGE_INPUT = /\b(?:model\b[^.\n]{0,80}\b(?:does not|doesn't) support (?:image inputs?|images?|vision)|(?:image inputs?|images?|vision)\s+(?:is|are)\s+not supported (?:by|for|on) (?:this|the|your) model|image_url is only supported by certain models)\b/i;
 

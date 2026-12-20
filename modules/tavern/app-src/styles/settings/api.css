@@ -387,15 +387,6 @@
     font-size: 12px;
 }
 
-.tavern-api-settings .xb-assistant-runtime {
-    border-left: 2px solid rgba(var(--xb-accent-rgb), 0.34);
-    color: var(--xb-text-muted);
-    background: transparent;
-    padding: 4px 0 4px 12px;
-    font-size: 12px;
-    line-height: 1.5;
-}
-
 .tavern-api-settings .xb-assistant-toast {
     min-height: 20px;
     color: var(--xb-gold);
@@ -536,7 +527,6 @@
     }
 
     .settings-layout .tavern-api-settings .xb-assistant-config-note,
-    .settings-layout .tavern-api-settings .xb-assistant-runtime,
     .settings-layout .tavern-api-settings .xb-assistant-inline-status,
     .settings-layout .tavern-api-settings .xb-assistant-toast {
         color: var(--xb-text-muted);

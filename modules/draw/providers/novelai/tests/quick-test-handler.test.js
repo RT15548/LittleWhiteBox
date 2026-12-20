@@ -37,9 +37,56 @@ const bundle = await build({
         });
         builder.onLoad({ filter: /.*/, namespace: 'host' }, ({ path }) => ({ contents: stubs[path] }));
         builder.onLoad({ filter: /[\\/]novel-draw\.js$/ }, async ({ path }) => ({
-            contents: `${await readFile(path, 'utf8')}\ngenerateNovelImage = (...args) => globalThis.__quickTestHandler.generate(...args); export { handleFrameMessage, pushTestHistory, saveCharacterReference }; export {loadSharedDrawSettings, getSharedDrawSettings, mergeNovelDrawProviderSettingsIntoStorageRoot, updateSharedDrawSettingsPersistent} from '../../shared/draw-settings.js';`,
+            contents: `${await readFile(path, 'utf8')}\ngenerateNovelImage = (...args) => globalThis.__quickTestHandler.generate(...args); export { handleFrameMessage, pushTestHistory, saveCharacterReference, executePreparedNovelRequest }; export {loadSharedDrawSettings, getSharedDrawSettings, mergeNovelDrawProviderSettingsIntoStorageRoot, updateSharedDrawSettingsPersistent} from '../../shared/draw-settings.js';`,
         }));
     } }],
+});
+
+// Acceptance: the actual direct POST must carry the V5 PNG, not the saved
+// V4.5 bytes. A failed canvas export must never start a paid request.
+test('direct V5 sends the resized PNG part and stops on canvas failure', async t => {
+    const { document, window } = parseHTML('<html><body></body></html>');
+    Object.assign(globalThis, { document, window });
+    const { encodePortraitPng, decodePortrait } = await import('../../../server/providers/image-decoder.mjs');
+    const png = (width, height) => encodePortraitPng({ width, height, data: new Uint8ClampedArray(width * height * 4) });
+    const bitmap = globalThis.createImageBitmap;
+    t.after(() => { globalThis.createImageBitmap = bitmap; });
+    globalThis.createImageBitmap = async blob => ({
+        ...await decodePortrait(Buffer.from(await blob.arrayBuffer())), close() {},
+    });
+    const createElement = document.createElement.bind(document);
+    let failed = false;
+    t.mock.method(document, 'createElement', tag => tag === 'canvas' ? {
+        getContext: () => ({ fillRect() {}, drawImage() {} }),
+        async toBlob(done) {
+            done(failed ? null : new Blob([await png(this.width, this.height)], { type: 'image/png' }));
+        },
+    } : createElement(tag));
+    const posted = [];
+    let saved;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (url.startsWith('/user/files/')) return new Response(saved);
+        posted.push(options.body);
+        return new Response('fixture', { status: 400 });
+    });
+    // eslint-disable-next-line no-unsanitized/method -- Only the local handler bundle and offline stubs are loaded.
+    const api = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=direct-reference-fixture.mjs').toString('base64'));
+    const send = () => api.executePreparedNovelRequest({
+        isV5: true, apiUrl: 'https://example.invalid', payload: { model: 'nai-diffusion-5-full', parameters: {} },
+        characterReferenceFile: 'lwb-novel-character-ref-0b2cde11-542d-474d-8bea-962ac6745011.png',
+    }, { sendMode: 'frontend', apiKey: 'test', timeout: 10000 });
+    for (const [w, h, width, height] of [[1024, 1536, 832, 1216], [1536, 1024, 1216, 832], [1472, 1472, 1024, 1024]]) {
+        saved = await png(w, h);
+        await assert.rejects(send(), { status: 400 });
+        const form = posted.shift();
+        const { parameters } = JSON.parse(await form.get('request').text());
+        const part = form.get(parameters.director_reference_images_cached[0].data);
+        const image = await decodePortrait(Buffer.from(await part.arrayBuffer()));
+        assert.deepEqual([image.width, image.height], [width, height]);
+    }
+    failed = true;
+    await assert.rejects(send(), { imageRequestOutcome: 'not-submitted' });
+    assert.equal(posted.length, 0);
 });
 
 test('handler restores an unsaved result after iframe close and retries storage without generating', async () => {

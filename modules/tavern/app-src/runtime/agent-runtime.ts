@@ -17,7 +17,7 @@ export interface XbTavernAgentRuntime {
         messages: XbTavernMessage[];
         tools: unknown[];
         toolChoice: 'auto' | 'none' | string;
-        temperature: number;
+        temperature?: number;
         maxTokens: number | null;
         reasoning: XbTavernResolvedProvider['reasoning'];
         signal?: AbortSignal;

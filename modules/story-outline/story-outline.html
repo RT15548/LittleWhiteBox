@@ -2027,7 +2027,9 @@
 
         #res-msg {
             margin-bottom: 10px;
-            line-height: 1.5
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+            white-space: pre-wrap;
         }
 
         #res-record-box {
@@ -2607,7 +2609,7 @@
 
                         <div class="set-group">
                             <div class="set-group-t">预设数据 (Presets)</div>
-                            <div class="set-hint mb12">勾选要写入预设的数据块:</div>
+                            <div class="set-hint mb12">勾选的内容会随酒馆预设发给写正文的 AI。取消勾选只影响正文，不会关闭小白板的地图或资讯生成。</div>
                             <div id="data-list" class="data-grid"></div>
                         </div>
 
@@ -2746,7 +2748,7 @@
                     <label class="form-l">玩家特殊需求（可选）</label>
                     <textarea class="form-in form-ta" id="world-gen-req" rows="4"
                         placeholder="例如：希望有更多悬疑元素、增加一个神秘组织..."></textarea>
-                    <div class="set-hint">AI 会根据当前世界观和你的需求生成完整的世界数据</div>
+                    <div class="set-hint">重新生成会替换世界和地图，清除区域剧情和等待中的邀请。保留联系人、陌路人和短信，辅助模式也保留大纲。</div>
                 </div>
                 <div id="world-gen-status" class="set-hint"></div>
             </div>
@@ -2791,7 +2793,9 @@
             </div>
             <div class="modal-by">
                 <div class="form-g">
-                    <label class="form-l">UID（世界书条目UID）</label>
+                    <label class="form-l" for="add-book">世界书</label>
+                    <select class="form-in w100" id="add-book"></select>
+                    <label class="form-l" for="add-uid">世界书条目 UID</label>
                     <div class="set-row">
                         <input type="text" class="form-in" id="add-uid" placeholder="请输入世界书条目UID" />
                         <button class="btn btn-s" id="btn-check-uid"><i class="fa-solid fa-search"></i> 检查</button>
@@ -2808,6 +2812,21 @@
             </div>
             <div class="modal-ft fc"><button class="btn btn-s m-cancel">取消</button><button class="btn btn-s btn-p"
                     id="add-ct-ok" disabled>确定</button></div>
+        </div>
+    </div>
+
+    <div class="modal" id="m-save" role="dialog" aria-modal="true" aria-labelledby="save-title">
+        <div class="modal-p sm">
+            <div class="modal-hd fc"><h2 id="save-title">保存未完成</h2></div>
+            <div class="modal-by">
+                <p id="save-reason"></p>
+                <p id="book-saved">世界书已保存，只需重试聊天存档。</p>
+                <p>结果暂存在当前聊天，重试保存不会重新生成。切换聊天、刷新或停用小白板会清除暂存结果。</p>
+            </div>
+            <div class="modal-ft fc">
+                <button class="btn btn-s" id="save-discard">放弃重试</button>
+                <button class="btn btn-s btn-p" id="save-retry">重试保存</button>
+            </div>
         </div>
     </div>
 

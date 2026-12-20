@@ -57,8 +57,9 @@ export function variableCardHost(host: Host) {
                 if (digest(decodeBundle(saved.data.extensions?.[CARD_EXTENSION])) !== digest(bundle)) {throw new Error(host.unconfirmed);}
                 host.publishCharacter(saved); await rulesSaved();
             }
-            const projected = projectVariableFiles(target.root, bundle);
-            return { unchanged, originalGroupHash: digest(bundle), contents: files.map(item => projected.find(candidate => candidate.path === item.path)!.content) };
+            // The confirmed bundle matches the submitted JSON. Keep the editor's
+            // formatting as its baseline so a clean reopen can take newer rules.
+            return { unchanged, originalGroupHash: digest(bundle), contents: files.map(item => item.content) };
         },
         async refresh(target: Target, signal?: AbortSignal) {
             const scopeRoot = `${target.root}variables/`, observed = await observeTree(scopeRoot);

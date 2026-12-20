@@ -3,6 +3,7 @@ import { GOOGLE_SYNTHETIC_HISTORY_SIGNATURE, googleSignatureFromToolId } from '.
 import { buildSamplingParameters } from '../sampling.js';
 import { resolveAgentAuth } from '../provider-auth.js';
 import { attachRequestInspection, readResponseCompletion } from '../runtime/response-completion.js';
+import { inBandProviderError } from '../runtime/provider-error.js';
 import { getToolResultImageLabel } from '../runtime/tool-result-context.js';
 import {
     getLastUserMessageIndex,
@@ -1289,6 +1290,7 @@ export class OpenAICompatibleAdapter {
             }, effectiveReasoning);
         });
 
+        task.onModelUsage?.(usage);
         if (simpleNative) assertSimpleNativeCallBatch(assistantSnapshot.tool_calls);
         assertSignedToolCallsIntact(assistantSnapshot);
         const providerPayload = buildProviderPayload(assistantSnapshot);
@@ -1392,6 +1394,7 @@ export class OpenAICompatibleAdapter {
             const finalCompletion = typeof stream.finalChatCompletion === 'function'
                 ? await stream.finalChatCompletion()
                 : null;
+            task.onModelUsage?.(finalCompletion?.usage ?? usage);
             const finalChoice = finalCompletion?.choices?.[0] || null;
             const finalMessage = finalChoice?.message || assistantSnapshot;
             assertSignedToolCallsIntact(finalMessage);
@@ -1432,8 +1435,14 @@ export class OpenAICompatibleAdapter {
                 signal: task.signal,
             }));
 
+        task.onModelUsage?.(response.usage);
         const choice = response.choices?.[0] || {};
         const message = choice.message || {};
+        if (response.error) {
+            const error = inBandProviderError(response.error, this.auth.apiKey);
+            error.responseInfo = describeCompletionResponse(response, choice, message);
+            throw error;
+        }
         if (simpleNative) assertSimpleNativeCallBatch(message.tool_calls);
         assertSignedToolCallsIntact(message);
         const thoughts = extractThoughtsFromMessage(message, choice);

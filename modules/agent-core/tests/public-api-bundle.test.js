@@ -15,8 +15,9 @@ async function loadShippedCore() {
 test('the shipped Agent entry supports caller-owned replay and host invalidation', async () => {
     const core = await loadShippedCore();
     const settings = core.normalizeAgentSettings({
-        provider: 'google',
-        model: 'fixture', apiKey: '', maxTokens: 512,
+        configVersion: 8, currentPresetName: 'Google', presets: {
+            Google: { provider: 'google', model: 'fixture', apiKey: '', maxTokens: 512 },
+        },
     });
     let enabled = true;
     let loads = 0;
@@ -36,7 +37,7 @@ test('the shipped Agent entry supports caller-owned replay and host invalidation
             } : { text: 'done', toolCalls: [], completion: 'complete', finishReason: 'STOP', truncated: false };
         } }) }),
     });
-    const session = await api.openSession({ api: 'main' });
+    const session = await api.openSession();
     // This external tool protocol must also be reachable from the shipped entry, not only source imports.
     assert.deepEqual(session.web.getTools().map(tool => tool.function.name), ['web_search', 'web_fetch', 'ToolResultRead']);
     assert.throws(() => session.web.read({ reference: 'unavailable' }), { code: 'tool_result_expired' });
@@ -60,7 +61,7 @@ test('the shipped Agent entry supports caller-owned replay and host invalidation
     await assert.rejects(session.chat({ messages }), { code: 'AGENT_DISABLED' });
     assert.equal((await api.getStatus()).enabled, false);
     enabled = true;
-    const next = await api.openSession({ api: 'main' });
+    const next = await api.openSession();
     next.dispose();
     await assert.rejects(next.chat({ messages }), { code: 'AGENT_SESSION_DISPOSED' });
 });
@@ -117,6 +118,9 @@ test('shipped SDKs send current model controls over the actual HTTP wire', async
             assert.equal(body.temperature, undefined);
         } },
         { provider: 'openai-responses', model: 'gpt-6-astra', reasoning: { mode: 'on', effort: 'max' }, check({ body }) {
+            assert.equal(Object.hasOwn(body, 'instructions'), false);
+            assert.deepEqual(body.input[0], { role: 'developer', content: 'offline rules' });
+            assert.equal(body.input[1].role, 'user');
             assert.equal(body.reasoning.effort, 'max');
             assert.equal(body.temperature, undefined);
         } },
@@ -125,7 +129,7 @@ test('shipped SDKs send current model controls over the actual HTTP wire', async
         await t.test(`${provider}/${model}`, async () => {
             const adapter = core.createAgentAdapter({ provider, model, baseUrl, apiKey: 'offline-fixture', timeoutMs: 3000,
                 sampling: { topP: { enabled: true, value: 0.83 }, topK: { enabled: true, value: 37 } } });
-            const result = await adapter.chat({ messages: [{ role: 'user', content: 'offline' }],
+            const result = await adapter.chat({ systemPrompt: 'offline rules', messages: [{ role: 'user', content: 'offline' }],
                 maxTokens: 8192, temperature: 0.2, reasoning });
             assert.equal(result.text, 'OK');
             check(requests.at(-1));

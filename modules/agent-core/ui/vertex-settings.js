@@ -8,7 +8,8 @@ export function buildVertexSettingsMarkup(scope = 'main') {
     return `<div id="${id}-vertex" style="display:none">
         <label><span>${VERTEX_COPY.auth}</span><select id="${id}-vertex-authMode">${VERTEX_AUTH_MODES.map(mode => `<option value="${mode.value}">${mode.label}</option>`).join('')}</select></label>
         <label data-vertex-standard><span>${VERTEX_COPY.account}</span><input id="${id}-vertex-serviceAccountJson" type="password" autocomplete="off" spellcheck="false" /></label>
-        <label data-vertex-standard><span>${VERTEX_COPY.chooseFile}</span><input id="${id}-vertex-file" type="file" accept=".json,application/json" /></label>
+        <label data-vertex-standard><span>${VERTEX_COPY.chooseFile}</span><input id="${id}-vertex-file" type="file" accept=".json,application/json" aria-describedby="${id}-vertex-import" /></label>
+        <div id="${id}-vertex-import" class="xb-assistant-inline-status" role="status" hidden></div>
         <label data-vertex-standard><span>${VERTEX_COPY.project}</span><input id="${id}-vertex-projectId" type="text" placeholder="${VERTEX_COPY.projectPlaceholder}" spellcheck="false" /></label>
         <label data-vertex-standard><span>${VERTEX_COPY.location}</span><input id="${id}-vertex-location" type="text" spellcheck="false" /></label>
         <label><span>${VERTEX_COPY.streamArguments}</span><select id="${id}-vertex-streamFunctionCallArguments"><option value="true">${VERTEX_COPY.streamOn}</option><option value="false">${VERTEX_COPY.streamOff}</option></select></label>
@@ -24,13 +25,46 @@ export function readVertexSettings(root, value, scope = 'main') {
             : root.querySelector(`#${prefix}-vertex-${key}`)?.value ?? entry])));
 }
 
-export function syncVertexSettings(root, provider, value, scope = 'main') {
+function importFeedback(section, message = '', state = 'error') {
+    const status = section.querySelector('[role="status"]');
+    status.textContent = message;
+    status.hidden = !message;
+    for (const kind of ['loading', 'success', 'error']) {
+        status.classList.toggle(`is-${kind}`, Boolean(message) && state === kind);
+    }
+}
+
+export function hasVertexImport(owner) {
+    return pendingImports.has(owner);
+}
+
+export function guardVertexImport(root, scope = 'main', owner) {
+    const section = root.querySelector(`#${prefixFor(scope)}-vertex`);
+    if (!hasVertexImport(owner ?? section)) return false;
+    section.querySelector('[role="status"]').scrollIntoView?.({ block: 'nearest' });
+    return true;
+}
+
+export function clearSavedVertexImport(root, scope = 'main') {
+    const section = root.querySelector(`#${prefixFor(scope)}-vertex`);
+    if (section?.querySelector('[role="status"].is-success')) importFeedback(section);
+}
+
+export function syncVertexSettings(root, provider, value, scope = 'main', owner) {
     const id = prefixFor(scope);
     const vertex = normalizeVertexConfig(value);
     const active = provider === VERTEX_PROVIDER;
     const section = root.querySelector(`#${id}-vertex`);
     if (section) {
-        pendingImports.delete(section);
+        // A service draft can outlive the form DOM (e.g. when web settings are saved).
+        const pending = pendingImports.get(owner);
+        if (pending && active && vertex.authMode === 'service-account') {
+            pending.section = section;
+            importFeedback(section, VERTEX_COPY.reading, 'loading');
+        } else {
+            pendingImports.delete(owner ?? section);
+            importFeedback(section);
+        }
         section.style.display = active ? 'contents' : 'none';
         for (const [key, entry] of Object.entries(vertex)) {
             const input = root.querySelector(`#${id}-vertex-${key}`);
@@ -44,29 +78,44 @@ export function syncVertexSettings(root, provider, value, scope = 'main') {
     if (key) key.style.display = active && vertex.authMode === 'service-account' ? 'none' : '';
 }
 
-export function bindVertexSettings(root, changed, showError, scopes = ['main', 'delegate']) {
-    for (const scope of scopes) {
-        const id = prefixFor(scope);
-        for (const key of Object.keys(normalizeVertexConfig())) {
-            root.querySelector(`#${id}-vertex-${key}`)?.addEventListener(['authMode', 'streamFunctionCallArguments'].includes(key) ? 'change' : 'input', changed);
-        }
-        root.querySelector(`#${id}-vertex-file`)?.addEventListener('change', async event => {
-            const input = event.currentTarget;
-            const file = input.files?.[0];
-            if (!file) return;
-            const section = root.querySelector(`#${id}-vertex`);
-            const request = {};
-            pendingImports.set(section, request);
-            try {
-                const text = await file.text();
-                if (!input.isConnected || pendingImports.get(section) !== request) return;
-                parseVertexServiceAccount(text);
-                root.querySelector(`#${id}-vertex-serviceAccountJson`).value = text;
-                changed();
-            } catch {
-                if (input.isConnected && pendingImports.get(section) === request) showError?.(VERTEX_COPY.invalidAccount);
-            }
-            finally { input.value = ''; }
-        });
+export function bindVertexSettings(root, changed, { scope = 'main', onImportStart, getOwner } = {}) {
+    const id = prefixFor(scope);
+    const section = root.querySelector(`#${id}-vertex`);
+    const account = root.querySelector(`#${id}-vertex-serviceAccountJson`);
+    account.addEventListener('input', () => {
+        pendingImports.delete(getOwner?.() ?? section);
+        importFeedback(section);
+    });
+    for (const key of Object.keys(normalizeVertexConfig())) {
+        const event = ['authMode', 'streamFunctionCallArguments'].includes(key) ? 'change' : 'input';
+        root.querySelector(`#${id}-vertex-${key}`).addEventListener(event, () => changed(key));
     }
+    root.querySelector(`#${id}-vertex-file`).addEventListener('change', async event => {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        if (!file) return;
+        input.value = '';
+        const owner = getOwner?.() ?? section;
+        const pending = { section };
+        pendingImports.set(owner, pending);
+        importFeedback(section, VERTEX_COPY.reading, 'loading');
+        onImportStart?.();
+        let text;
+        try {
+            text = await file.text();
+        } catch {
+            text = null;
+        }
+        if (pendingImports.get(owner) !== pending) return;
+        pendingImports.delete(owner);
+        const target = pending.section;
+        if (!target.isConnected) return;
+        if (text === null) return importFeedback(target, VERTEX_COPY.readFailed);
+        try { parseVertexServiceAccount(text); }
+        catch (error) { importFeedback(target, error.message); return; }
+        const field = target.querySelector(`#${id}-vertex-serviceAccountJson`);
+        field.value = text;
+        field.dispatchEvent(new target.ownerDocument.defaultView.Event('input', { bubbles: true }));
+        importFeedback(target, VERTEX_COPY.imported, 'success');
+    });
 }

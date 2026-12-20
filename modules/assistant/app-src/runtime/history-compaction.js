@@ -1,30 +1,21 @@
 import { createModelRequestRetry } from './model-retry.js';
+import { invalidateContextUsage } from './context-stats.js';
+import { chatWithUsage, recordModelUsage } from '../../../agent-core/runtime/prompt-cache-usage.js';
 import { resetMessageWindow } from '../../../agent-core/ui/message-windowing.js';
-import { checkpointText, currentCheckpoint, currentHistorySummary } from '../state/compaction-history.js';
+import { checkpointText, currentCheckpoint, turnStartCheckpoint } from '../state/compaction-history.js';
 import { projectTaskPlan, taskPlanSnapshot } from '../state/task-plan.js';
 import { selectCompactionRange } from './compaction-range.js';
-import { buildSummaryRequest, readSubmittedSummary } from './summary-request.js';
+import { fitSummaryChunk, prepareSummary, readSubmittedSummary } from './summary-request.js';
 import { ACTIVITY_COPY } from '../ui/activity-copy.js';
 import { loadedSkillIds } from '../../shared/skill-tools.js';
-import { DELEGATE_RUN, PLAN_WRITE } from '../../shared/plan-contract.js';
-import { imageResultFiles } from '../../shared/image-tools.js';
+import { PLAN_WRITE } from '../../shared/plan-contract.js';
+import { activeDrawingHandoffs, archivedDrawingHandoffs } from '../state/drawing-handoffs.js';
 import { preserveToolThinking, replayAfterPrefixChange } from '../../../agent-core/runtime/history-replay.js';
-import { buildSummaryChunks, buildSummarySource } from '../../../agent-core/runtime/summary-chunks.js';
+import { summaryRecordLines } from '../../../agent-core/runtime/summary-chunks.js';
 import { estimateConversationTokens, estimateMessageTokenCosts } from '../../../agent-core/runtime/context-tokens.js';
 import { projectModelHistory } from '../state/message-history.js';
+import { projectDeliveredAnswers } from '../../plugins/delivery/history.js';
 import { TOOL_RESULT_READ } from '../../../agent-core/runtime/tool-result-contract.js';
-
-// The delegate's visible conclusion may be empty even after it produced images.
-// Preserve its exact handoff as data; never store or send image bytes in a summary.
-function delegateDrawingHandoff(message) {
-    if (message.role !== 'tool' || message.toolName !== DELEGATE_RUN) return null;
-    let result;
-    try { result = JSON.parse(message.content); } catch { return null; }
-    const images = imageResultFiles(result).map(file => file.path);
-    const drawingFailures = (Array.isArray(result?.drawingFailures) ? result.drawingFailures : []).filter(Boolean).map(({ error, receiptId, receivedCount }) =>
-        ({ error, receiptId, receivedCount }));
-    return images.length || drawingFailures.length ? { images, drawingFailures } : null;
-}
 
 export function splitMessagesIntoTurns(messages = []) {
     const turns = [];
@@ -108,36 +99,120 @@ export function createHistoryCompactionController(deps) {
         return state.messages.filter(message => !message.approvalRequest);
     }
 
-    async function summarizeMessages({ adapter, providerConfig, presetName }, messages, summary, signal, handoffs, retainedUser) {
+    function summaryRecords(messages) {
+        return projectDeliveredAnswers(projectModelHistory(messages)).filter(message =>
+            (message.role !== 'tool' || message.toolName !== PLAN_WRITE)
+            && (message.role !== 'assistant' || message.content?.trim()
+                || message.toolCalls?.some(call => call.name !== PLAN_WRITE)));
+    }
+
+    async function submitSummary({ adapter, providerConfig }, { request, tokens }, signal) {
+        const limit = requestInputLimit(providerConfig);
+        if (tokens > limit) throw new Error(ACTIVITY_COPY.summaryOverBudget(tokens, limit));
+        const retry = createRequestRetry();
+        let result;
         try {
-            const inputLimit = requestInputLimit(providerConfig);
-            const source = projectModelHistory(retainedUser ? [retainedUser, ...messages] : messages).filter(message =>
-                (message.role !== 'tool' || message.toolName !== PLAN_WRITE)
-                && (message.role !== 'assistant' || message.content?.trim() || !message.toolCalls?.length
-                    || message.toolCalls.some(call => call.name !== PLAN_WRITE)));
-            const format = message => `${message === retainedUser ? '本轮用户原话（将保留在对话中，供理解后续记录）' : messageLabel(message)}: ${getMessageTextForSummary(message, handoffs) || '[空]'}`;
-            for (const lines of buildSummaryChunks(splitMessagesIntoTurns(source), inputLimit, format)) {
-                const request = buildSummaryRequest(buildSummarySource(lines, summary), providerConfig, signal);
-                const inputTokens = estimateConversationTokens({ messages: [{ role: 'system', content: request.systemPrompt }, ...request.messages],
-                    tools: request.tools, providerConfig });
-                if (inputTokens > inputLimit) throw new Error(ACTIVITY_COPY.summaryOverBudget(inputTokens, inputLimit));
-                const retry = createRequestRetry();
-                let result;
-                try {
-                    while (true) {
-                        signal?.throwIfAborted();
-                        try { result = await adapter.chat(request, retry.transport); break; }
-                        catch (error) { if (!await retry.wait(error, signal)) throw error; }
-                    }
-                } finally { retry.reset(); }
+            while (true) {
                 signal?.throwIfAborted();
-                summary = readSubmittedSummary(result);
+                try {
+                    result = await chatWithUsage(adapter, request,
+                        usage => recordModelUsage(state, state.activeRun, usage, { auxiliary: true }), retry.transport);
+                    break;
+                }
+                catch (error) { if (!await retry.wait(error, signal)) throw error; }
             }
-            return summary;
+        } finally { retry.reset(); }
+        signal?.throwIfAborted();
+        return readSubmittedSummary(result);
+    }
+
+    async function summarizeHistory(summarizer, { archived, prior, current, retained, recent, base, carried }, signal) {
+        const { providerConfig, presetName } = summarizer;
+        try {
+            const limit = requestInputLimit(providerConfig);
+            const handoffs = archivedDrawingHandoffs(archived);
+            // Archive order is inherited receipts, newly archived history, then current-turn work.
+            const drawingHandoffs = [...carried, ...handoffs.values()];
+            const drawingHandoffCount = carried.length + prior.filter(message => handoffs.has(message)).length;
+            const pinned = new Set(retained);
+            const format = message => `${messageLabel(message)}: ${getMessageTextForSummary(message, handoffs) || '[空]'}`;
+            const prepare = (summary, records, tail = '') => prepareSummary(summary, records, tail, providerConfig, signal);
+            // The main request replays the entire tail. A smaller summary preset only needs the archive.
+            const tailText = summaryRecords(recent).map(format).join('\n');
+            const background = tailText && prepare('', '', tailText).tokens <= limit ? tailText : '';
+            async function fold(messages, checkpoint, tail = '') {
+                let summary = checkpointText(checkpoint);
+                const turns = splitMessagesIntoTurns(summaryRecords(messages));
+                let remaining = summaryRecordLines(turns, message => pinned.has(message) ? `[Retained] ${format(message)}` : format(message)).join('\n').trim();
+                let lastSize = 0;
+                while (remaining) {
+                    signal?.throwIfAborted();
+                    const chunk = fitSummaryChunk(remaining, records => prepare(summary, records), limit, lastSize);
+                    if (tail && chunk.end === remaining.length) {
+                        const final = prepare(summary, remaining, tail);
+                        if (final.tokens <= limit) return submitSummary(summarizer, final, signal);
+                    }
+                    summary = await submitSummary(summarizer, chunk, signal);
+                    lastSize = chunk.end;
+                    remaining = remaining.slice(chunk.end);
+                }
+                // The last chunk may have needed the room. Reuse its result if even that plus the tail is too large.
+                if (tail) {
+                    const final = prepare(summary, '', tail);
+                    if (final.tokens <= limit) return submitSummary(summarizer, final, signal);
+                }
+                // With no submission, do not persist the serialized receipts as part of the prose.
+                return lastSize ? summary : checkpoint?.summary ?? '';
+            }
+            const priorSummary = prior.length ? await fold(prior, base) : undefined;
+            const beforeTurn = prior.length ? { summary: priorSummary, drawingHandoffs: drawingHandoffs.slice(0, drawingHandoffCount) } : base;
+            const summary = await fold(current, beforeTurn, background);
+            return { priorSummary, summary, drawingHandoffs, drawingHandoffCount };
         } catch (error) {
             if (signal?.aborted || error?.name === 'AbortError') throw error;
             throw Object.assign(new Error(ACTIVITY_COPY.summaryFailed(error.message, presetName), { cause: error }), { code: 'assistant_summary_failed' });
         }
+    }
+
+    // A larger archive advances only the unsummarized suffix. Drafts never enter session history.
+    async function extendCheckpoint(summarizer, context, { archived, retained, priorCount }, pinned, draft, signal) {
+        const previous = currentCheckpoint(state);
+        const checkpoint = draft?.checkpoint ?? previous;
+        const covered = draft?.covered ?? 0;
+        const prior = pinned ? archived.slice(0, priorCount) : [];
+        const addedPrior = prior.slice(covered);
+        const hasCurrent = priorCount < archived.length;
+        // A live update may already mention this user's work. It can seed more work in the
+        // same draft, but never an extension of the archive before the rewind boundary.
+        const usePrefix = checkpoint?.turnStart?.prefixOnly && (!draft || addedPrior.length);
+        const last = state.compactions?.lastIndexOf(previous) ?? -1;
+        const keepReceipts = draft || last >= (pinned?.compactionEpoch ?? 0);
+        const cut = context.lastIndexOf(archived.at(-1)) + 1;
+        const { priorSummary, summary, drawingHandoffs, drawingHandoffCount } = await summarizeHistory(summarizer, {
+            archived: archived.slice(covered), prior: addedPrior, retained,
+            current: context.slice((draft?.cut ?? 0) + addedPrior.length, cut),
+            recent: draft ? [] : context.slice(cut),
+            base: usePrefix ? turnStartCheckpoint(checkpoint) : checkpoint,
+            carried: keepReceipts ? checkpoint?.drawingHandoffs ?? [] : [],
+        }, signal);
+        // Project the entire final prefix once from the committed plan; the pinned user is crossed at most once.
+        const prefix = hasCurrent && pinned ? [...prior, pinned, ...archived.slice(priorCount)] : archived;
+        const plan = taskPlanSnapshot(projectTaskPlan(prefix, previous?.plan).steps, retained, { throughUser: hasCurrent });
+        const next = { summary, ...(plan ? { plan } : {}) };
+        if (pinned) {
+            const boundary = prior.length > covered ? {
+                summary: priorSummary, planSteps: projectTaskPlan(prior, previous?.plan).steps,
+                ...(drawingHandoffCount ? { drawingHandoffCount } : {}),
+            } : draft?.checkpoint.turnStart;
+            next.turnStart = { ...boundary, archivedSkillIds: loadedSkillIds(prior, state.archivedSkillIds) };
+            if (!hasCurrent) next.turnStart.prefixOnly = true;
+            else delete next.turnStart.prefixOnly;
+        }
+        // A mixed checkpoint needs the unresolved prefix to undo a later save. Other checkpoints
+        // can retire the failure immediately; older checkpoints already own their own undo data.
+        if (drawingHandoffs.length) next.drawingHandoffs = next.turnStart?.drawingHandoffCount
+            ? drawingHandoffs : activeDrawingHandoffs(drawingHandoffs);
+        return { checkpoint: next, covered: archived.length, cut };
     }
 
     // Do not buy a rejected summary of the same prefix again within a run.
@@ -151,12 +226,15 @@ export function createHistoryCompactionController(deps) {
         const tools = options.requestTools ?? getToolDefinitions();
         updateContextStats(original, tools);
         const before = state.contextStats.usedTokens;
-        if (!options.manual && before <= compactionThreshold()) return original;
-
         const limit = requestInputLimit();
         const checkLimit = used => {
             if (used > limit) throw Object.assign(new Error(ACTIVITY_COPY.contextFull(used, limit)), { code: 'assistant_context_over_budget' });
         };
+        const threshold = compactionThreshold();
+        if (!options.manual && (threshold === null || before <= threshold)) {
+            checkLimit(before);
+            return original;
+        }
         const providerConfig = getActiveProviderConfig();
         // DeepSeek Messages requires the whole tool turn even after a summary.
         // Use the same projection for the tail budget and the saved checkpoint.
@@ -164,8 +242,10 @@ export function createHistoryCompactionController(deps) {
         const count = messages => estimateConversationTokens({ messages, tools, providerConfig });
         const userIndex = context.findLastIndex(message => message.role === 'user');
         const pinned = context[userIndex];
-        const pinnedMessages = options.pinnedMessages ?? [];
-        const fixed = count(toProviderMessages([...(pinned ? [pinned] : []), ...pinnedMessages], { ...options, historySummary: '', estimateImages: true }));
+        const pinnedMessages = [...(options.pinnedMessages ?? [])];
+        if (options.unseenBatchSize) pinnedMessages.push(...context.slice(-options.unseenBatchSize));
+        const required = afterSummary(pinned ? [pinned, ...pinnedMessages] : pinnedMessages);
+        const fixed = count(toProviderMessages(required, { ...options, historySummary: '', estimateImages: true }));
         checkLimit(fixed);
         function autoRange() {
             // A summary can share the first user's wire message; only raw history spends the tail allowance.
@@ -180,14 +260,15 @@ export function createHistoryCompactionController(deps) {
             sourceIndices.forEach((sourceIndex, i) => { timelineCosts[sourceIndex] += costs[historyOffset + i]; });
             // If the existing packet is unsendable, leave room for its memory separately from the raw cap.
             const memoryRoom = before > limit && raw !== original ? before - count(raw) : 0;
-            const tailCapacity = Math.max(0, limit - fixed - Math.max(memoryRoom, providerConfig.maxTokens || 0));
-            return selectCompactionRange(context, timelineCosts, limit, tailCapacity, pinnedMessages, { requireArchive: claude && before > limit });
+            const tailCapacity = Math.max(0, limit - fixed - Math.max(memoryRoom, 0));
+            return (capacity = tailCapacity) => selectCompactionRange(context, timelineCosts, limit, capacity, pinnedMessages,
+                { requireArchive: claude && before > limit });
         }
         const priorEnd = pinned ? userIndex : context.length;
-        const { archived, retained, priorCount } = options.manual
-            ? { archived: context.slice(0, priorEnd), retained: context.slice(priorEnd), priorCount: priorEnd }
-            : autoRange();
-        if (!archived.length || skippedThrough.get(runKey) === archived.at(-1)) {
+        const selectRange = options.manual ? null : autoRange();
+        let range = selectRange ? selectRange()
+            : { archived: context.slice(0, priorEnd), retained: context.slice(priorEnd), priorCount: priorEnd };
+        if (!range.archived.length || skippedThrough.get(runKey) === range.archived.at(-1)) {
             checkLimit(before);
             return original;
         }
@@ -202,55 +283,46 @@ export function createHistoryCompactionController(deps) {
             const summarizer = selected
                 ? { adapter: createAdapter(selected), providerConfig: selected, presetName: selected.currentPresetName }
                 : { adapter: mainAdapter ?? createAdapter(providerConfig), providerConfig };
-            // Fold up to the user's boundary first. A reroll can then keep just the
-            // older memory, without storing raw tool output or resummarizing it.
-            const prior = archived.slice(0, priorCount);
-            const handoffs = new Map();
-            for (const message of archived) {
-                const outcome = delegateDrawingHandoff(message);
-                if (outcome) handoffs.set(message, outcome);
+            let draft, messages, next, after;
+            while (true) {
+                draft = await extendCheckpoint(summarizer, context, range, pinned, draft, signal);
+                signal?.throwIfAborted();
+                messages = afterSummary(range.retained);
+                next = await prepareRetained(messages, { ...options, historySummary: checkpointText(draft.checkpoint, messages),
+                    historyCheckpoint: draft.checkpoint }, signal);
+                signal?.throwIfAborted();
+                after = count(next);
+                // A sendable original can simply skip an unhelpful summary. Manual mode never prunes the current turn.
+                if (after <= limit || before <= limit || !selectRange || !range.retainedTokens) break;
+                // When the mandatory input and handoff fit below the trigger, don't pay again on the next short turn.
+                const trigger = threshold ?? limit;
+                const target = after - range.retainedTokens <= trigger ? Math.min(limit, trigger) : limit;
+                const smaller = selectRange(Math.max(0, range.retainedTokens - (after - target)));
+                if (smaller.archived.length <= range.archived.length) break;
+                range = smaller;
             }
-            const priorText = await summarizeMessages(summarizer, prior, currentHistorySummary(state), signal, handoffs);
-            const priorSummary = checkpointText({ summary: priorText, drawingHandoffs: prior.flatMap(message => handoffs.get(message) || []) });
-            const hasCurrent = priorCount < archived.length;
-            const summary = hasCurrent ? await summarizeMessages(summarizer, archived.slice(priorCount), priorSummary, signal, handoffs, pinned) : priorText;
-            // Keep exact handoffs through repeated compactions of this user turn.
-            // On a later turn the previous handoff enters ordinary summary history.
-            const records = state.compactions || [];
-            const last = records.findLastIndex(record => record.summary);
-            const carried = last >= (pinned?.compactionEpoch ?? 0) ? records[last].drawingHandoffs || [] : [];
-            const drawingHandoffs = [...carried, ...handoffs.values()];
-            const previousPlan = currentCheckpoint(state)?.plan;
-            // The latest user is pinned but still crossed in the logical prefix
-            // when pruning this turn's early tools. Count that user exactly once.
-            const prefix = hasCurrent && pinned ? [...prior, pinned, ...archived.slice(priorCount)] : archived;
-            const plan = taskPlanSnapshot(projectTaskPlan(prefix, previousPlan).steps, retained, { throughUser: hasCurrent });
-            const checkpoint = { summary, ...(drawingHandoffs.length ? { drawingHandoffs } : {}), ...(plan ? { plan } : {}) };
-            signal?.throwIfAborted();
-            const messages = afterSummary(retained);
-            const next = await prepareRetained(messages, { ...options, historySummary: checkpointText(checkpoint), historyCheckpoint: checkpoint }, signal);
-            const after = count(next);
             let record;
             if (after >= before) {
                 checkLimit(before);
                 record = { skipped: true };
             } else {
                 checkLimit(after);
-                record = { before, ...checkpoint, after };
-                if (hasCurrent) record.turnStart = {
-                    archivedSkillIds: loadedSkillIds(prior, previous.archivedSkillIds),
-                    ...(prior.length ? { summary: priorSummary, planSteps: projectTaskPlan(prior, previousPlan).steps } : {}),
-                };
+                record = { before, ...draft.checkpoint, after };
                 state.messages = messages;
-                state.archivedSkillIds = loadedSkillIds(archived, previous.archivedSkillIds);
+                state.archivedSkillIds = loadedSkillIds(range.archived, previous.archivedSkillIds);
             }
             state.compactions = [...(previous.compactions || []), record];
-            if (!record.skipped) updateContextStats(next, tools);
+            if (!record.skipped) {
+                // Roll back the last input on save failure, keeping any summary usage already incurred.
+                previous.modelUsage = state.modelUsage;
+                invalidateContextUsage(state);
+                updateContextStats(next, tools);
+            }
             state.compactionPending = false;
             const saved = await persistSession();
             if (saved?.ok === false) throw new Error(ACTIVITY_COPY.compactionSaveFailed(saved.error));
             if (record.skipped) {
-                skippedThrough.set(runKey, archived.at(-1));
+                skippedThrough.set(runKey, range.archived.at(-1));
                 return original;
             }
             skippedThrough.delete(runKey);

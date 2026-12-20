@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import db from '../assistant/shared/session-db.js';
 import * as workspace from './workspace.js';
 import * as files from './files.js';
+import { isCheckPath, isPrivateFile, WORK_FILE } from './project-paths.js';
 import * as documents from './item-document.js';
 import { assertUnchanged, CardSaveConflict, equalText } from './comparison.js';
 import { COPY } from './copy.js';
@@ -15,9 +16,15 @@ import { ASSET_FIELD } from './asset-task.js';
 import { createCardLifecycle } from './lifecycle.js';
 import { workspaceRepository } from '../assistant/shared/workspace-repository.js';
 import { applyWorkspaceObservations, buildWorkspacePreconditions, findWorkspaceConflicts } from '../assistant/shared/workspace-preconditions.js';
-import { createLocalSourceRecord, findLocalDirectoryByPath, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile, removeLocalSourcePath, upsertLocalSourceFile } from '../assistant/shared/local-workspace-kernel.js';
+import { createLocalSourceRecord, findLocalDirectoryByPath, flattenLocalSourceFiles, isLocalSourceFileModified, moveLocalSourceFile, moveLocalSourcePath, normalizeLocalSourceFile, removeLocalSourcePath, upsertLocalSourceFile } from '../assistant/shared/local-workspace-kernel.js';
 import { CARD_EXTENSION, FUNCTION_DIRECTORY } from '../variables/state3/definition/format.js';
-import { variableFileGroup } from '../variables/state3/definition/card-files.js';
+import { variableFileGroup, variableGroupChanged, resumeVariableFiles, variableBundleFromFiles, decodeBundle } from '../variables/state3/definition/card-files.js';
+import { variableCardHost } from '../variables/state3/definition/card-host.js';
+import { equipmentExample } from '../variables/state3/definition/example.js';
+import { verify } from '../variables/state3/verification/runner.js';
+import { readProjectNotes, readWorkFile, saveWorkFile } from './work-files.js';
+import { checksDirectory, workDocument, checkDocument } from './design.js';
+import { accountServer } from './account-server.fixture.js';
 
 const root = files.rootFor('fixture.png'), path = root + files.DESIGN_FILE;
 async function edit(content, target = path) {
@@ -29,11 +36,282 @@ async function edit(content, target = path) {
 function harness(readDesign, saveFile, data = {}, host = {}) {
     const source = readFileSync(new URL('./service.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
     return runInNewContext(source + '\nObject.assign(runCardFiles, { prepareCardReload, applyCardReload })', { ...workspace, ...files, ...documents, CardSaveConflict, equalText, COPY, Set, CARD_SAVE_RECOVERY, SET_CARD_AVATAR_ACTION,
-        saveFile, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile,
+        saveFile, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile, isCheckPath, variableFileGroup, variableGroupChanged,
+        readTarget: (target, signal) => readWorkFile(target.avatar, target.relative, signal),
         currentCard: () => ({ avatar: 'fixture.png', name: 'fixture' }),
-        readCharacter: async () => ({ data }), linkedBooks: () => [], readDesign,
+        readCharacter: async () => ({ data }), linkedBooks: () => [], isPrivateFile, resumeVariableFiles, CARD_EXTENSION,
+        readProjectNotes: async () => ({ design: await readDesign(), work: host.work ?? new Map(), warnings: [], unavailable: [] }),
         cardFileDirectory, cardLifecycle: createCardLifecycle(), ...host });
 }
+
+// False verification: a new trial must run against the current saved bundle
+// on a clean resume, while edits and deletions keep the complete draft.
+test('resume reads the saved equipment rule and trial together, preserving a diverged package', async () => {
+    await db.delete(); await db.open();
+    try {
+        const bundle = equipmentExample(), check = 'checks/装备.json', work = new Map();
+        const data = { extensions: { [CARD_EXTENSION]: bundle } };
+        const run = harness(async () => '', null, data, { work });
+        await run({ action: 'open' });
+        const before = variableBundleFromFiles(root, await workspace.readFiles());
+        bundle.definition.rules.find(rule => rule.id === 'base-health').value = { literal: 70 };
+        work.set(WORK_FILE, '70');
+        work.set(check, JSON.stringify({ cases: [{ name: '卸下', steps: [{
+            stage: 'after', input: [{ action: 'unequip', params: {} }],
+            expect: { success: [{ op: 'eq', args: [{ get: ['hero', 'maxHealth'] }, { literal: 70 }] }] },
+        }] }] }));
+        db.close(); await db.open();
+        assert.equal((await run({ action: 'open' })).warnings, undefined);
+        const current = await workspace.readFiles(), get = path => current.find(file => file.path === root + path).content;
+        assert.equal(get(WORK_FILE), '70');
+        const trial = JSON.parse(get(check));
+        assert.equal((await verify(before, trial)).status, 'mismatch');
+        const report = await verify(variableBundleFromFiles(root, current), trial);
+        assert.equal(report.status, 'pass');
+        assert.equal(report.version, (await verify(bundle, trial)).version);
+        const fn = root + FUNCTION_DIRECTORY + 'test.js', definition = root + 'variables/definition.json';
+        bundle.functions.test = 'first';
+        await run({ action: 'open' });
+        assert.equal((await workspace.readFiles()).find(file => file.path === fn).content, 'first');
+        await edit('{', definition);
+        bundle.functions.test = 'later';
+        const kept = await run({ action: 'open' });
+        assert.equal(kept.warnings[0].path, definition);
+        const draft = await workspace.readFiles();
+        assert.equal(draft.find(file => file.path === definition).content, '{');
+        assert.equal(draft.find(file => file.path === fn).content, 'first');
+        await run.applyCardReload(await run.prepareCardReload());
+        delete bundle.functions.test;
+        await run({ action: 'open' });
+        assert.ok(!(await workspace.readFiles()).some(file => file.path === fn));
+    } finally { await db.delete(); }
+});
+
+const savePrivate = (target, file, signal) => saveWorkFile(target, file, signal, assertUnchanged);
+
+// Lost drafts / blocked authoring: unreachable notes are not empty documents.
+// A preview or reload must preserve both the draft and an unsaved deletion.
+test('unavailable private files do not prevent rule access or erase local work on reload', async t => {
+    await db.delete(); await db.open();
+    try {
+        accountServer(t);
+        const avatar = 'fixture.png', data = { extensions: { [CARD_EXTENSION]: equipmentExample() } };
+        const run = harness(null, savePrivate, data, { readProjectNotes });
+        const notes = root + WORK_FILE, check = root + 'checks/验收.json', removed = root + 'checks/旧.json';
+        const request = { action: 'open' };
+        const failure = t.mock.method(workDocument, 'read', async () => { throw new Error('HTTP 503'); });
+        const initial = await run(request);
+        assert.equal(initial.warnings[0].path, notes);
+        assert.ok(initial.files.some(file => file.path === root + 'variables/definition.json'));
+        assert.ok(!initial.files.some(file => file.path === notes));
+        failure.mock.restore();
+        await run(request);
+        for (const path of [notes, check, removed]) await edit('saved', path);
+        assert.equal((await run({ action: 'save', paths: [notes, check, removed] })).ok, true);
+        await edit('draft', check);
+        await workspaceRepository.commitWorkspaceMutation({ name: 'Delete', args: { path: removed }, preconditions: await workspace.observeTree(removed),
+            execute: async sources => ({ result: { ok: true }, nextSources: removeLocalSourcePath(sources, removed).nextSources }) });
+        const original = await checksDirectory.read(avatar);
+        await checksDirectory.save(avatar, '{');
+        await workDocument.save(avatar, 'other');
+        assert.equal((await run(request)).warnings[0].path, root + 'checks/');
+        const plan = await run.prepareCardReload();
+        assert.equal(plan.drafts.length, 0);
+        assert.equal((await run.applyCardReload(plan)).warnings[0].path, root + 'checks/');
+        const current = await workspace.readFiles();
+        assert.equal(current.find(file => file.path === check).content, 'draft');
+        assert.equal(current.find(file => file.path === notes).content, 'other');
+        assert.ok((await workspaceRepository.readWorkspace()).deletedCardFiles.includes(removed));
+        assert.equal((await run({ action: 'save', paths: [check] })).ok, false);
+        assert.equal(await checksDirectory.read(avatar), '{');
+        await checksDirectory.save(avatar, original);
+        assert.equal((await run(request)).warnings, undefined);
+        assert.equal((await workspace.readFiles()).some(file => file.path === removed), false);
+        const abort = new AbortController();
+        t.mock.method(workDocument, 'read', async () => { abort.abort(); throw abort.signal.reason; });
+        await assert.rejects(run(request, { signal: abort.signal }), { name: 'AbortError' });
+    } finally { await db.delete(); }
+});
+
+// Lost notes / blocked authoring: a damaged check index must leave work.md
+// writable, and defer only the checks through a card rename and restart.
+test('a damaged trial index isolates only trials until their migration can resume', async t => {
+    await db.delete(); await db.open();
+    try {
+        let failCopy = false;
+        accountServer(t, async (url, options) => {
+            if (failCopy && url === '/api/files/upload' && JSON.parse(options.body).name.includes('CardCheck_')) throw new Error('offline');
+        });
+        const avatar = 'fixture.png', next = 'renamed.png', relative = 'checks/交易.json';
+        const data = { name: 'fixture', extensions: { [CARD_EXTENSION]: equipmentExample() } };
+        const open = { action: 'open' }, notes = root + WORK_FILE, check = root + relative;
+        const run = harness(null, savePrivate, data, { readProjectNotes });
+        await run(open);
+        await edit('first', notes);
+        await edit('original', check);
+        assert.ok((await run({ action: 'save', paths: [notes, check] })).ok);
+        const index = await checksDirectory.read(avatar);
+        await checksDirectory.save(avatar, '{');
+        await edit('local trial', check);
+        await edit('second', notes);
+        const saved = await run({ action: 'save', paths: [notes, check] });
+        assert.equal(saved.results[0].saved, true);
+        assert.equal(saved.results[1].saved, false);
+        await run({ action: 'refresh', paths: [notes] });
+        assert.equal(await workDocument.read(avatar), 'second');
+        const lifecycle = () => createCardLifecycle({ readName: async () => 'renamed', failed: () => {} });
+        await lifecycle().rename(avatar, next);
+        db.close(); await db.open();
+        const nextRoot = files.rootFor(next), current = nextRoot + relative, work = nextRoot + WORK_FILE;
+        const resume = harness(null, savePrivate, data, { readProjectNotes, currentCard: () => ({ avatar: next }), cardLifecycle: lifecycle() });
+        const opened = await resume(open);
+        assert.ok(opened.files.some(file => file.path === nextRoot + 'variables/definition.json'));
+        assert.ok(opened.warnings.some(warning => warning.path === nextRoot + 'checks/'));
+        await resume.applyCardReload(await resume.prepareCardReload());
+        assert.equal((await workspace.readFiles()).find(file => file.path === current).content, 'local trial');
+        assert.equal(await workDocument.read(next), 'second');
+        await edit('third', work);
+        const write = await resume({ action: 'save', paths: [current, work] });
+        assert.equal(write.results[0].saved, false);
+        assert.equal(write.results[1].saved, true);
+        await assert.rejects(resume({ action: 'refresh', paths: [current] }));
+        assert.equal(await checksDirectory.read(avatar), '{');
+        assert.equal(await checkDocument(relative).read(avatar), 'original');
+        await checksDirectory.save(avatar, index);
+        failCopy = true;
+        const retry = await resume(open);
+        assert.ok(retry.files.some(file => file.path === nextRoot + 'variables/definition.json'));
+        assert.equal(await checkDocument(relative).read(avatar), 'original');
+        failCopy = false;
+        assert.equal((await resume(open)).warnings, undefined);
+        assert.equal(await checkDocument(relative).read(next), 'original');
+        assert.equal(await checkDocument(relative).read(avatar), null);
+        assert.equal(await workDocument.read(next), 'third');
+        assert.equal((await workspace.readFiles()).find(file => file.path === current).content, 'local trial');
+    } finally { await db.delete(); }
+});
+
+async function moveDraft(fromPath, toPath, patch = false) {
+    const name = patch ? 'apply_patch' : 'Move';
+    const args = patch ? { files: [{ path: fromPath, moveTo: toPath }] } : { fromPath, toPath };
+    const move = patch ? moveLocalSourceFile : moveLocalSourcePath;
+    const change = await workspaceRepository.commitWorkspaceMutation({ name, args,
+        preconditions: buildWorkspacePreconditions(name, args, (await workspaceRepository.readWorkspace()).localSources),
+        execute: async sources => ({ result: { ok: true }, nextSources: move(sources, fromPath, toPath, { moveOriginal: files.cardMoveOriginal }).nextSources }) });
+    assert.equal(change.committed, true);
+}
+
+// Lost rules: moving a complete package to a blank card must allow both
+// immediate writeback and resuming the new draft before writeback.
+test('moved rules belong to the destination card before and after reopening', async () => {
+    for (const reopen of [true, false]) {
+        await db.delete(); await db.open();
+        try {
+            const bundle = equipmentExample(), source = files.rootFor('source.png');
+            bundle.definition.extensions = { scripts: { prepare: { title: 'Prepare', description: 'Prepare', enabled: false } } };
+            bundle.scripts = { prepare: 'return { ready: true };' };
+            const sourceData = { extensions: { [CARD_EXTENSION]: bundle } };
+            const card = { name: 'fixture', avatar: 'fixture.png', data: { extensions: {} } };
+            const host = variableCardHost({
+                readCharacter: async () => card, assertCard: avatar => assert.equal(avatar, card.avatar),
+                request: async (_, body) => { card.data = body.data; }, publishCharacter: () => {},
+            });
+            const run = harness(async () => '', host.save, card.data, { readCharacter: async () => card });
+            await workspace.storeFiles(files.cardFiles('source.png', sourceData, []));
+            await run({ action: 'open' });
+            await moveDraft(source + 'variables', root + 'variables');
+            if (reopen) {
+                db.close(); await db.open();
+                assert.equal((await run({ action: 'open' })).warnings, undefined);
+            }
+            assert.deepEqual(variableBundleFromFiles(root, await workspace.readFiles()), bundle);
+            const saved = await run({ action: 'save', paths: [root + 'variables/definition.json'] });
+            assert.equal(saved.ok, true, JSON.stringify(saved.results));
+            assert.deepEqual(decodeBundle(card.data.extensions[CARD_EXTENSION]), bundle);
+            db.close(); await db.open();
+            assert.equal((await run({ action: 'open' })).warnings, undefined);
+            assert.deepEqual(variableBundleFromFiles(root, await workspace.readFiles()), bundle);
+        } finally { await db.delete(); }
+    }
+});
+
+// Lost scenarios: a rename must survive restart, never consume an unrelated
+// equal-content file, and retire the old name only after a confirmed save.
+test('checks keep their identity through Move, patch, conflict, save and reopening', async t => {
+    await db.delete(); await db.open();
+    try {
+        accountServer(t);
+        const run = harness(null, savePrivate, {}, { readProjectNotes });
+        const [old, middle, next, twin] = ['交易', '转账', '付款', '另一笔'].map(name => root + 'checks/' + name + '.json');
+        await run({ action: 'open' });
+        for (const path of [old, twin]) await edit('case', path);
+        assert.ok((await run({ action: 'save', paths: [old, twin] })).ok);
+        await moveDraft(old, middle);
+        await moveDraft(middle, next, true);
+        await edit('discard on refresh', next);
+        const original = checkDocument(files.locateFile(old).relative);
+        await original.save('fixture.png', '');
+        await assert.rejects(run({ action: 'refresh', paths: [next] }));
+        assert.equal((await workspace.readFiles()).find(file => file.path === next).content, 'discard on refresh');
+        await original.save('fixture.png', 'case');
+        await run({ action: 'refresh', paths: [next] });
+        assert.equal((await workspace.readFiles()).find(file => file.path === next).content, 'case');
+        db.close(); await db.open();
+        await run({ action: 'open' });
+        const draft = async () => (await workspace.readFiles()).find(file => file.path === next);
+        assert.ok(isLocalSourceFileModified(await draft()));
+        const other = files.locateFile(next);
+        await savePrivate(other, { content: 'occupied' });
+        const save = () => run({ action: 'save', paths: [next] });
+        assert.equal((await save()).ok, false);
+        await run({ action: 'open' });
+        assert.equal((await draft()).content, 'case');
+        assert.equal((await readProjectNotes(other.avatar, root)).work.get(files.locateFile(old).relative), 'case');
+        await savePrivate(other, { originalContent: 'occupied', content: '' });
+        await edit('changed', next);
+        assert.equal((await save()).results[0].fromPath, old);
+        db.close(); await db.open();
+        assert.equal((await run({ action: 'open' })).warnings, undefined);
+        assert.equal((await draft()).originalContent, 'changed');
+        assert.equal(isLocalSourceFileModified(await draft()), false);
+        assert.deepEqual((await workspaceRepository.readWorkspace()).deletedCardFiles ?? [], []);
+        const { work } = await readProjectNotes(other.avatar, root);
+        assert.deepEqual(Object.fromEntries(work), { [other.relative]: 'changed', [files.locateFile(twin).relative]: 'case' });
+    } finally { await db.delete(); }
+});
+
+// Lost work: a second rename during upload must follow the first save, not
+// restore the intermediate account copy or overwrite the editor's newer text.
+test('an in-flight save follows a second rename and preserves newer edits', async t => {
+    await db.delete(); await db.open();
+    try {
+        accountServer(t);
+        const [first, middle, last] = ['old', 'submitted', 'last'].map(name => root + 'checks/' + name + '.json');
+        const run = harness(null, async (target, file, signal) => {
+            if (file.path === middle) {
+                await moveDraft(middle, last);
+                await edit('newer', last);
+            }
+            return savePrivate(target, file, signal);
+        }, {}, { readProjectNotes });
+        const save = async path => (await run({ action: 'save', paths: [path] })).results[0];
+        await run({ action: 'open' });
+        await edit('initial', first);
+        assert.equal((await save(first)).saved, true);
+        await moveDraft(first, middle);
+        await edit('sent', middle);
+        assert.equal((await save(middle)).hasUnsavedEdits, true);
+        db.close(); await db.open();
+        const resumed = await run({ action: 'open' });
+        assert.equal(resumed.warnings, undefined);
+        assert.equal(resumed.files.some(file => file.path === middle), false);
+        const draft = (await workspace.readFiles()).find(file => file.path === last);
+        assert.equal(draft.content, 'newer');
+        assert.equal(draft.originalContent, 'sent');
+        assert.equal((await save(last)).fromPath, middle);
+        assert.deepEqual([...(await readProjectNotes('fixture.png', root)).work], [['checks/last.json', 'newer']]);
+    } finally { await db.delete(); }
+});
 
 // Lost draft / wrong-file writes: a batch keeps both versions on conflict.
 // Choosing a draft writes only that item, without refreshing or replaying siblings.
@@ -94,7 +372,7 @@ test('file overwrite permission does not expand to a variable group or block oth
         const run = harness(null, async (target, file) => {
             writes.push(target.kind);
             return { content: file.content };
-        }, {}, { variableFileGroup });
+        });
         const receipt = await run({ action: 'save', paths: [fn, field], overwritePaths: [fn] });
         assert.equal(receipt.ok, false);
         assert.equal(receipt.results.find(item => item.path === field).saved, true);
@@ -265,6 +543,35 @@ test('batched saves advance only known drafts, respecting occupied names and ear
 // Acceptance contracts (cost: invisible draft overwrite or stale design decisions):
 // - Opening updates a clean design, preserves a draft, and reports remote conflicts.
 // - A create/edit during a remote read is never adopted as permission to overwrite.
+test('reopening a card resumes account work and checks without losing local or conflicting work', async () => {
+    await db.delete(); await db.open();
+    try {
+        const check = 'checks/退款.json', work = root + WORK_FILE;
+        const remote = new Map([[WORK_FILE, 'before'], [check, 'first']]);
+        const run = harness(async () => 'design', null, {}, { work: remote });
+        const get = async path => (await workspace.readFiles()).find(file => file.path === path);
+        const opened = await run({ action: 'open' });
+        assert.ok(opened.files.some(f => f.path === root + check && f.kind === 'work'));
+        await edit('my change', work);
+        db.close(); await db.open();
+        remote.set(WORK_FILE, 'other change');
+        remote.set(check, 'updated');
+        const result = await run({ action: 'open' });
+        assert.deepEqual(Array.from(result.warnings, w => w.path), [work]);
+        assert.equal((await get(work)).content, 'my change');
+        assert.equal((await get(work)).originalContent, 'before');
+        assert.equal((await get(root + check)).content, 'updated');
+        remote.delete(check);
+        remote.set(WORK_FILE, 'my change');
+        await run({ action: 'open' });
+        assert.equal(await get(root + check), undefined);
+        assert.equal((await get(work)).originalContent, 'my change');
+        remote.set(check, 'new');
+        await run({ action: 'open' });
+        assert.equal((await get(root + check)).content, 'new');
+    } finally { await db.delete(); }
+});
+
 test('reopening refreshes clean designs and preserves dirty drafts and their baselines', async () => {
     await db.delete(); await db.open();
     try {

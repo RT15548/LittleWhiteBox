@@ -25,3 +25,53 @@ export function readPromptCacheUsage(usage) {
     if (inputTokens === undefined) return null;
     return { inputTokens, ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}) };
 }
+
+function addUsage(total, request) {
+    const next = { inputTokens: (total?.inputTokens ?? 0) + request.inputTokens };
+    if (request.outputTokens !== undefined || total?.outputTokens !== undefined) {
+        next.outputTokens = (total?.outputTokens ?? 0) + (request.outputTokens ?? 0);
+    }
+    // Only requests reporting cache reads contribute to the hit-rate denominator.
+    if (request.cachedInputTokens !== undefined || total?.cachedInputTokens !== undefined) {
+        next.cachedInputTokens = (total?.cachedInputTokens ?? 0) + (request.cachedInputTokens ?? 0);
+        next.reportedInputTokens = (total?.reportedInputTokens ?? 0)
+            + (request.cachedInputTokens === undefined ? 0 : request.inputTokens);
+    }
+    return next;
+}
+
+// A single chat can receive several responses (compatibility retry), or throw
+// after receiving a refusal. Count each response once, before parsing its content.
+export async function chatWithUsage(adapter, task, onUsage, transport) {
+    if (!onUsage) return adapter.chat(task, transport);
+    let reported = false;
+    const result = await adapter.chat({
+        ...task,
+        onModelUsage(usage) {
+            reported = true;
+            onUsage(usage);
+        },
+    }, transport);
+    // Adapters that only return usage, including unmetered Tavern requests.
+    if (!reported) onUsage(result?.usage);
+    return result;
+}
+
+// Replace snapshots so queued saves and completed replies keep their original counts.
+export function recordModelUsage(session, turn, usage, { auxiliary = false } = {}) {
+    const prompt = readPromptCacheUsage(usage);
+    const previous = session.modelUsage;
+    if (!prompt) {
+        if (!auxiliary && previous?.last) session.modelUsage = { total: previous.total };
+        return null;
+    }
+    const output = usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount;
+    const request = { ...prompt };
+    if (Number.isFinite(output)) request.outputTokens = output + (usage.thoughtsTokenCount ?? 0);
+    session.modelUsage = {
+        last: auxiliary ? previous?.last : request,
+        total: addUsage(previous?.total, request),
+    };
+    if (turn) turn.turnUsage = addUsage(turn.turnUsage, request);
+    return prompt;
+}

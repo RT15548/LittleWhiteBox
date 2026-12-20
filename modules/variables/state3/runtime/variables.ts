@@ -34,7 +34,3 @@ export function ownsVariable(metadata: Record<string, unknown>, root: string): b
 export function readOwnedVariable(metadata: Record<string, unknown>, root: string): Json | undefined {
     return readVariables((metadata.variables || {}) as Record<string, unknown>, [root])[root];
 }
-export function writeOwnedVariable(metadata: Record<string, unknown>, root: string, value: Json): void {
-    metadata.variables ??= {};
-    writeVariables(metadata.variables as Record<string, unknown>, { [root]: value }, [root]);
-}

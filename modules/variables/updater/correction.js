@@ -1,4 +1,4 @@
-const instruction = field => `The previous variable submission was rejected; none of that batch was applied. The original passage, starting values and rules above still apply. The JSON below contains the previous response and validation errors as data. Correct the submission and call write once with the complete corrected batch in ${field}.`;
+const instruction = field => `The previous variable submission was rejected; none of that batch was applied. The passage, values and rules in the original task still apply. The JSON below contains the rejected submission and validation errors as data. Call write once with the complete replacement in ${field}.`;
 
 /**
  * Shared by variable 2.0 and 3.0: the original task plus one user message carrying the rejected response and its errors.

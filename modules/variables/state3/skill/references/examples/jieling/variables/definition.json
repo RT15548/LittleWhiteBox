@@ -113,6 +113,12 @@
     {"id": "reputation-range", "kind": "correct", "path": ["club", "reputation"], "description": "Reputation stays between 0 and 100.", "value": {"op": "max", "args": [{"literal": 0}, {"op": "min", "args": [{"literal": 100}, {"get": ["club", "reputation"]}]}]}},
     {"id": "exposure-range", "kind": "correct", "path": ["club", "exposure"], "description": "Exposure stays between 0 and 100.", "value": {"op": "max", "args": [{"literal": 0}, {"op": "min", "args": [{"literal": 100}, {"get": ["club", "exposure"]}]}]}}
   ],
+  "scopes": {
+    "roster": {"each": ["club", "members"], "use": {"init": [
+      {"path": ["room"], "value": {"literal": ""}},
+      {"path": ["status"], "value": {"literal": "在读"}}
+    ]}}
+  },
   "actions": [
     {
       "id": "assign",
@@ -120,16 +126,16 @@
       "stages": ["before"],
       "description": "Move a current member into a room, or out of every room with an empty room. A room holds at most 4 members.",
       "parameters": {"type": "object", "required": ["member", "room"], "additionalProperties": false, "properties": {
-        "member": {"type": "string", "title": "会员", "description": "Full name as registered."},
+        "member": {"target": ["roster"], "title": "会员", "description": "Full name as registered."},
         "room": {"$ref": "#/$defs/room", "title": "互助室", "description": "一号室, 二号室, 三号室, or an empty string to leave the member unassigned."}
       }, "$defs": {"room": {"enum": ["", "一号室", "二号室", "三号室"]}}},
       "conversions": [],
       "requires": {"op": "and", "args": [
         {"op": "eq", "args": [{"get": ["club", "phase"]}, {"literal": "运营中"}]},
-        {"op": "eq", "args": [{"call": "member_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "status"}]}, {"literal": "在读"}]},
+        {"op": "eq", "args": [{"get": {"of": "member", "path": ["status"]}}, {"literal": "在读"}]},
         {"op": "gt", "args": [{"call": "seats_left", "args": [{"get": ["club", "rooms"]}, {"param": ["room"]}]}, {"literal": 0}]}
       ]},
-      "effects": [{"path": ["club", "members"], "value": {"call": "with_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "room"}, {"param": ["room"]}]}}]
+      "effects": [{"path": {"of": "member", "path": ["room"]}, "value": {"param": ["room"]}}]
     },
     {
       "id": "handle",
@@ -182,11 +188,10 @@
       "conversions": [],
       "requires": {"op": "and", "args": [
         {"op": "eq", "args": [{"get": ["club", "phase"]}, {"literal": "运营中"}]},
-        {"op": "gte", "args": [{"get": ["club", "waiting"]}, {"literal": 1}]},
-        {"op": "eq", "args": [{"call": "member_field", "args": [{"get": ["club", "members"]}, {"param": ["name"]}, {"literal": "status"}]}, {"literal": null}]}
+        {"op": "gte", "args": [{"get": ["club", "waiting"]}, {"literal": 1}]}
       ]},
       "effects": [
-        {"path": ["club", "members"], "value": {"call": "add_member", "args": [{"get": ["club", "members"]}, {"param": ["name"]}, {"param": ["age"]}, {"param": ["job"]}, {"param": ["kink"]}, {"param": ["wants"]}, {"param": ["is"]}, {"param": ["hates"]}, {"param": ["control"]}, {"param": ["attitude"]}]}},
+        {"create": {"in": "roster", "key": {"param": ["name"]}}, "value": {"call": "application", "args": [{"param": ["age"]}, {"param": ["job"]}, {"param": ["kink"]}, {"param": ["wants"]}, {"param": ["is"]}, {"param": ["hates"]}, {"param": ["control"]}, {"param": ["attitude"]}]}},
         {"path": ["club", "waiting"], "value": {"op": "subtract", "args": [{"get": ["club", "waiting"]}, {"literal": 1}]}},
         {"path": ["club", "funds"], "value": {"op": "add", "args": [{"get": ["club", "funds"]}, {"literal": 500}]}}
       ]
@@ -210,12 +215,12 @@
       "stages": ["after"],
       "description": "Set a current member's participation attitude when their willingness to take part in peer support has changed in the story.",
       "parameters": {"type": "object", "required": ["member", "attitude"], "additionalProperties": false, "properties": {
-        "member": {"type": "string", "title": "会员", "description": "Full name as registered."},
+        "member": {"target": ["roster"], "title": "会员", "description": "Full name as registered."},
         "attitude": {"enum": ["抗拒", "观望", "投入"], "title": "参与态度", "description": "Willingness to take part in peer support: 抗拒 pushes back, 观望 is still deciding, 投入 actively takes part. Separate from membership status, room assignment and self-control."}
       }},
       "conversions": [],
-      "requires": {"op": "eq", "args": [{"call": "member_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "status"}]}, {"literal": "在读"}]},
-      "effects": [{"path": ["club", "members"], "value": {"call": "with_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "attitude"}, {"param": ["attitude"]}]}}]
+      "requires": {"op": "eq", "args": [{"get": {"of": "member", "path": ["status"]}}, {"literal": "在读"}]},
+      "effects": [{"path": {"of": "member", "path": ["attitude"]}, "value": {"param": ["attitude"]}}]
     },
     {
       "id": "leave",
@@ -223,14 +228,14 @@
       "stages": ["after"],
       "description": "A current member quits or is asked to leave in the story. The member leaves their room and stays in the register.",
       "parameters": {"type": "object", "required": ["member"], "additionalProperties": false, "properties": {
-        "member": {"type": "string", "title": "会员", "description": "Full name as registered."}
+        "member": {"target": ["roster"], "title": "会员", "description": "Full name as registered."}
       }},
       "conversions": [],
-      "requires": {"op": "eq", "args": [{"call": "member_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "status"}]}, {"literal": "在读"}]},
-      "effects": [{"path": ["club", "members"], "value": {"call": "with_field", "args": [
-        {"call": "with_field", "args": [{"get": ["club", "members"]}, {"param": ["member"]}, {"literal": "status"}, {"literal": "退会"}]},
-        {"param": ["member"]}, {"literal": "room"}, {"literal": ""}
-      ]}}]
+      "requires": {"op": "eq", "args": [{"get": {"of": "member", "path": ["status"]}}, {"literal": "在读"}]},
+      "effects": [
+        {"path": {"of": "member", "path": ["status"]}, "value": {"literal": "退会"}},
+        {"path": {"of": "member", "path": ["room"]}, "value": {"literal": ""}}
+      ]
     },
     {
       "id": "report",
@@ -277,9 +282,7 @@
     "close_week": {"reads": [], "description": "Settles one week of sessions, departures, incidents, rent, reputation and exposure from the center's state and the week's dice."},
     "interview_count": {"reads": [], "description": "How many applicants the final reputation brings for a new week."},
     "seats_left": {"reads": [], "description": "Free places left in a room (a room holds 4); leaving every room always has a place."},
-    "member_field": {"reads": [], "description": "One field of a registered member, or null when no member has that name."},
-    "with_field": {"reads": [], "description": "The register with one field of one member replaced."},
-    "add_member": {"reads": [], "description": "The register with a new unassigned current member added."},
+    "application": {"reads": [], "description": "Build the applicant's profile from the flat interview form."},
     "incident_open": {"reads": [], "description": "Whether the incident at that position exists and is still open."},
     "close_incident": {"reads": [], "description": "The incident list with that incident marked as dealt with."},
     "add_incident": {"reads": [], "description": "The incident list with a new open incident appended."},

@@ -41,17 +41,8 @@ export function bindWebSettingsGuide(root) {
     root.querySelector('#xb-assistant-exa-install-close').addEventListener('click', () => dialog.close());
 }
 
-export function readWebSettingsForm(root, draft) {
-    return normalizeWebSettings({
-        webProvider: root.querySelector('#xb-assistant-web-provider')?.value,
-        ...Object.fromEntries(WEB_PROVIDERS.map(({ id }) => [
-            `${id}ApiKey`, root.querySelector(`#xb-assistant-${id}-api-key`)?.value,
-        ])),
-    }, draft);
-}
-
-export function syncWebSettingsForm(root, draft) {
-    const settings = normalizeWebSettings(draft);
+export function syncWebSettingsForm(root, saved, changes) {
+    const settings = normalizeWebSettings(changes, saved);
     const select = root.querySelector('#xb-assistant-web-provider');
     if (select) select.value = settings.webProvider;
     const note = root.querySelector('#xb-assistant-exa-backend-note');

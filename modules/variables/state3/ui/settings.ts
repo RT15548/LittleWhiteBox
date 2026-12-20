@@ -1,29 +1,34 @@
 import { observeBackgroundTask } from '../../../../shared/common/async-errors.js';
+import { mountMessagePart } from '../../../../shared/common/message-parts.js';
 import styleText from './styles.css?inline';
 import controlsCss from '../../shared/update-controls.css?inline';
 import { COPY, errorText } from './copy.js';
 import { element, resultLabel, resultStage, showDiagnostics } from './result.js';
-import { createResultDialog, type FloorResult } from './result-dialog.js';
+import { createResultDialog, DraftChanged, type FloorResult, type ResultHistory } from './result-dialog.js';
 import { notifyInfo } from './notifications.js';
+import { makePlan } from '../definition/scopes.js';
 import { DEFINITION_FILE } from '../definition/format.js';
 import type { State3Api } from '../runtime/api.js';
-import type { RollbackTarget } from '../runtime/host.js';
+import type { RollbackPlan } from '../runtime/host.js';
 import type { Timeline } from '../runtime/reply-tasks.js';
 import type { Draft } from '../definition/authoring.js';
-import type { UpdateStage, Definition, Result } from '../types.js';
-import type { UpdaterSettings } from '../runtime/settings.js';
+import type { UpdateStage, Definition } from '../types.js';
 import { createAuthorExtensions } from './author-extensions.js';
 import { EXTENSION_COPY as EC } from '../extensions/copy.js';
 import { fieldName } from '../definition/schema-fields.js';
 import { createVariableApiSettings } from '../../shared/agent-api-settings.js';
 
 type Action = (signal: AbortSignal) => unknown | Promise<unknown>;
-export function createState3Page(api: State3Api, rollbackTargets: (index: number) => RollbackTarget[]) {
+export function createState3Page(api: State3Api, planRollback: (index: number, wholeFloor?: boolean) => RollbackPlan) {
     const style = element('style', styleText + controlsCss), dialog = element('dialog', undefined, 'lwb-state3-dialog');
     const header = element('header'), nav = element('nav'), main = element('main'), notice = element('output');
-    const confirmReplacement = (index: number) => {
-        const targets = rollbackTargets(index);
-        return !targets.length || globalThis.confirm(COPY.recomputeConfirm(targets));
+    const confirmReplacement = (index: number, wholeFloor = false) => {
+        const plan = planRollback(index, wholeFloor);
+        const prompt = plan.targets.length ? COPY.recomputeConfirm(plan.targets) : wholeFloor && COPY.undoConfirm;
+        if (prompt && !globalThis.confirm(prompt)) {return false;}
+        // Synchronous handoff: the action binds its own snapshot before its first await.
+        plan.assertCurrent();
+        return true;
     };
     const resultDialog = createResultDialog(api, confirmReplacement);
     let apiEditor: ReturnType<typeof createVariableApiSettings> | undefined;
@@ -74,9 +79,13 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
         if (retained) {
             ({ draft, working, selectedFile } = retained); editing.delete(opened.avatar); return;
         }
+        installDraft(opened);
+    }
+    function installDraft(opened: Draft) {
         draft = opened; working = new Map(draft.files.map(file => [file.path, file.content]));
-        selectedFile = draft.root + DEFINITION_FILE;
-        if (!working.has(selectedFile)) {working.set(selectedFile, '');}
+        const definition = draft.root + DEFINITION_FILE;
+        if (!working.has(definition)) {working.set(definition, '');}
+        if (!working.has(selectedFile)) {selectedFile = definition;}
     }
     async function saveWorking() {
         const baseline = currentDraftBaseline(), submitted = new Map(working);
@@ -90,11 +99,32 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
         }
         draft = saved; working = next;
     }
-    async function syncDraft() {
-        if (!draft) {return;}
-        if (!hasEdits()) {await loadDraft();}
+    async function syncDraft(signal?: AbortSignal) {
+        if (!draft || hasEdits()) {return;}
+        const baseline = draft, opened = await api.openDraft();
+        signal?.throwIfAborted();
+        if (baseline !== draft || hasEdits()) {return;}
+        if (opened.avatar !== baseline.avatar || opened.root !== baseline.root) {throw new DraftChanged();}
+        if (!matches(opened)) {installDraft(opened); return true;}
     }
-    const hasEdits = () => Boolean(draft && (working.size !== draft.files.length || draft.files.some(file => working.get(file.path) !== file.content)));
+    const matches = (snapshot: Draft) => draft?.avatar === snapshot.avatar && draft.root === snapshot.root &&
+        working.size === snapshot.files.length && snapshot.files.every(file => working.get(file.path) === file.content);
+    const hasEdits = () => Boolean(draft && !matches(draft));
+    async function checkWorking(signal: AbortSignal) {
+        const checked = currentDraft();
+        const assertDraft = (snapshot: Draft) => {
+            if (signal.aborted || !matches(checked) || !matches(snapshot)) {throw new DraftChanged();}
+        };
+        const result = await api.checkDraft(checked, [], { signal, checkOnly: true });
+        signal.throwIfAborted();
+        if (!matches(checked)) {return;}
+        return { result, assertDraft, close: () => dialog.close(), async handoff() {
+            assertDraft(checked);
+            await saveWorking();
+            assertDraft(currentDraftBaseline());
+            return currentDraftBaseline();
+        } };
+    }
     const authorExtensions = createAuthorExtensions({ draft: currentDraft,
         update(path, content) { if (content === undefined) {working.delete(path);} else {working.set(path, content);} }, button,
         async assistant(path, message) {
@@ -124,8 +154,11 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
             await saveWorking();
             await api.openAssistant(); dialog.close();
         }), button(COPY.check, async signal => {
-            resultDialog.showCheck(await api.checkDraft(currentDraft(), [], { signal, checkOnly: true }),
-                () => api.checkDraft(currentDraft(), [], { checkOnly: true }), async () => { await saveWorking(); dialog.close(); return currentDraftBaseline(); });
+            resultDialog.showCheck(await checkWorking(signal), async () => {
+                if (await syncDraft(signal)) {await render();}
+                signal.throwIfAborted();
+                return checkWorking(signal);
+            });
         }),
             button(COPY.saveCard, async () => {
                 await saveWorking();
@@ -142,8 +175,13 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
         try {
             const definition = JSON.parse(working.get(rootPath + DEFINITION_FILE) || '{}') as Definition;
             summary.append(element('h3', definition.name || COPY.noRules));
-            for (const [title, items] of [[COPY.fields, definition.access?.map(item => fieldName(definition.schema, item.path))],
-                [COPY.actions, definition.actions?.map(item => item.title)]] as const) {
+            const { scopes } = makePlan(definition);
+            const locations = scopes.slice(1).map(scope => [scope.name, scope.pattern.map(part =>
+                typeof part === 'string' ? part : '…').join(' → '), scope.origin[0] === 'locals' ? scope.origin[1] : ''].filter(Boolean).join(' · '));
+            const fields = scopes.flatMap(scope => (scope.body?.access ?? []).map(item => [scope.name,
+                fieldName(definition.schema, [...scope.pattern.map(part => typeof part === 'string' ? part : '…'), ...item.path])].filter(Boolean).join(' · ')));
+            const actions = [...new Set(scopes.flatMap(scope => scope.body?.actions ?? []))].map(item => item.title);
+            for (const [title, items] of [[COPY.scopeLocations, locations], [COPY.fields, fields], [COPY.actions, actions]] as const) {
                 if (!items?.length) {continue;}
                 const list = element('ul'); for (const text of items) {list.append(element('li', text));}
                 summary.append(element('strong', title), list);
@@ -179,16 +217,13 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
         const stages = status.bundle.definition.updates, hasBefore = stages.includes('before'), hasAfter = stages.includes('after');
         main.append(element('h3', COPY.pluginUpdate), element('p', COPY.cardUpdateMode(COPY.updateModes[hasBefore && hasAfter ? 'both' : hasBefore ? 'before' : 'after'])));
         if (hasBefore) {main.append(element('p', COPY.beforeAuto));}
-        const settings = element('section'), current = api.settings(), auto = element('input'), source = element('select');
+        const settings = element('section'), current = api.settings(), auto = element('input');
         auto.type = 'checkbox'; auto.checked = current.auto;
-        for (const [key, text] of Object.entries(COPY.sources)) { const option = element('option', text); option.value = key; source.append(option); }
-        source.value = current.source;
-        const save = () => api.saveSettings({ auto: auto.checked, source: source.value as UpdaterSettings['source'] });
-        auto.addEventListener('change', save); source.addEventListener('change', save);
+        auto.addEventListener('change', () => api.saveSettings({ auto: auto.checked }));
         const autoLabel = element('label', undefined, 'lwb-state3-check'); autoLabel.append(auto, COPY.auto);
         if (hasAfter) {settings.append(autoLabel, element('p', COPY.afterHelp, 'lwb-state3-help'));}
-        apiEditor = createVariableApiSettings(source);
-        settings.append(label(COPY.model, source), apiEditor.element);
+        apiEditor = createVariableApiSettings('variables3');
+        settings.append(apiEditor.element);
         main.append(settings);
         const trust = api.extensionTrust();
         if (trust === 'allowed') {main.append(button(EC.revoke, async () => { api.revokeExtensionTrust(); await render(); notice.textContent = EC.revoked; }));}
@@ -239,41 +274,46 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
             if (draft && hasEdits()) {editing.set(draft.avatar, { draft, working, selectedFile });}
             cancel(); authorExtensions.clear(); latestAiIndex = latestUserIndex = -1; resultDialog.clear(); draft = undefined; working = new Map(); if (dialog.open) {dialog.close();}
         },
-        mountControl(index: number, results: FloorResult[], { updates, beforeIndex, definition, timelines = new Map<number, Timeline>(), historical, cancelTask }: {
+        mountControl(index: number, results: FloorResult[], { updates, beforeIndex, definition, timelines = new Map<number, Timeline>(), history, cancelTask }: {
             updates: UpdateStage[]; beforeIndex: number; definition?: Definition; timelines?: Map<number, Timeline>;
-            historical?(index: number): Result | undefined; cancelTask?(index: number): void;
+            history?: ResultHistory; cancelTask?(index: number): void;
         }) {
             const stale = new Set(document.querySelectorAll('.lwb-state3-controls'));
             latestAiIndex = index; latestUserIndex = beforeIndex;
             const status = api.updateStatus(), busyIndex = status.index ?? index;
             const pending = [...timelines.values()].some(task => !task.finished);
-            resultDialog.sync(results, index, status, beforeIndex, definition, timelines, historical);
-            const floors = new Set([...timelines.keys(), ...results.filter(item => item.index >= 0 && item.index === (item.stage === 'before' ? beforeIndex : index)).map(item => item.index),
-                ...(updates.includes('after') && index >= 0 ? [index] : []), ...(beforeIndex >= 0 ? [beforeIndex] : [])]);
+            resultDialog.sync(results, index, status, beforeIndex, definition, timelines, history);
             const byFloor = new Map(results.map(item => [item.index, item]));
+            const showReply = updates.includes('after') || byFloor.has(index);
             for (const message of document.querySelectorAll('.mes[mesid]')) {
                 const floor = Number(message.getAttribute('mesid'));
-                if (!floors.has(floor)) {continue;}
+                if (floor < 0) {continue;}
+                // Only check the visible swipe here. Reconstruct older changes when the dialog opens.
+                const task = timelines.get(floor);
+                const recordedStage = task?.stage ?? history?.stage(floor);
+                if (!recordedStage && floor !== beforeIndex && !(floor === index && showReply)) {continue;}
                 const floorTarget = message.querySelector('.mes_text');
                 if (floorTarget) {
                     const item = byFloor.get(floor), last = item?.result;
-                    const task = timelines.get(floor), step = task?.steps.at(-1);
-                    const isBefore = task ? task.stage === 'before' : floor === beforeIndex;
+                    const step = task?.steps.at(-1);
+                    const isBefore = recordedStage ? recordedStage === 'before' : floor === beforeIndex;
                     const latest = floor === (isBefore ? beforeIndex : index);
-                    const busy = task ? !task.finished : status.busy && floor === busyIndex;
-                    const unsettled = !last || last.ok && !last.receipt;
+                    const runningTask = task && !task.finished;
+                    const busy = runningTask || status.busy && floor === busyIndex;
+                    const unsettled = !last || last.ok && !last.receipt && last.saved !== false;
                     const stage = resultStage(busy ? undefined : last, isBefore ? 'before' : 'after')!;
-                    const label = step && (busy || !latest && step.phase !== 'success' || step.phase === 'cancelled') ? COPY.phaseLabel(step)
+                    const label = step && (runningTask || !busy && (step.phase === 'cancelled' || !latest && !last && step.phase !== 'success')) ? COPY.phaseLabel(step)
                         : busy ? COPY.phaseLabel(status) : item?.edited || task?.edited ? COPY.messageEdited
-                        : unsettled && !task?.finished ? COPY.unsettled : resultLabel(last, task);
-                    if (!latest && task?.finished && !task.unsaved) {
+                        : unsettled && (last || !task?.finished) ? COPY.unsettled : resultLabel(last, task);
+                    if (!latest && !busy && !task?.unsaved) {
                         const sibling = floorTarget.nextElementSibling as HTMLElement | null;
-                        const history = sibling && stale.has(sibling) && sibling.dataset.history && sibling.dataset.floor === String(floor)
+                        const group = sibling && stale.has(sibling) && sibling.dataset.history && sibling.dataset.floor === String(floor)
                             ? sibling : historyControl(floor);
-                        if (history.dataset.stage !== stage) {history.dataset.stage = stage;}
-                        const statusLabel = history.lastElementChild!;
-                        if (statusLabel.textContent !== label) {statusLabel.textContent = label;}
-                        if (!stale.delete(history)) {floorTarget.after(history);}
+                        if (group.dataset.stage !== stage) {group.dataset.stage = stage;}
+                        const statusLabel = group.lastElementChild!;
+                        const text = task || last ? label : '';
+                        if (statusLabel.textContent !== text) {statusLabel.textContent = text;}
+                        if (!stale.delete(group)) {mountMessagePart(floorTarget, group, 'controls');}
                         continue;
                     }
                     const group = element('div', undefined, 'lwb-state3-controls lwb-variable-controls');
@@ -289,24 +329,30 @@ export function createState3Page(api: State3Api, rollbackTargets: (index: number
                     };
                     const calculate = (key: 'settle' | 'recompute' | 'retryCalculation') => control(key, () => isBefore ? api.recomputeBefore(floor) : api.update(), confirmReplacement);
                     const skip = () => control('skipBefore', () => api.skipBefore(floor), confirmReplacement);
-                    if (busy) {group.append(control('cancel', () => task && cancelTask ? cancelTask(floor) : api.cancel()));}
+                    if (busy) {
+                        if (cancelTask) {group.append(control('cancel', () => cancelTask(floor)));}
+                    }
                     else if (!pending && (latest || task?.unsaved) && last?.ok && last.saved === false) {group.append(control('retrySave', () => api.retrySave()));}
-                    else if (!latest || pending) { /* No concurrent writes; previous results remain readable. */ }
+                    else if (!latest || pending || !updates.includes(isBefore ? 'before' : 'after')) { /* Results only. */ }
                     else if (status.retryIndex === floor) {
                         group.append(calculate('retryCalculation'));
                         if (isBefore) {group.append(skip());}
                     }
                     else if (last && (!last.ok || last.receipt?.beforeUpdate?.outcome === 'failed')) {
                         group.append(calculate('retryCalculation')); if (isBefore) {group.append(skip());}
-                    } else if (unsettled) {
+                    } else if (unsettled || item?.firstUpdate && resultStage(last) !== 'opening') {
                         group.append(calculate('settle')); if (isBefore) {group.append(skip());}
-                    } else if (resultStage(last) !== 'opening' || updates.includes('after')) {group.append(calculate(resultStage(last) === 'opening' ? 'settle' : 'recompute'));}
+                    } else if (resultStage(last) !== 'opening' || updates.includes('after')) {
+                        group.append(calculate(resultStage(last) === 'opening' ? 'settle' : 'recompute'));
+                        const review = item?.review;
+                        if (review && !status.busy) {group.append(control('reconcile', () => resultDialog.review(review)));}
+                    }
                     if (last || task) {group.append(control('result', () => resultDialog.open(floor)));}
                     if (latest) {group.append(control('settings', () => this.open()));}
                     group.dataset.stage = stage;
                     const statusLabel = element('span', label);
                     statusLabel.setAttribute('role', 'status'); group.append(statusLabel);
-                    floorTarget.after(group);
+                    mountMessagePart(floorTarget, group, 'controls');
                 }
             }
             stale.forEach(node => node.remove());

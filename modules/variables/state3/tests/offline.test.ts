@@ -88,6 +88,30 @@ test('O2: offline checks all openings and trials match the shared engine, includ
     assert.equal('diagnostics' in invalid && invalid.diagnostics?.[0].opening, 1);
 });
 
+test('offline checks, trials and packing reject incompatible dormant functions but leave async host extensions alone', async t => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), 'state3-compile-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const rules = path.join(directory, 'rules.json'), input = path.join(directory, 'input.json'), output = path.join(directory, 'out.json');
+    const bundle = equipmentExample();
+    bundle.definition.extensions = { scripts: { prepare: { title: 'Prepare', description: 'Prepare', enabled: true } } };
+    bundle.scripts = { prepare: 'await Promise.resolve(); throw new Error("host must not run");' };
+    bundle.definition.functions.dormant = { reads: [], description: 'Dormant' };
+    await writeFile(input, '[]');
+    for (const [source, code] of [['async () => 1', 'function-shape'], ['() => { using item = null; }', 'function-syntax']]) {
+        bundle.functions.dormant = source;
+        await writeFile(rules, JSON.stringify(bundle));
+        for (const args of [['check', rules], ['try', rules, input], ['pack', rules, 'unused.json', output]]) {
+            const result = await runCommand(args);
+            assert.equal(result.ok, false);
+            assert.equal('diagnostics' in result && result.diagnostics?.[0].code, code);
+        }
+    }
+    await assert.rejects(readFile(output), { code: 'ENOENT' });
+    bundle.functions.dormant = '() => { throw new Error("unused"); }';
+    await writeFile(rules, JSON.stringify(bundle));
+    assert.equal((await runCommand(['check', rules])).ok, true);
+});
+
 // O3: output failures, malformed packages and unknown versions leave inputs and
 // existing outputs intact. Cost: irreversible author-file loss or corrupt cards.
 test('O3: failed checks and existing outputs never overwrite authored files', async t => {

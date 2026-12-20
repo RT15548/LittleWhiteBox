@@ -18,7 +18,8 @@ export const OPENAI_BACKGROUNDS = Object.freeze(['auto', 'opaque', 'transparent'
 export const OPENAI_OUTPUT_FORMATS = protocol.OPENAI_IMAGE_OUTPUT_FORMATS;
 const API_FIELDS = Object.freeze(['apiBaseUrl', 'apiKey', 'timeout', 'sendMode']);
 const OPENAI_API_FIELDS = Object.freeze([...API_FIELDS, 'imageApi', 'responsesModel']);
-export const apiFieldsFor = provider => provider === 'openai' ? OPENAI_API_FIELDS : API_FIELDS;
+const GEMINI_API_FIELDS = Object.freeze([...API_FIELDS, 'authMode']);
+export const apiFieldsFor = provider => provider === 'openai' ? OPENAI_API_FIELDS : GEMINI_API_FIELDS;
 const DEFAULT_SEND_MODE = 'frontend';
 
 export function providerDefinition(provider) {
@@ -44,7 +45,7 @@ export function promptFields(source = NATURAL_PROMPT_DEFAULTS) {
 }
 export function createDefaultSettings(provider) {
     const config = { apiBaseUrl: providerDefinition(provider).baseUrl, apiKey: '', timeout: 180000, sendMode: DEFAULT_SEND_MODE,
-        ...(provider === 'openai' ? protocol.readOpenAiImageApi() : {}) };
+        ...validateImageApi(provider) };
     return { ...config,
         apiPresets: [{ id: 'default', name: COPY.defaultPreset, config: { ...config } }], activeApiPresetId: 'default',
         paramsPresets: [{ id: 'default', name: COPY.defaultPreset, positivePrefix: '', params: defaultParams(provider), maxImages: 1,
@@ -97,9 +98,10 @@ export function getEffectiveParams(provider, settings, overrides = {}) {
     const size = overrideSize === 'default' ? {} : { [provider === 'gemini' ? 'aspectRatio' : 'size']: overrideSize };
     return validateParams(provider, { ...getActiveParamsPreset(settings).params, ...size, ...overrides });
 }
-export function validateOpenAiImageApi(config) {
-    try { return protocol.readOpenAiImageApi(config); }
+export function validateImageApi(provider, config = {}) {
+    try { return provider === 'openai' ? protocol.readOpenAiImageApi(config) : protocol.readGeminiAuth(config); }
     catch (error) {
+        if (provider === 'gemini') error.message = COPY.invalidGeminiAuth;
         if (error.code === protocol.OPENAI_IMAGE_CODES.invalidApi) error.message = COPY.invalidImageApi;
         if (error.code === protocol.OPENAI_IMAGE_CODES.missingModel) error.message = COPY.missingResponsesModel;
         throw error;
@@ -114,9 +116,8 @@ export function validateConnection(provider, config) {
     if (!Number.isInteger(config.timeout) || config.timeout < 10000 || config.timeout > 600000) throw new TypeError(COPY.invalidParameter('timeout'));
     const { sendMode = DEFAULT_SEND_MODE } = config;
     if (!['frontend', 'backend'].includes(sendMode)) throw new TypeError(COPY.sendModeInvalid);
-    const imageConnection = provider === 'openai' ? {
-        ...validateOpenAiImageApi(config), responsesModel: typeof config.responsesModel === 'string' ? config.responsesModel.trim() : '',
-    } : {};
+    const imageConnection = validateImageApi(provider, config);
+    if (provider === 'openai') imageConnection.responsesModel = typeof config.responsesModel === 'string' ? config.responsesModel.trim() : '';
     return { apiBaseUrl: url.href.replace(/\/+$/, ''), apiKey: config.apiKey.trim(), timeout: config.timeout, sendMode, ...imageConnection };
 }
 function validatePresetList(list, selected) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, toRaw, watch } from 'vue';
 import { normalizeAgentConfig } from '../../../../agent-core/config.js';
 import { createAgentSettingsPanel } from '../../../../agent-core/ui/settings-panel.js';
 import { buildAgentSettingsPanelMarkup, syncAgentSettingsPanelFeedback } from '../../../../agent-core/ui/settings-markup.js';
@@ -7,14 +7,14 @@ import '../../../../agent-core/ui/settings-surface.css';
 import type { XiaobaiOsAppProps } from '../../../shell/app-contract.js';
 import type { AgentApiClientState, AgentApiConnectionResult } from '../types.js';
 import './agent-api.css';
-import { OS_AGENT_SCOPE } from '../../../capabilities/agent/execution.js';
+import { OS_AGENT_SCOPE, resolveOsAgentProvider } from '../../../capabilities/agent/execution.js';
 import { observeBackgroundTask } from '../../../../../shared/common/async-errors.js';
 
 
 type UnknownRecord = Record<string, unknown>;
 type SaveRequest = { requestId: string; payload?: UnknownRecord };
 type Panel = {
-    getActiveProviderConfigFromForm: (root: ParentNode) => UnknownRecord;
+    readonly savedMessage: string;
     syncConfigToForm: (root: ParentNode) => void;
     acceptSavedConfig: (config: UnknownRecord) => void;
     bindSettingsPanelEvents: (root: ParentNode) => void;
@@ -26,26 +26,25 @@ const props = defineProps<XiaobaiOsAppProps>();
 const initialState = structuredClone(toRaw(props.initialState as AgentApiClientState));
 const clientState = ref<AgentApiClientState>(initialState);
 const panelRoot = ref<HTMLElement | null>(null);
-const connectionStatus = ref<'idle' | 'testing' | 'success' | 'error'>('idle');
-const connectionMessage = ref('连接尚未测试');
+const connection = ref({ status: 'idle', message: '' });
 let unsubscribe = () => {};
 let saveResetTimer: ReturnType<typeof setTimeout> | null = null;
 let reloadGeneration = 0;
 
-const panelState = reactive({
+// The frame bridge uses postMessage. Keep nested service drafts and web settings cloneable.
+const panelState = shallowReactive({
     config: null as UnknownRecord | null,
     configDraft: null as UnknownRecord | null,
     configDirty: false,
     configFormSyncPending: true,
-    configPage: 'main',
     configSave: { status: 'idle', requestId: '', error: '' },
-    modelOptionsByProvider: {} as Record<string, string[]>,
-    pullStateByProvider: {} as Record<string, UnknownRecord>,
     inlineToastText: '',
 });
 
 const configReady = computed(() => clientState.value.status === 'ready' && panelState.config !== null);
-const connectionBusy = computed(() => connectionStatus.value === 'testing');
+const connectionBusy = computed(() => connection.value.status === 'testing');
+const canTestConnection = computed(() => configReady.value && !connectionBusy.value && panelState.configSave.status !== 'saving');
+watch(() => panelState.config, () => { connection.value = { status: 'idle', message: '' }; });
 
 function describeError(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error || 'unknown_error');
@@ -84,7 +83,7 @@ async function handleSaveConfig(request: SaveRequest): Promise<void> {
             panelState.configFormSyncPending = true;
         }
         panelState.configSave = { status: 'success', requestId: '', error: '' };
-        panelState.inlineToastText = '设置已保存';
+        panelState.inlineToastText = panel.savedMessage;
     } catch (error) {
         panel.completePresetSave(request.requestId, { ok: false });
         const message = describeError(error);
@@ -162,21 +161,21 @@ function applyClientState(next: AgentApiClientState): void {
 }
 
 async function testConnection(): Promise<void> {
-    const root = panelRoot.value;
-    if (!root || !configReady.value || connectionBusy.value) {return;}
-    const providerConfig = panel.getActiveProviderConfigFromForm(root);
-    connectionStatus.value = 'testing';
-    connectionMessage.value = '正在测试当前填写的连接…';
+    if (!canTestConnection.value) {return;}
+    // A late result only updates the test for the settings it started with.
+    connection.value = { status: 'testing', message: '正在测试执行模型…' };
+    const test = connection.value;
     try {
+        const providerConfig = resolveOsAgentProvider(panelState.config);
         const response = await props.bridge.request('agent-api/test-connection', {
             providerConfig: structuredClone(toRaw(providerConfig)),
         }, NETWORK_TIMEOUT_MS) as { result: AgentApiConnectionResult };
         const result = response.result;
-        connectionStatus.value = 'success';
-        connectionMessage.value = `${result.provider || '当前服务'} · ${result.model || '当前模型'} · ${result.latencyMs} 毫秒`;
+        test.status = 'success';
+        test.message = `${result.provider || '当前服务'} · ${result.model || '当前模型'} · ${result.latencyMs} 毫秒`;
     } catch (error) {
-        connectionStatus.value = 'error';
-        connectionMessage.value = describeError(error);
+        test.status = 'error';
+        test.message = describeError(error);
     }
 }
 
@@ -215,10 +214,10 @@ onBeforeUnmount(() => {
 
                 <section v-show="configReady" class="agent-api-panel xb-agent-settings-surface" aria-label="API 设置">
                     <div ref="panelRoot" />
-                    <div class="agent-api-connection" :class="`is-${connectionStatus}`">
-                        <p aria-live="polite">{{ connectionMessage }}</p>
-                        <button type="button" :disabled="!configReady || connectionBusy" @click="testConnection">
-                            {{ connectionBusy ? '测试中…' : '测试当前连接' }}
+                    <div class="agent-api-connection" :class="`is-${connection.status}`">
+                        <p aria-live="polite">{{ connection.message || '连接尚未测试' }}</p>
+                        <button type="button" :disabled="!canTestConnection" @click="testConnection">
+                            {{ connectionBusy ? '测试中…' : '测试执行模型' }}
                         </button>
                     </div>
                 </section>

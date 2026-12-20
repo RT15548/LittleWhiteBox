@@ -240,10 +240,10 @@ const workerPlugin = { name: 'drawing-tool-worker', setup(context) {
     context.onResolve({ filter: /^lwb:tool-worker$/ }, () => ({ path: 'worker', namespace: 'drawing-worker' }));
     context.onLoad({ filter: /.*/, namespace: 'drawing-worker' }, () => ({ contents: 'export default ' + JSON.stringify(workerSource) }));
 } };
-const decoderAssets = { name: 'drawing-image-decoders', setup(context) {
+const decoderAssets = paths => ({ name: 'drawing-image-decoders', setup(context) {
     context.onLoad({ filter: /[\\/]image-decoder-assets\.mjs$/ }, async () => {
         const require = createRequire(import.meta.url);
-        const assets = await Promise.all(Object.entries(decoderAssetPaths).map(async ([mime, specifier]) => {
+        const assets = await Promise.all(Object.entries(paths).map(async ([mime, specifier]) => {
             const path = require.resolve(specifier);
             return { mime, path, data: (await readFile(path)).toString('base64') };
         }));
@@ -259,12 +259,26 @@ const decoderAssets = { name: 'drawing-image-decoders', setup(context) {
         return { contents: `const codecMeta = { url: 'file:///drawing-image-codec/' };\n${source.replaceAll('import.meta.url', 'codecMeta.url')}`,
             resolveDir: dirname(path) };
     });
+} });
+const referenceWorker = await buildNodeBundle({
+    entryPoint: resolve(projectRoot, 'modules/draw/server/providers/novelai/v5-reference.mjs'),
+    outfile: resolve(outputRoot, '../reference-worker.cjs'), banner: '',
+    plugins: [decoderAssets({ 'image/png': decoderAssetPaths['image/png'] })],
+});
+assertNoRuntimePackages(referenceWorker, 'NovelAI reference worker');
+const referenceWorkerPlugin = { name: 'novelai-reference-worker', setup(context) {
+    context.onLoad({ filter: /[\\/]v5-reference-entry\.cjs$/ }, () => ({
+        contents: 'module.exports = ' + JSON.stringify({ source: referenceWorker.outputFiles[0].text, eval: true }),
+    }));
 } };
 const result = await buildNodeBundle({ entryPoint: runtimeEntryPoint, outfile: bundlePath,
-    banner: '/*! Generated signed server runtime. Do not edit. */', plugins: [workerPlugin, decoderAssets] });
+    banner: '/*! Generated signed server runtime. Do not edit. */',
+    plugins: [workerPlugin, referenceWorkerPlugin, decoderAssets(decoderAssetPaths)] });
 assertNoRuntimePackages(result, 'Server runtime');
 assertNoRuntimePackages(worker, 'Tool worker');
-const packages = await collectBundledPackages({ inputs: { ...result.metafile.inputs, ...worker.metafile.inputs } });
+const packages = await collectBundledPackages({ inputs: {
+    ...result.metafile.inputs, ...worker.metafile.inputs, ...referenceWorker.metafile.inputs,
+} });
 const parserLicenses = await readFile(resolve(outputRoot, 'modules/draw/server/providers/novelai/vendor/THIRD_PARTY_LICENSES.txt'), 'utf8');
 const bundle = result.outputFiles.find(file => resolve(file.path) === bundlePath);
 if (!bundle) throw new Error('Missing server runtime');

@@ -582,6 +582,27 @@ test('a rejected second batch leaves the first twenty delivered images intact', 
     } finally { runtime.cleanup(); h.stop(); }
 });
 
+// 重复扣费：升级后原生鉴权要复用旧图；切换 Bearer 必须独立匹配。
+test('Gemini reuses pre-auth-option images only for native authentication', async () => {
+    const h = await setup(['text']);
+    const provider = 'gemini';
+    const settings = { ...h.api.createDefaultSettings(provider), apiKey: 'offline-key' };
+    const request = { prompt: 'winter bridge', cacheNamespace: 'tavern' };
+    let calls = 0;
+    window.xiaobaixDraw.prepareGeneration = async input => {
+        const { fingerprint } = await h.api.captureMultimodalGeneration(settings, input,
+            async () => ({ providerConfig: { model: 'offline' } }), provider);
+        return { fingerprint, execute: async () => { calls++; return png; } };
+    };
+    try {
+        for (const [mode, expected] of [[undefined, 1], ['native', 1], ['bearer', 2], ['native', 2], ['bearer', 2]]) {
+            settings.authMode = mode;
+            await h.api.generateSharedImage(request);
+            assert.equal(calls, expected);
+        }
+    } finally { h.stop(); }
+});
+
 test('shared cache and active requests are separated by the scene snapshot; fingerprints contain no credentials', async () => {
     const h = await setup(['text']);
     const provider = 'gemini', { facade } = h.api.multimodalProviders[provider];

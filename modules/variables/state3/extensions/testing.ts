@@ -1,6 +1,6 @@
 import { draftBundle, type Draft } from '../definition/authoring.js';
 import { compileDefinition } from '../definition/compile.js';
-import { initialize, settle } from '../engine/settle.js';
+import { initialize, trySettlement } from '../engine/settle.js';
 import { inspectInput } from '../engine/input.js';
 import { createFunctionRunner } from '../engine/functions.js';
 import { clone } from '../engine/data.js';
@@ -53,7 +53,7 @@ export async function testDraftExtension(draft: Draft, test: ExtensionTest, opti
             try { prepared = await nested.prepare(checked.input, stage, options.signal); }
             catch (error) { calls.push(...nested.calls); return { ok: false, diagnostics: [diagnostic(error)], extensions: { calls: clone(nested.calls) } }; }
             calls.push(...nested.calls);
-            const result = await settle(compiled, trialState, input, { signal: options.signal, stage, prepared });
+            const result = await trySettlement(compiled, input, { state: trialState, signal: options.signal, stage, prepared });
             calls.push(...result.extensions?.calls || []);
             if (!result.ok) {return result;}
             trialState = clone(result.state);

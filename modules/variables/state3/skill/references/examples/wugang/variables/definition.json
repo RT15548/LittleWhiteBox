@@ -482,8 +482,14 @@
     {},
     {
       "docket": {
-        "clock": { "minute": 420 },
-        "people": { "witness": { "trust": 3 } }
+        "clock": {
+          "minute": 420
+        },
+        "people": {
+          "witness": {
+            "trust": 3
+          }
+        }
       }
     }
   ],
@@ -640,64 +646,6 @@
       "reads": [],
       "description": "结局的中文名称。"
     },
-    "canDiscover": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ]
-      ],
-      "description": "只能首次取得尚未入册的证物。"
-    },
-    "exhibitUsable": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ]
-      ],
-      "description": "证物已取得、保管链合法且没有污染或销毁。"
-    },
-    "isUninspected": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ]
-      ],
-      "description": "证物尚未检验。"
-    },
-    "isNotSealed": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ]
-      ],
-      "description": "证物尚未封存。"
-    },
-    "canTransfer": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ],
-        [
-          "docket",
-          "people"
-        ]
-      ],
-      "description": "只能转交已取得且未封存、未销毁的证物；接收人必须存在且不同于当前保管人。"
-    },
-    "setExhibitState": {
-      "reads": [
-        [
-          "docket",
-          "exhibits"
-        ]
-      ],
-      "description": "执行取证、转交、封存或检验；已有的断链和污染记录不会因登记或封存消失。"
-    },
     "notTestified": {
       "reads": [
         [
@@ -773,7 +721,15 @@
         ]
       ],
       "description": "首次获得有效检验结果后公开相应线索。"
+    },
+    "examine": {
+      "reads": [],
+      "description": "使用当前封存状态与本次检验材料计算选中证物的鉴定结果。"
     }
+  },
+  "scopes": {
+    "evidence": {"each": ["docket", "exhibits"]},
+    "people": {"each": ["docket", "people"]}
   },
   "actions": [
     {
@@ -849,7 +805,9 @@
         ],
         "properties": {
           "exhibitId": {
-            "type": "string",
+            "target": [
+              "evidence"
+            ],
             "enum": [
               "EX-01",
               "EX-02",
@@ -869,12 +827,66 @@
             "args": []
           },
           {
-            "call": "canDiscover",
+            "op": "eq",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "custodian"
+                  ]
+                }
+              },
+              {
+                "literal": ""
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "destroyed"
+                  ]
+                }
+              },
+              {
+                "literal": false
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "legalChain"
+                  ]
+                }
+              },
+              {
+                "literal": true
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "contamination"
+                  ]
+                }
+              },
+              {
+                "literal": "clean"
               }
             ]
           }
@@ -883,25 +895,14 @@
       "conversions": [],
       "effects": [
         {
-          "path": [
-            "docket",
-            "exhibits"
-          ],
-          "value": {
-            "call": "setExhibitState",
-            "args": [
-              {
-                "param": [
-                  "exhibitId"
-                ]
-              },
-              {
-                "literal": "discover"
-              },
-              {
-                "literal": null
-              }
+          "path": {
+            "of": "exhibitId",
+            "path": [
+              "custodian"
             ]
+          },
+          "value": {
+            "literal": "clerk"
           }
         }
       ]
@@ -921,7 +922,9 @@
         ],
         "properties": {
           "exhibitId": {
-            "type": "string",
+            "target": [
+              "evidence"
+            ],
             "enum": [
               "EX-01",
               "EX-02",
@@ -931,7 +934,9 @@
             ]
           },
           "toCode": {
-            "type": "string",
+            "target": [
+              "people"
+            ],
             "enum": [
               "clerk",
               "witness",
@@ -951,12 +956,63 @@
             "args": []
           },
           {
-            "call": "canTransfer",
+            "op": "ne",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "custodian"
+                  ]
+                }
+              },
+              {
+                "literal": ""
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "destroyed"
+                  ]
+                }
+              },
+              {
+                "literal": false
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "sealed"
+                  ]
+                }
+              },
+              {
+                "literal": false
+              }
+            ]
+          },
+          {
+            "op": "ne",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "custodian"
+                  ]
+                }
               },
               {
                 "param": [
@@ -970,25 +1026,96 @@
       "conversions": [],
       "effects": [
         {
-          "path": [
-            "docket",
-            "exhibits"
-          ],
+          "path": {
+            "of": "exhibitId",
+            "path": [
+              "custodian"
+            ]
+          },
           "value": {
-            "call": "setExhibitState",
+            "param": [
+              "toCode"
+            ]
+          }
+        },
+        {
+          "path": {
+            "of": "exhibitId",
+            "path": [
+              "legalChain"
+            ]
+          },
+          "value": {
+            "op": "if",
             "args": [
               {
-                "param": [
-                  "exhibitId"
+                "op": "includes",
+                "args": [
+                  {
+                    "literal": [
+                      "suspect_a",
+                      "suspect_b",
+                      "suspect_c"
+                    ]
+                  },
+                  {
+                    "param": [
+                      "toCode"
+                    ]
+                  }
                 ]
               },
               {
-                "literal": "transfer"
+                "literal": false
               },
               {
-                "param": [
-                  "toCode"
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "legalChain"
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          "path": {
+            "of": "exhibitId",
+            "path": [
+              "contamination"
+            ]
+          },
+          "value": {
+            "op": "if",
+            "args": [
+              {
+                "op": "includes",
+                "args": [
+                  {
+                    "literal": [
+                      "suspect_a",
+                      "suspect_b",
+                      "suspect_c"
+                    ]
+                  },
+                  {
+                    "param": [
+                      "toCode"
+                    ]
+                  }
                 ]
+              },
+              {
+                "literal": "tainted"
+              },
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "contamination"
+                  ]
+                }
               }
             ]
           }
@@ -1009,7 +1136,9 @@
         ],
         "properties": {
           "exhibitId": {
-            "type": "string",
+            "target": [
+              "evidence"
+            ],
             "enum": [
               "EX-01",
               "EX-02",
@@ -1029,22 +1158,82 @@
             "args": []
           },
           {
-            "call": "exhibitUsable",
+            "op": "ne",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "custodian"
+                  ]
+                }
+              },
+              {
+                "literal": ""
               }
             ]
           },
           {
-            "call": "isNotSealed",
+            "op": "eq",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "destroyed"
+                  ]
+                }
+              },
+              {
+                "literal": false
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "legalChain"
+                  ]
+                }
+              },
+              {
+                "literal": true
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "contamination"
+                  ]
+                }
+              },
+              {
+                "literal": "clean"
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "sealed"
+                  ]
+                }
+              },
+              {
+                "literal": false
               }
             ]
           }
@@ -1053,25 +1242,14 @@
       "conversions": [],
       "effects": [
         {
-          "path": [
-            "docket",
-            "exhibits"
-          ],
-          "value": {
-            "call": "setExhibitState",
-            "args": [
-              {
-                "param": [
-                  "exhibitId"
-                ]
-              },
-              {
-                "literal": "seal"
-              },
-              {
-                "literal": null
-              }
+          "path": {
+            "of": "exhibitId",
+            "path": [
+              "sealed"
             ]
+          },
+          "value": {
+            "literal": true
           }
         }
       ]
@@ -1090,7 +1268,9 @@
         ],
         "properties": {
           "exhibitId": {
-            "type": "string",
+            "target": [
+              "evidence"
+            ],
             "enum": [
               "EX-01",
               "EX-02",
@@ -1110,22 +1290,82 @@
             "args": []
           },
           {
-            "call": "isUninspected",
+            "op": "ne",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "custodian"
+                  ]
+                }
+              },
+              {
+                "literal": ""
               }
             ]
           },
           {
-            "call": "exhibitUsable",
+            "op": "eq",
             "args": [
               {
-                "param": [
-                  "exhibitId"
-                ]
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "destroyed"
+                  ]
+                }
+              },
+              {
+                "literal": false
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "legalChain"
+                  ]
+                }
+              },
+              {
+                "literal": true
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "contamination"
+                  ]
+                }
+              },
+              {
+                "literal": "clean"
+              }
+            ]
+          },
+          {
+            "op": "eq",
+            "args": [
+              {
+                "get": {
+                  "of": "exhibitId",
+                  "path": [
+                    "inspected"
+                  ]
+                }
+              },
+              {
+                "literal": false
               }
             ]
           }
@@ -1134,12 +1374,12 @@
       "conversions": [],
       "effects": [
         {
-          "path": [
-            "docket",
-            "exhibits"
-          ],
+          "path": {
+            "of": "exhibitId",
+            "path": []
+          },
           "value": {
-            "call": "setExhibitState",
+            "call": "examine",
             "args": [
               {
                 "param": [
@@ -1147,7 +1387,10 @@
                 ]
               },
               {
-                "literal": "inspect"
+                "get": {
+                  "of": "exhibitId",
+                  "path": []
+                }
               },
               {
                 "prepared": [
@@ -1485,19 +1728,20 @@
       "conversions": [],
       "effects": [
         {
-          "path": [
-            "docket",
-            "verdict"
-          ],
-          "value": {
-            "literal": {
-              "status": "no_accuse",
-              "label": "暂不指控",
-              "accused": null,
-              "evidenceUsed": [],
-              "reason": ""
-            }
-          }
+          "path": ["docket", "verdict", "status"],
+          "value": { "literal": "no_accuse" }
+        },
+        {
+          "path": ["docket", "verdict", "label"],
+          "value": { "literal": "暂不指控" }
+        },
+        {
+          "path": ["docket", "verdict", "accused"],
+          "value": { "literal": null }
+        },
+        {
+          "path": ["docket", "verdict", "evidenceUsed"],
+          "value": { "literal": [] }
         },
         {
           "path": [

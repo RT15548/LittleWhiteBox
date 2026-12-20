@@ -3,7 +3,7 @@ import { flattenLocalSourceFiles, upsertLocalSourceFile, removeLocalSourcePath, 
 import { INTERNAL_WORKSPACE_TOOL_NAMES } from '../assistant/shared/workspace-protocol.js';
 import { buildWorkspacePreconditions } from '../assistant/shared/workspace-preconditions.js';
 import { itemDocumentPath, parseItemDocument } from './item-document.js';
-import { rootFor } from './paths.js';
+import { checkLocation, rootFor } from './paths.js';
 import { COPY } from './copy.js';
 import { rebaseCardName } from './rename.js';
 import { stageCardProjection } from './reload-projection.js';
@@ -15,29 +15,48 @@ export async function readFiles() {
 // Import uses the existing workspace transaction and conflict check. A receipt
 // only advances originalContent; text typed during a server save stays intact.
 /**
- * @param {{path: string, content: string, originalGroupHash?: string}[]} files
- * @param {{baselineOnly?: boolean, observed?: ReturnType<typeof buildWorkspacePreconditions> | null, scopeRoot?: string | null, removePaths?: string[], obsoleteBooks?: string[], savedGroupScope?: string, signal?: AbortSignal}} [options]
+ * @param {{path: string, content: string, originalGroupHash?: string, fromPath?: string}[]} files
+ * @param {{baselineOnly?: boolean, observed?: ReturnType<typeof buildWorkspacePreconditions> | null, scopeRoot?: string | null, partial?: boolean, removePaths?: string[], obsoleteBooks?: string[], savedGroupScope?: string, signal?: AbortSignal}} [options]
  */
-export async function storeFiles(files, { baselineOnly = false, observed = null, scopeRoot = null, removePaths = [], obsoleteBooks = [], savedGroupScope, signal } = {}) {
+export async function storeFiles(files, { baselineOnly = false, observed = null, scopeRoot = null, partial = false, removePaths = [], obsoleteBooks = [], savedGroupScope, signal } = {}) {
     const name = scopeRoot ? 'Delete' : INTERNAL_WORKSPACE_TOOL_NAMES.BATCH_WRITE_FILES;
     const args = scopeRoot ? { path: scopeRoot } : { files };
     const saved = await workspaceRepository.commitWorkspaceMutation({
         name, args, signal,
         preconditions: observed || buildWorkspacePreconditions(name, args, (await workspaceRepository.readWorkspace()).localSources),
         execute: async sources => {
-            if (scopeRoot) return stageCardProjection(sources, files, scopeRoot, removePaths, obsoleteBooks);
+            if (scopeRoot) return stageCardProjection(sources, files, partial ? null : scopeRoot, removePaths, obsoleteBooks);
             let nextSources = structuredClone(sources);
+            const removed = new Set();
             for (const file of files) {
+                if (file.fromPath) removed.add(file.fromPath);
                 if (!baselineOnly) nextSources = upsertLocalSourceFile(nextSources, file.path, file.content).nextSources;
+                const saved = baselineOnly && checkLocation(file.path);
                 for (const source of nextSources) {
+                    if (saved) {
+                        // An editor may have moved the draft again during upload.
+                        // Advance the same draft's origin without reverting its new name.
+                        const original = file.fromPath ?? file.path;
+                        const moved = source.files.find(item => item.originalRelativePath && item.path.startsWith(saved.root)
+                            && saved.root + item.originalRelativePath === original);
+                        if (moved) {
+                            moved.originalContent = file.content;
+                            if (moved.path === file.path || !file.content) delete moved.originalRelativePath;
+                            else moved.originalRelativePath = saved.relative;
+                            continue;
+                        }
+                        if (file.fromPath) continue;
+                    }
                     const target = source.files?.find(item => item.path === file.path || item.publicPath === file.path);
                     if (target) {
                         target.originalContent = file.content;
+                        if (baselineOnly) delete target.originalRelativePath;
                         if (typeof file.originalGroupHash === 'string') target.originalGroupHash = file.originalGroupHash;
                     }
                 }
             }
-            return { result: { ok: true }, nextSources, ...(savedGroupScope ? { cardSync: { scope: savedGroupScope, stillOnCard: new Set(files.map(f => f.path)) } } : {}) };
+            const cardSync = savedGroupScope ? { scope: savedGroupScope, stillOnCard: new Set(files.map(f => f.path)) } : { removed };
+            return { result: { ok: true }, nextSources, cardSync };
         },
     });
     if (!saved.committed) {
@@ -52,10 +71,9 @@ export async function observeTree(path) {
     return buildWorkspacePreconditions('Delete', { path }, localSources);
 }
 
-export async function observeCardReload(root, entryPath = '') {
+export async function observeCardReload(root) {
     const { localSources, deletedCardFiles } = await workspaceRepository.readWorkspace();
     return { observed: buildWorkspacePreconditions('Delete', { path: root }, localSources),
-        entry: entryPath ? buildWorkspacePreconditions(INTERNAL_WORKSPACE_TOOL_NAMES.BATCH_WRITE_FILES, { files: [{ path: entryPath }] }, localSources) : null,
         deleted: (deletedCardFiles || []).filter(path => path.startsWith(root)) };
 }
 

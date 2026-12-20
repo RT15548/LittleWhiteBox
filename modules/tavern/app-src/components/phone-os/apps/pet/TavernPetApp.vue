@@ -180,7 +180,7 @@ async function skipMoment(): Promise<void> {
             class="tavern-pet-provider-gate"
             role="status"
           >
-            <span>还没有配置分身模型</span>
+            <span>还没有配置后台维护模型</span>
             <button
               type="button"
               @click="pet.openApiSettings"

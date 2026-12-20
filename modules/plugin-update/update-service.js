@@ -6,6 +6,17 @@ export const PLUGIN_UPDATE_STATUS = Object.freeze({
     UPDATED: 'updated',
 });
 
+const INSTALL_ERRORS = {
+    403: '当前账号没有更新权限，请联系酒馆管理员。',
+    404: '酒馆找不到小白X，请检查插件是否仍已安装。',
+    500: '酒馆更新时出错，请重试。若仍然失败，请查看酒馆日志。',
+};
+
+function installFailure(message, cause) {
+    const errorText = cause instanceof Error ? cause.message : cause;
+    return { status: PLUGIN_UPDATE_STATUS.FAILED, message, errorText };
+}
+
 async function readErrorText(response) {
     try {
         return String(await response.text() || response.statusText || '').trim();
@@ -88,13 +99,10 @@ export function createPluginUpdateService({
         return { version, body: release.body?.trim() || '' };
     }
 
-    async function install() {
+    async function install(initialCommit) {
         const extensionType = getCachedExtensionType(extensionKey);
         if (extensionType !== 'local' && extensionType !== 'global') {
-            return {
-                status: PLUGIN_UPDATE_STATUS.FAILED,
-                errorText: '无法确定 LittleWhiteBox 的安装位置',
-            };
+            return installFailure('无法确定小白X的安装位置，请刷新页面后重试。');
         }
 
         let response;
@@ -108,37 +116,29 @@ export function createPluginUpdateService({
                 }),
             });
         } catch (error) {
-            return {
-                status: PLUGIN_UPDATE_STATUS.FAILED,
-                errorText: error instanceof Error ? error.message : '更新请求失败',
-            };
+            return installFailure('未收到酒馆的更新结果，请检查连接后重试。', error);
         }
 
         if (!response.ok) {
-            return {
-                status: PLUGIN_UPDATE_STATUS.FAILED,
-                errorText: await readErrorText(response),
-            };
+            return installFailure(INSTALL_ERRORS[response.status] || '酒馆未能完成更新，请稍后重试。', await readErrorText(response));
         }
 
+        let data;
         try {
-            const data = await response.json();
-            if (typeof data?.isUpToDate !== 'boolean') {
-                return {
-                    status: PLUGIN_UPDATE_STATUS.FAILED,
-                    errorText: '酒馆返回了无法识别的更新结果',
-                };
-            }
-            return {
-                status: data.isUpToDate ? PLUGIN_UPDATE_STATUS.CURRENT : PLUGIN_UPDATE_STATUS.UPDATED,
-                data,
-            };
-        } catch {
-            return {
-                status: PLUGIN_UPDATE_STATUS.FAILED,
-                errorText: '酒馆返回了无法识别的更新结果',
-            };
+            data = await response.json();
+        } catch (error) {
+            return installFailure('无法读取酒馆的更新结果，请重试。', error);
         }
+        if (typeof data?.isUpToDate !== 'boolean') {
+            return installFailure('酒馆返回的更新结果不完整，请重试。');
+        }
+        // 酒馆在拉取之前判断 isUpToDate。上次已写入但响应丢失时，重试仍需刷新旧页面。
+        const changed = /^[a-f0-9]{40}$/.test(initialCommit) && /^[a-f0-9]{7}$/.test(data.shortCommitHash)
+            && !initialCommit.startsWith(data.shortCommitHash);
+        return {
+            status: !data.isUpToDate || changed ? PLUGIN_UPDATE_STATUS.UPDATED : PLUGIN_UPDATE_STATUS.CURRENT,
+            data,
+        };
     }
 
     return Object.freeze({ check, releaseNotes, install });

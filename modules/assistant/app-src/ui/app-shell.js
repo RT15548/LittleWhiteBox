@@ -8,7 +8,6 @@ import { composerActionsMarkup } from './composer.js';
 import { modelPickerMarkup } from './model-picker.js';
 import { confirmDialogMarkup } from './confirm-dialog.js';
 import { COMPOSER_COPY } from './composer-copy.js';
-import { compactionPanelMarkup } from './compaction-panel.js';
 import { SETTINGS_COPY as S } from './settings-menu.js';
 
 export function buildAppMarkup(state) {
@@ -44,25 +43,20 @@ export function buildAppMarkup(state) {
                                 configSave: state.configSave,
                                 inlineToastText: state.toast,
                                 showInlineToast: false,
-                                showImageInput: true,
                                 showAssistantPermissions: false,
                                 isBusy: state.isBusy,
-
-                                activePage: state.configPage,
-                                runtimeText: '',
+                                scopes: ['main', 'assistantDelegate'],
                                 configLoadError: state.configLoadError,
                             })}
                         </div>
                     </section>
                 </div>
                 ${deliveryPanelMarkup()}
-                ${compactionPanelMarkup()}
                 </div>
                 </section>
                 </div>
                 <section class="xb-assistant-toolbar">
                     <div class="xb-assistant-toolbar-cluster">
-                        ${contextMeterMarkup()}
                         ${backupButton()}
                         <button id="xb-assistant-clear" type="button" class="xb-assistant-chrome-button" aria-label="${C.clearConversation}" title="${C.clearConversation}">${chromeIcon('clear')}</button>
                     </div>
@@ -112,9 +106,13 @@ export function buildAppMarkup(state) {
                                                 ${chromeIcon('folder')}
                                                 <span class="xb-assistant-compose-menu-label">选择文件夹</span>
                                             </button>
+                                            <button id="xb-assistant-load-card" type="button" class="xb-assistant-compose-menu-item">
+                                                ${chromeIcon('card')}<span class="xb-assistant-compose-menu-label">${COMPOSER_COPY.loadCard}</span>
+                                            </button>
                                         </div>
                                     </div>
                                     ${composerActionsMarkup()}
+                                    ${contextMeterMarkup()}
                                     ${modelPickerMarkup()}
                                     <button id="xb-assistant-send" type="submit" aria-label="${COMPOSER_COPY.send}">${chromeIcon('send')}</button>
                                 </div>

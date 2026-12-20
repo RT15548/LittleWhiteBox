@@ -1,4 +1,4 @@
-import { createDreamGpu, DREAM_DRAW_LIMIT, DREAM_HIT_LIMIT, DREAM_MIN_FONT_PX, DREAM_MIN_TEXT_RADIUS } from './gpu.js';
+import { createDreamGpu, DREAM_DRAW_LIMIT, DREAM_HIT_LIMIT, DREAM_MIN_TEXT_RADIUS } from './gpu.js';
 
 const { sin, cos, atan2, hypot } = Math;
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -47,7 +47,7 @@ function position(row) {
     return direction(yaw, pitch).map((value, i) => center[i] + distance * value);
 }
 
-export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss, label }) {
+export function createDreamSpace({ stage, canvas, hits, onRead, onLoss }) {
     const gpu = createDreamGpu(canvas);
     if (!gpu) return null;
     const life = new AbortController();
@@ -59,7 +59,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     let width = 0, height = 0, scale = 1, base = 1, length = 1;
     const pointers = new Map();
     let raf = 0, previous, time = 0, reading = null, gesture, dragged = false, dim = 0, pulse = 0;
-    let lastNearby = 0, readOrigin, pendingFocus, pressedId, locatedId;
+    let readOrigin, pendingFocus, pressedId;
     let stationary = false, candidates, nextScan = 0;
     for (let i = 0; i < DREAM_HIT_LIMIT; i++) {
         const button = document.createElement('button');
@@ -92,7 +92,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
         base = width < 580 ? Math.max(width * .93, height * .51) : Math.min(width * .64, height * .86);
-        if (reading && width && height) aim(reading, true);
+        if (reading && width && height) aim(reading);
         request();
     }
     function basis() {
@@ -117,7 +117,6 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     function gather(b) {
         const found = [];
         const off = quiet.matches ? 0 : 1;
-        const readable = Math.min(66, width * .17, height * .17);
         function consider(row) {
             const t = time + row.seed * 19;
             const [x, y, z] = row.position;
@@ -127,23 +126,16 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             const selected = reading === row.id;
             const near = selected ? 1 : smooth(1.65, 3.1, screen.z / row.radius);
             if (!near) return;
-            const located = locatedId === row.id;
-            // Keep nearby memories legible on small screens. Ease back to the
-            // physical projection for distant bubbles and the reading camera.
-            const projected = length * row.radius / screen.z;
             const gaze = 1 - smooth(.17, .46, hypot(screen.x / width - .5, screen.y / height - .45));
-            const nearField = 1 - smooth(15, 22, screen.z);
-            const boost = Math.max(0, readable - projected) * nearField * gaze * (1 - dim);
-            const radius = Math.max(located ? 24 : 0, projected + boost);
+            const radius = length * row.radius / screen.z;
             const worldRadius = radius * screen.z / length;
             if (screen.x < -radius * 1.3 || screen.x > width + radius * 1.3
                 || screen.y < -radius * 1.3 || screen.y > height + radius * 1.3) return;
-            const priority = selected || located;
-            if (radius < 2.3 && !priority) return;
-            const rank = priority ? Infinity : radius * (row.marked ? 1.3 : 1);
+            if (radius < 2.3 && !selected) return;
+            const rank = selected ? Infinity : radius * (row.marked ? 1.3 : 1) * (1 + gaze);
             const light = near * (1 - dim * .82) * (row.marked ? 1 + pulse * .5 : 1);
             found.push({ row, point, screen, radius, worldRadius, rank, gaze, cell: -1, alpha: 0,
-                light: selected ? 1 : located ? 1.6 : light });
+                light: selected ? 1 : light });
         }
         // Drift is slow. Between stationary scans, keep a margin around the draw cutoff.
         const scan = !stationary || !candidates || time >= nextScan;
@@ -171,10 +163,28 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         found.length = count;
         return found;
     }
-    function targets(found, motion) {
-        const local = found.filter(value => value.light > .12 && value.radius >= 3 && value.screen.x >= 0 && value.screen.x <= width
-            && value.screen.y >= 0 && value.screen.y <= height);
-        const chosen = (reading ? local.filter(item => item.row.id === reading) : local).slice(0, DREAM_HIT_LIMIT);
+    function targets(found) {
+        const chosen = [];
+        for (const item of found) {
+            const { screen, row } = item;
+            const selected = row.id === reading;
+            const minimum = DREAM_MIN_TEXT_RADIUS + (row.radius - 1) * 16;
+            const radius = Math.max(item.radius, minimum);
+            const side = Math.min(screen.x, width - screen.x);
+            const underControls = screen.y < 62 + radius && side < 92 + radius;
+            const fits = !underControls && side >= radius + 4 && Math.min(screen.y, height - screen.y) >= radius + 4;
+            const crowded = chosen.some(other => hypot(screen.x - other.screen.x, screen.y - other.screen.y) < (radius + other.radius) * .98);
+            if (!selected && (reading || !fits || crowded || chosen.length >= DREAM_HIT_LIMIT
+                || item.light < .2 || (screen.z > 34 && item.gaze < .65))) {
+                item.worldRadius = Math.min(8, item.radius * .45) * screen.z / length;
+                continue;
+            }
+            item.radius = radius;
+            item.worldRadius = radius * screen.z / length;
+            item.light = Math.max(.86, item.light);
+            item.alpha = 1;
+            chosen.push(item);
+        }
         const taken = new Set();
         for (const item of chosen) {
             const id = item.row.id;
@@ -183,8 +193,6 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             item.cell = slot;
             taken.add(slot);
         }
-        const foreground = [];
-        chosen.sort((a, b) => a.screen.z - b.screen.z);
         for (const item of chosen) {
             if (item.cell < 0) {
                 item.cell = buttons.findIndex((_button, i) => !taken.has(i));
@@ -192,30 +200,13 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             }
             const button = buttons[item.cell], { screen, radius, row } = item;
             if (button.dataset.memory !== row.id) button.dataset.memory = row.id;
-            const text = gpu.lettering.choose(row.caption);
-            const fontPixels = gpu.write(item.cell, text, radius);
-            const name = text || row.caption?.title || label(row.slot + 1);
-            if (button.getAttribute('aria-label') !== name) button.setAttribute('aria-label', name);
+            row.inscription ??= gpu.inscription(row.caption);
+            gpu.write(item.cell, row.inscription);
+            if (button.getAttribute('aria-label') !== row.inscription) button.setAttribute('aria-label', row.inscription);
             if (button.hidden !== !!reading) button.hidden = !!reading;
-            const size = Math.round(Math.max(44, Math.min(430, radius * 1.89)));
+            const size = Math.round(Math.min(430, radius * 1.89));
             if (button.style.width !== size + 'px') button.style.width = button.style.height = size + 'px';
-            button.style.zIndex = row.id === locatedId ? 1001 : Math.max(1, 1000 - Math.round(screen.z * 10));
             button.style.transform = `translate(${Math.round(screen.x - size / 2)}px,${Math.round(screen.y - size / 2)}px)`;
-            const highlighted = reading || button === document.activeElement || button.matches(':hover');
-            // Keep the inscription clear of the frame and of bubbles between it and the eye.
-            const edge = Math.min(screen.x, width - screen.x) - radius * .72;
-            const vertical = Math.min(screen.y, height - screen.y) - radius * .38;
-            let clear = 1;
-            for (const front of foreground) {
-                const x = Math.max(0, Math.abs(front.screen.x - screen.x) - radius * .72);
-                const y = Math.max(0, Math.abs(front.screen.y - screen.y) - radius * .38);
-                clear *= smooth(.8, 1.1, hypot(x, y) / front.radius);
-            }
-            foreground.push(item);
-            const desired = highlighted ? 1 : smooth(.32, .86, item.gaze) * clear;
-            row.alpha += (desired - row.alpha) * motion;
-            item.alpha = row.alpha * smooth(DREAM_MIN_FONT_PX, DREAM_MIN_FONT_PX + 2, fontPixels)
-                * smooth(0, 16, Math.min(edge, vertical));
         }
         for (const [i, button] of buttons.entries()) {
             if (taken.has(i) || !button.dataset.memory) continue;
@@ -227,11 +218,6 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
                 buttons.find(button => button.dataset.memory === pendingFocus.id && !button.hidden)?.focus({ preventScroll: true });
             }
             pendingFocus = null;
-        }
-        if (time - lastNearby > .18 || quiet.matches || (reading && stationary)) {
-            lastNearby = time;
-            const ids = chosen.filter(item => !item.row.caption && item.radius >= DREAM_MIN_TEXT_RADIUS).map(item => item.row.id);
-            if (ids.length) onNearby(ids);
         }
     }
     function tick(now) {
@@ -262,7 +248,7 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         length = (base + (wide - base) * approach) * camera.zoom;
         const b = basis();
         const visible = gather(b);
-        targets(visible, motion);
+        targets(visible);
         visible.sort((a, z) => z.screen.z - a.screen.z);
         const presence = smooth(.7, 3.3, camera.distance) * (1 - dim);
         const feet = presence > .001 ? project([0, 0, 0], b) : null;
@@ -273,7 +259,6 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     function move(change) {
         stationary = false;
         candidates = null;
-        locatedId = null;
         pendingFocus = null;
         Object.assign(goal, change);
         goal.pitch = clamp(goal.pitch, -.65, 1.5);
@@ -281,22 +266,16 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
         if (change.distance != null && change.focus == null) goal.focus = goal.distance + 6;
         request();
     }
-    function aim(id, read) {
+    function aim(id) {
         const row = rows.get(id);
         if (!row) return;
-        if (read && !reading) readOrigin = eyePosition(camera);
-        const origin = read ? readOrigin : center;
+        if (!reading) readOrigin = eyePosition(camera);
+        const origin = readOrigin;
         const [x, y, z] = sub(row.position, origin);
         const depth = hypot(x, y, z);
         const elevation = atan2(y, hypot(x, z));
         const azimuth = atan2(x, z);
         const yaw = camera.yaw + atan2(sin(azimuth - camera.yaw), cos(azimuth - camera.yaw));
-        if (!read) {
-            const tilt = Math.asin(clamp(goal.distance * sin(headAngle(goal.distance)) / depth, 0, 1));
-            move({ yaw, pitch: elevation - tilt, focus: goal.distance + depth });
-            locatedId = id;
-            return;
-        }
         reading = id;
         // Split magnification between a short lens and travelling towards the memory.
         const magnification = .23 * Math.min(width, height) * depth / (base * row.radius);
@@ -387,13 +366,10 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
     observer.observe(stage);
     size();
     return {
-        inscription: gpu.lettering.choose,
-        captionFor(id) { return gpu.lettering.choose(rows.get(id)?.caption); },
-        copyCamera: () => ({ ...goal, locatedId }),
-        restore({ locatedId: location, ...value }, focusId) {
+        copyCamera: () => ({ ...goal }),
+        restore(value, focusId) {
             reading = null;
             move(value);
-            locatedId = location;
             if (focusId) pendingFocus = { id: focusId, from: document.activeElement };
         },
         aim,
@@ -414,28 +390,18 @@ export function createDreamSpace({ stage, canvas, hits, onRead, onNearby, onLoss
             if (replace) {
                 cells.clear();
                 rows.clear();
-                gpu.lettering.reset();
             }
             for (const source of batch) {
-                if (rows.has(source.id)) continue;
-                gpu.lettering.remember(source.id, source.caption);
+                if (!source.caption || rows.has(source.id)) continue;
                 const point = position(source);
                 const xyz = point.map(n => Math.floor(n / cellWidth));
                 const key = xyz.join(',');
                 if (!cells.has(key)) cells.set(key, { center: xyz.map(n => (n + .5) * cellWidth), items: [] });
                 const row = { ...source, position: point, seed: .001 + hash(source.id, 1) * .998,
-                    alpha: 0, radius: 1 + .38 * Math.min(3.1, Math.log2(Math.max(1, source.count))) };
+                    radius: 1 + .38 * Math.min(3.1, Math.log2(Math.max(1, source.count))) };
                 cells.get(key).items.push(row);
                 rows.set(row.id, row);
-                if (reading === row.id && width && height) aim(row.id, true);
-            }
-            request();
-        },
-        captions(values) {
-            for (const [id, caption] of values) {
-                const row = rows.get(id);
-                gpu.lettering.remember(id, caption);
-                if (row) row.caption = caption ?? {};
+                if (reading === row.id && width && height) aim(row.id);
             }
             request();
         },

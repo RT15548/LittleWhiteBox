@@ -8,6 +8,7 @@ import { createDreamRuntime } from '../../dream/runtime.js';
 import { createDreamHostView } from '../../dream/host-view.js';
 import { DREAM_FRAME } from '../../dream/protocol.js';
 import { DREAM_MESSAGE_SOURCE_KEY } from '../../dream/message-source.js';
+import { captureDreamEventSource, DREAM_EVENT_SOURCE_KEY } from '../../dream/event-source.js';
 
 const base = 'http://127.0.0.1:8931';
 const root = new URL('../../../../../../../../../', import.meta.url);
@@ -57,8 +58,9 @@ const dream = createDreamRuntime({ getContext: () => input, getStream: () => str
     onConfirmed: owner => view.changed(owner),
     bindEvents: () => assert.fail('fixture names are already resolved'), onError: error => errors.push(error) });
 const updates = [];
+const first = { id: 'first', title: '初次相遇', [DREAM_EVENT_SOURCE_KEY]: 'first' };
 const view = createDreamHostView({ getContext: () => input, getIdentity: context => context.chatId,
-    getMemory: () => ({ events: [] }), read: dream.read, send: data => updates.push(data),
+    getMemory: () => ({ events: [first] }), read: dream.read, send: data => updates.push(data),
     report: assert.fail, fullScreen() {} });
 const query = action => view.request({ session: 1, identity: filename, requestId: 1, action });
 const nativeFetch = globalThis.fetch;
@@ -98,7 +100,8 @@ function arm(type, names) {
     generation = new AbortController();
     sandbox.generation_started = new Date();
     dream.begin(type);
-    dream.adopt(type, generation.signal, () => [names].flat().map(id => ({ kind: 'event', id, evidence: [], causal: [] })));
+    dream.adopt(type, generation.signal, () => [names].flat().map(id => ({ kind: 'event', id,
+        digest: captureDreamEventSource(id === first.id ? first : { id, title: id }).digest, evidence: [], causal: [] })));
 }
 
 async function confirm() {
@@ -121,7 +124,7 @@ assert.deepEqual(saved.swipe_info[0].extra[DREAM_RECEIPT_KEY], normal);
 console.log('PASS normal reply: native save and server readback preserve the exact receipt');
 assert.equal(updates.at(-1).type, DREAM_FRAME.changed);
 await query('refresh');
-assert.deepEqual(updates.at(-1).result.rows.map(row => [row.id, row.count]), [['event:first', 1]]);
+assert.deepEqual(updates.at(-1).result.rows.map(row => [row.caption, row.count]), [[first.title, 1]]);
 view.close();
 console.log('PASS live dream: open empty, receive reply, then publish its bubble only after the native save succeeds');
 

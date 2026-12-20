@@ -1,47 +1,76 @@
 import type { ErrorObject } from 'ajv';
 import type { ParameterIssue, Path, Schema } from '../types.js';
+import { indexSchemaResources } from '../../../../shared/json-schema-resources.js';
 
 export const pointerPath = (pointer: string): Path => pointer.split('/').slice(1).map(key => key.replaceAll('~1', '/').replaceAll('~0', '~'));
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+type Node = Record<string, unknown>;
+const object = (value: unknown): value is Node => !!value && typeof value === 'object' && !Array.isArray(value);
 
-/** Resolve field metadata, not validation: ambiguous schemas keep their literal path label. */
-export function schemaField(schema: Schema, path: Path): Record<string, unknown> | undefined {
-    function resolve(value: unknown): Record<string, unknown> | undefined {
-        if (!object(value)) {return;}
-        const seen = new Set<string>();
-        let result = value;
-        while (typeof result.$ref === 'string' && result.$ref.startsWith('#/')) {
-            if (seen.has(result.$ref)) {return result;}
-            seen.add(result.$ref);
-            let target: unknown = schema;
-            for (const key of pointerPath(result.$ref.slice(1))) {target = object(target) ? target[key] : undefined;}
-            if (!object(target)) {return result;}
-            const { $ref: _reference, ...siblings } = result;
-            result = { ...target, ...siblings };
+// Resolve from the original node, never from a merged copy carrying another
+// resource's $id. No index is needed until the first reference in this query.
+export function schemaReferences(schema: Schema) {
+    let index: ReturnType<typeof indexSchemaResources> | undefined;
+    return (node: Node): unknown => {
+        if (typeof node.$ref !== 'string') {return;}
+        index ??= indexSchemaResources(schema);
+        return index.resolve(node.$ref, node)?.schema;
+    };
+}
+
+// Only unconditional declarations apply together. A pointer may select an
+// array element directly, but a failing anyOf/oneOf branch is not a requirement.
+export function declarationPath(schema: Schema, path: Path, root: unknown = schema) {
+    const reference = schemaReferences(schema);
+    function expand(nodes: unknown[]) {
+        const declarations = new Set<Node>();
+        function visit(node: unknown) {
+            if (!object(node) || declarations.has(node)) {return;}
+            declarations.add(node);
+            visit(reference(node));
+            if (Array.isArray(node.allOf)) {node.allOf.forEach(visit);}
         }
-        return result;
+        nodes.forEach(visit);
+        return [...declarations];
     }
-    let current = resolve(schema);
+    let nodes = expand([root]);
+    const levels = [nodes];
     for (const key of path) {
-        if (!current) {return;}
-        const child = object(current.properties) && Object.hasOwn(current.properties, key) ? current.properties[key]
-            : current.type === 'array' ? (Array.isArray(current.items) ? current.items[Number(key)] : current.items)
-                : current.additionalProperties;
-        current = resolve(child);
+        nodes = expand(nodes.map(node => {
+            if (object(node.properties) && Object.hasOwn(node.properties, key)) {return node.properties[key];}
+            if (node.type === 'array') {
+                return Array.isArray(node.items) ? node.items[Number(key)] ?? node.additionalItems : node.items;
+            }
+            if (!node.patternProperties) {return node.additionalProperties;}
+        }));
+        levels.push(nodes);
     }
-    return current;
+    return levels;
+}
+
+export function fieldDeclarations(schema: Schema, path: Path) {
+    return declarationPath(schema, path)[path.length];
+}
+
+export function fieldTitle(schema: Schema, path: Path) {
+    for (const { title } of fieldDeclarations(schema, path)) {
+        if (typeof title === 'string' && title) {return title;}
+    }
 }
 
 export function fieldName(schema: Schema, path: Path): string {
-    const title = schemaField(schema, path)?.title;
-    return typeof title === 'string' && title ? title : path.join(' → ');
+    return fieldTitle(schema, path) ?? path.join(' → ');
+}
+
+export function schemaErrorPath(error: ErrorObject) {
+    const path = pointerPath(error.instancePath);
+    if ('missingProperty' in error.params) {path.push(String(error.params.missingProperty));}
+    if ('additionalProperty' in error.params) {path.push(String(error.params.additionalProperty));}
+    return path;
 }
 
 export function parameterIssues(schema: Schema, errors: ErrorObject[]): ParameterIssue[] {
     return errors.map(error => {
-        const path = pointerPath(error.instancePath);
-        if (error.keyword === 'required') {path.push(String(error.params.missingProperty));}
-        if (error.keyword === 'additionalProperties') {path.push(String(error.params.additionalProperty));}
+        const path = schemaErrorPath(error);
         return { keyword: error.keyword, path, name: fieldName(schema, path), params: structuredClone(error.params) };
     });
 }

@@ -124,6 +124,70 @@ test('portrait strip adds up to four photos, selects a new primary and removes t
     assert.match(row.textContent, /PNG/);
 });
 
+// 错用旧鉴权会发起无效的付费分析；未保存时不得启动试画。
+test('Gemini test drawing waits for the selected authentication to be saved or reverted', async () => {
+    const { document } = parseHTML(PAGE);
+    const provider = 'gemini', settings = createDefaultSettings(provider);
+    const fields = bindImageApiFields({ document, provider, report() {} });
+    fields.fill(settings);
+    const sent = [];
+    const view = bindTestView({ document, provider, getSettings: () => settings, report() {},
+        hasUnsavedAuth: () => fields.read().authMode !== settings.authMode,
+        loadRuntime: async () => ({ generateTestImage: async (_provider, input) => {
+            sent.push(input.settings.authMode);
+            return { images: [] };
+        } }),
+    });
+    document.getElementById('mm-prompt').value = 'winter bridge';
+    async function draw() {
+        view.refreshSubmit();
+        document.getElementById('mm-generate').click();
+        await nextTurn();
+    }
+    try {
+        document.querySelector('[data-auth-mode="bearer"]').click();
+        await draw();
+        assert.deepEqual(sent, []);
+        Object.assign(settings, fields.read());
+        await draw();
+        document.querySelector('[data-auth-mode="native"]').click();
+        await draw();
+        assert.deepEqual(sent, ['bearer']);
+        document.querySelector('[data-auth-mode="bearer"]').click();
+        await draw();
+        assert.deepEqual(sent, ['bearer', 'bearer']);
+    } finally { view.destroy(); }
+});
+
+// 鉴权协议错配：旧预设保持原生，另存 Bearer 后重载、切换不能串用。
+test('Gemini auth follows the selected API preset after reload', async () => {
+    const provider = 'gemini';
+    let disk = createDefaultSettings(provider);
+    delete disk.apiPresets[0].config.authMode;
+    const create = () => createSettingsRepository(() => ({
+        getStrict: async () => structuredClone(disk),
+        setAndSave: async (_key, value) => { disk = structuredClone(value); },
+    }));
+    const { document } = parseHTML(PAGE);
+    const binding = bindImageApiFields({ document, provider, report() {} });
+    const repository = create();
+    binding.fill(await repository.load(provider));
+    assert.equal(binding.read().authMode, 'native');
+    document.querySelector('[data-auth-mode="bearer"]').click();
+    await repository.update(provider, draft => {
+        draft.apiPresets.push({ id: 'relay', name: 'Relay', config: { ...draft.apiPresets[0].config } });
+        draft.activeApiPresetId = 'relay';
+        Object.assign(draft, binding.read());
+    });
+    assert.equal(Object.hasOwn(disk, 'authMode'), false);
+    const restored = await create().load(provider);
+    assert.equal(restored.authMode, 'bearer');
+    for (const preset of restored.apiPresets) {
+        binding.fill(preset.config);
+        assert.equal(binding.read().authMode, preset.id === 'relay' ? 'bearer' : 'native');
+    }
+});
+
 test('Responses preset writes validate before prompting, and discovery sends the current draft by the chosen route', async t => {
     const { document } = parseHTML(PAGE);
     const previousOption = document.defaultView.Option;

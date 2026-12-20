@@ -1,5 +1,5 @@
 import type { Bundle, Json, Result, RunOptions } from '../types.js';
-export interface Draft { root: string; avatar: string; name: string; files: CardFile[] }
+export interface Draft { root: string; avatar: string; name: string; files: CardFile[]; warnings?: { path: string; message: string }[] }
 import { runCardFiles } from '../../../card-workspace/service.js';
 import { currentCard, readCharacter, replaceVariableBundle } from '../../../card-workspace/host.js';
 import { readFiles } from '../../../card-workspace/workspace.js';
@@ -10,15 +10,18 @@ import { CARD_EXTENSION, DEFINITION_FILE } from './format.js';
 import { variableBundleFromFiles, decodeBundle, type CardFile } from './card-files.js';
 import { digest } from './digest.js';
 import { compileDefinition } from './compile.js';
-import { checkOpenings, initialize, settle } from '../engine/settle.js';
+import { trySettlement } from '../engine/settle.js';
+import { checkRules, unavailable, verify } from '../verification/runner.js';
 import { diagnostic, reject } from '../engine/diagnostics.js';
+
+export function workspaceDraft(card: Omit<Draft, 'files'>, files: Awaited<ReturnType<typeof readFiles>>): Draft {
+    return { ...card, files: files.filter(file => file.kind !== 'image').filter(file => file.path.startsWith(`${card.root}variables/`)) };
+}
 
 export async function openDraft(): Promise<Draft> {
     const opened = await runCardFiles({ action: 'open' });
     if (!('root' in opened)) {reject('definition-missing');}
-    const files = (await readFiles()).filter(file => file.kind !== 'image')
-        .filter(file => file.path.startsWith(`${opened.root}variables/`));
-    return { ...opened, files };
+    return workspaceDraft(opened, await readFiles());
 }
 
 export async function saveDraft(draft: Draft, updates: CardFile[]): Promise<Draft> {
@@ -63,14 +66,14 @@ export async function checkDraft(draft: Draft, input: unknown = [], options: Che
         if (unknown !== undefined) {
             reject('unknown-check-option', { field: unknown.length > 120 ? unknown.slice(0, 120) + '…' : unknown, allowed: Object.keys(CHECK_OPTIONS) });
         }
-        const { signal, state, stage, prepared, opening, checkOnly } = options;
-        const compiled = compileDefinition(draftBundle(draft));
-        if (checkOnly) {return checkOpenings(compiled, { signal });}
-        if (state !== undefined) {return settle(compiled, state, input, { signal, stage, prepared });}
-        const initial = await initialize(compiled, { signal, opening });
-        if (!initial.ok) {return initial;}
-        return settle(compiled, initial.state, input, { signal, stage, prepared });
+        const bundle = draftBundle(draft);
+        if (options.checkOnly) {return await checkRules(bundle, options.signal);}
+        return await trySettlement(compileDefinition(bundle), input, options);
     } catch (error) {return { ok: false, diagnostics: [diagnostic(error)] };}
+}
+export async function verifyDraft(draft: Draft, request: unknown, { signal }: Pick<RunOptions, 'signal'> = {}) {
+    try {return await verify(draftBundle(draft), request, signal);}
+    catch (error) {return unavailable(error);}
 }
 export async function saveCardDraft(draft: Draft) {
     if (currentCard().avatar !== draft.avatar) {reject('stale-target');}

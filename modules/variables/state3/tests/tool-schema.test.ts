@@ -30,8 +30,10 @@ const cases: { schema: Schema; values: unknown[] }[] = [
 test('3.0 write tool validates action parameters exactly as the card schema', () => {
     for (const { schema, values } of cases) {
         const compiled = compileDefinition(equipmentExample());
-        compiled.definition.actions = [{ ...compiled.definition.actions[0], id: 'probe', parameters: schema }];
         const original = new Ajv({ strict: false }).compile(schema);
+        // Projection also exercises schema fragments outside the strict card dialect.
+        const [base] = compiled.actions.values();
+        compiled.actions = new Map([['probe', { ...base, id: 'probe', parameters: schema, validate: original }]]);
         const tool = getTools(compiled)[0].function.parameters;
         for (const declaration of [tool, prepareGoogleToolParameters(tool)]) {
             const action = new Ajv({ strict: false }).compile(declaration);

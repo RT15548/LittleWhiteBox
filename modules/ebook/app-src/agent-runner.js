@@ -1,5 +1,6 @@
 import { buildCurrentPlansContextText } from '../../agent-core/current-plans.js';
 import { createDelegateRunner } from '../../agent-core/runtime/delegate-runner.js';
+import { chatWithUsage, recordModelUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
 import {
     buildProviderMessagesFromHistory,
     filterThoughtsForTurn,
@@ -24,10 +25,10 @@ import {
     getEbookToolDefinitions,
 } from '../shared/book-tools.js';
 import {
-    EBOOK_MAX_CONTEXT_TOKENS,
     createEbookHistoryCompactionController,
     splitEbookMessagesIntoTurns,
 } from './history-compaction.js';
+import { modelInputLimit } from '../../agent-core/model-fields.js';
 import {
     buildBookContextPrompt,
     buildBookTurnContextPrompt,
@@ -339,7 +340,7 @@ export function createEbookAgentRunner(deps = {}) {
         ]
             .filter(Boolean)
             .map((content) => ({ role: 'system', content }));
-        const providerMessages = buildEbookProviderMessagesFromHistory(state.messages, {
+        const providerMessages = buildEbookProviderMessagesFromHistory(options.history ?? state.messages, {
             latestUserContextText: turnContextPrompt,
         });
         // Keep the stable cache prefix limited to the two fixed system messages.
@@ -430,11 +431,7 @@ export function createEbookAgentRunner(deps = {}) {
         render,
         showToast,
         persistConversation,
-        getActiveProviderConfig,
-        buildProviderMessages: () => buildMessagesForRun(''),
-        getToolDefinitions: () => getEbookToolDefinitions({
-            webSearchEnabled: isWebConfigured(getActiveProviderConfig()),
-        }),
+
         onCompactionStart: (event = {}) => {
             clearCompactionOverlayHideTimer();
             updateCompactionOverlay({
@@ -569,6 +566,8 @@ export function createEbookAgentRunner(deps = {}) {
         }
         const runBook = { ...state.book };
         const runBookId = runBook.id;
+        const turn = {};
+        const onDelegateUsage = usage => recordModelUsage(state, turn, usage, { auxiliary: true });
         await persistConversation?.(runBookId);
 
         const providerConfig = getActiveProviderConfig();
@@ -616,7 +615,7 @@ export function createEbookAgentRunner(deps = {}) {
                 getSearchConfig: () => providerConfig,
                 signal: controller.signal,
                 isAbortError,
-                runDelegate: async (args) => await runDelegate(args, { controller, bookId: runBookId, book: runBook }),
+                runDelegate: async (args) => await runDelegate(args, { controller, bookId: runBookId, book: runBook, onDelegateUsage }),
             });
             const tools = runtime.getToolDefinitions();
             const allowedToolNames = new Set(tools.map((definition) => definition.function.name));
@@ -637,7 +636,7 @@ export function createEbookAgentRunner(deps = {}) {
                 lightBrake.reset();
             }
 
-            async function buildReplayMessages() {
+            async function buildReplayMessages(history) {
                 let currentPlansText = '';
                 try {
                     currentPlansText = await buildCurrentPlansContext(runBookId);
@@ -645,6 +644,7 @@ export function createEbookAgentRunner(deps = {}) {
                     currentPlansText = '';
                 }
                 const messages = buildMessagesForRun(currentPlansText, {
+                    history,
                     book: runBook,
                     lightBrakeText: lightBrake.getMessage(),
                     finalAnswerReminderText: providerMessageOptions.finalAnswerReminderText,
@@ -655,7 +655,7 @@ export function createEbookAgentRunner(deps = {}) {
             function updateContextMeter({ tokens: usedTokens, source }) {
                 state.contextStats = {
                     usedTokens,
-                    budgetTokens: EBOOK_MAX_CONTEXT_TOKENS,
+                    budgetTokens: modelInputLimit(providerConfig),
                     summaryActive: false,
                     source: source === 'tokenizer' ? 'resolved' : 'estimated',
                     stateKey: buildConversationContextMeterStateKey(state, providerConfig),
@@ -703,7 +703,7 @@ export function createEbookAgentRunner(deps = {}) {
 
                     const historyBeforeBudget = state.messages;
                     providerMessageOptions.finalAnswerReminderText = pendingFinalAnswerReminderText || providerMessageOptions.finalAnswerReminderText;
-                    const context = await compactionController.ensureContextBudget(adapter, controller.signal, buildReplayMessages);
+                    const context = await compactionController.ensureContextBudget(providerConfig, controller.signal, buildReplayMessages, tools);
                     updateContextMeter(context);
                     const continueSession = adapter?.supportsSessionToolLoop && historyBeforeBudget === state.messages;
                     if (Array.isArray(pendingToolResponses) && pendingToolResponses.length && continueSession) {
@@ -728,7 +728,7 @@ export function createEbookAgentRunner(deps = {}) {
                         usesFinalAnswerReminder: !!requestTask.finalAnswerReminderText,
                         messageCount: Array.isArray(requestTask.messages) ? requestTask.messages.length : 0,
                     });
-                    result = await adapter.chat(requestTask);
+                    result = await chatWithUsage(adapter, requestTask, usage => recordModelUsage(state, turn, usage));
                     console.info('[Ebook][ModelRequest] round:result', {
                         round,
                         provider: String(providerConfig?.provider || ''),
@@ -809,6 +809,7 @@ export function createEbookAgentRunner(deps = {}) {
                                 if (isDelegateTool) {
                                     toolResult = await runDelegate(args, {
                                         controller,
+                                        onDelegateUsage,
                                         bookId: runBookId,
                                         book: runBook,
                                         onDelegateProgress: (event) => {
@@ -877,6 +878,7 @@ export function createEbookAgentRunner(deps = {}) {
                 const finalMessage = {
                     role: 'assistant',
                     content: text,
+                    turnUsage: turn.turnUsage,
                     thoughts: filterThoughtsForCurrentTurn(
                         mergeThoughtBlocks(streamingAssistantMessage?.thoughts, result.thoughts),
                         streamingAssistantMessage,

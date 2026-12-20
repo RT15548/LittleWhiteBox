@@ -37,6 +37,7 @@ interface ReplyView extends Timeline {
     current: () => boolean;
 }
 interface Task extends ReplyView {
+    intent: 'settle' | 'continue';
     submission?: Submission;
     message: ChatMessage;
     controller: AbortController;
@@ -48,11 +49,11 @@ interface Generation {
 }
 interface Owner {
     context(): Context;
-    enabled(): boolean;
+    enabled(intent: Task['intent']): boolean;
     busy(): boolean;
     retryIndex(): number | undefined;
     idle(signal: AbortSignal): Promise<boolean>;
-    run(index: number, signal: AbortSignal): Promise<Result>;
+    run(index: number, signal: AbortSignal, intent: Task['intent']): Promise<Result>;
     refresh(): void;
     observe(promise: Promise<void>): void;
 }
@@ -100,8 +101,8 @@ export function createReplyTasks(owner: Owner) {
     let generation: Generation | undefined, active: Task | undefined, next: Task | undefined;
     let checking: AbortController | undefined;
     const waiting = new Set<() => void>();
-    function start(message: ChatMessage, stage: UpdateStage) {
-        const task: Task = { message, stage, current: captureReplyVersion(message), controller: new AbortController(), steps: [], finished: false };
+    function start(message: ChatMessage, stage: UpdateStage, intent: Task['intent'] = 'settle') {
+        const task: Task = { message, stage, intent, current: captureReplyVersion(message), controller: new AbortController(), steps: [], finished: false };
         history.delete(message);
         tasks.delete(message);
         tasks.set(message, task);
@@ -114,11 +115,11 @@ export function createReplyTasks(owner: Owner) {
             const message = task.message;
             const { stage, story, current, revision, requests, corrections, local, steps, failure } = task;
             const last = steps.at(-1)!;
-            const diagnostics = failure?.diagnostics.map(({ code, reason, cause, extension }) => {
+            const diagnostics = failure?.diagnostics.map(({ code, reason, cause, extension, api }) => {
                 if (code === 'extension-execution') {return { code, extension };}
-                if (code !== 'model-request') {return { code, reason };}
+                if (code !== 'model-request' && code !== 'model-delivery-unknown') {return { code, reason };}
                 const provider = cause as Diagnostic;
-                return { code, cause: { code: provider.code, status: provider.status } };
+                return { code, api, cause: { code: provider.code, status: provider.status } };
             });
             history.set(message, {
                 stage, story, current, revision, requests, corrections, local, finished: true,
@@ -180,8 +181,8 @@ export function createReplyTasks(owner: Owner) {
                 if (!await owner.idle(signal) || signal.aborted) {stop(task, 'cancelled'); break;}
                 const index = owner.context().chat.indexOf(task.message);
                 if (index < 0 || !task.current()) {stop(task, 'stale-target'); break;}
-                if (!owner.enabled()) {stop(task, 'cancelled'); break;}
-                const result = await owner.run(index, signal);
+                if (!owner.enabled(task.intent)) {stop(task, 'cancelled'); break;}
+                const result = await owner.run(index, signal, task.intent);
                 if (!result.ok && result.diagnostics[0]?.code === 'context-busy' && !signal.aborted) {
                     record(task, 'interrupted');
                     continue;
@@ -224,10 +225,11 @@ export function createReplyTasks(owner: Owner) {
             }
             generation = undefined;
             checking?.abort(); checking = undefined;
-            if (!owner.enabled()) {return;}
+            const intent = type === 'continue' ? 'continue' : 'settle';
+            if (!owner.enabled(intent)) {return;}
             const existing = tasks.get(message);
             if (existing && existing.current() && (!existing.finished || existing === turn.manual?.task && turn.manual.story === storyDigest(message))) {return;}
-            const task = start(message, 'after');
+            const task = start(message, 'after', intent);
             record(task, 'received');
             if (active || owner.busy()) {record(task, 'queued');}
             if (next && !next.finished) {stop(next, 'stale-target');}

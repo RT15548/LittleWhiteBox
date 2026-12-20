@@ -1,4 +1,5 @@
 import { CARD_FIELDS, TEXT_FIELDS } from './files.js';
+import { CHECKS_DIR, DESIGN_FILE, WORK_FILE } from './project-paths.js';
 
 export const CARD_FILES = 'CardFiles';
 export const CARD_SAVE_RECOVERY = 'Successful files are already saved. Ask which version to keep for the conflicting files. Keeping the saved version takes no action and leaves the workspace drafts intact. If the user chooses the drafts, retry just those paths with overwritePaths.';
@@ -29,8 +30,7 @@ CardFiles open returns the selected card's root, avatar, name and a directory of
 Read and search with scope local. Write creates files; apply_patch changes parts of existing files. The same files are editable in the workspace UI, with original/current/diff views and a writeback button. Save receives file paths, not file contents. Work in the root returned by open.
 
 ## File locations
-design.md is the card's CardFlow design document. It is stored in the user's SillyTavern files, separate from the card: it is available on every device of that SillyTavern account, never exported with the card, follows a card rename and is deleted with the card. Saving an empty design.md removes the stored document.
-Opening checks the saved design for updates. A clean copy updates automatically; a local draft stays intact, and conflicting saved changes are reported. Preserve desired draft text before using refresh to replace it with saved content.
+Opening updates clean private files individually and clean variable rules as one package. Preserve desired draft text before using refresh to replace it with saved content. After renaming a trial within ${CHECKS_DIR}/, save the new path to finish the rename. Saving a blank private file removes its account copy.
 card.json contains ${CARD_FIELDS.join(', ')} and world (the primary linked lorebook name). Other extensions remain on the card untouched.
 ${TEXT_FIELDS.map(key => `${key}.md`).join(', ')} map to the corresponding card fields. Empty text fields are omitted on import; Write can create them at these paths.
 message/0.md is the first greeting. Consecutive numbers starting at 1 are alternate greetings. Append at the next number to add a greeting.
@@ -64,10 +64,11 @@ export const CARD_TOOL = Object.freeze({ type: 'function', function: {
     description: [
         'Work with the selected SillyTavern character card: open, save or refresh its workspace files, or set its cover image.',
         'Edit the opened files with Read, Write and apply_patch; ReadSkill builtin-card-files describes the file layout.',
-        'open returns {root, avatar, name, files:[{path, name, kind, book?}], reused, warnings?:[{path,message}]}; each entry, regex or task occupies one named file. reused is true when an existing workspace copy was kept with its edits. warnings identify a design draft whose saved version also changed; the draft is retained and other files remain accessible.',
-        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?, conflict?}], note?}. A conflict identifies a missing original or a changed saved version; note gives recovery steps for the conflicting paths. path is the current file path; fromPath identifies the previous path after a rename. unchanged marks a file already equal to the card. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
+        'open returns {root, avatar, name, files:[{path, name, kind, book?}], reused, warnings?:[{path,message}]}. reused means the workspace already existed. Check warnings for unavailable files and conflicts before relying on saved progress. When rules diverge, trial results describe the local draft only.',
+        `Private to this account, outside card exports: ${DESIGN_FILE} (author decisions), ${WORK_FILE} (current work and evidence), ${CHECKS_DIR}/*.json (reusable trials). For substantial work, save milestones with this tool. When resuming after a summary or interruption, read the relevant note and tests if needed to continue.`,
+        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?, conflict?}], note?}. A conflict identifies a missing original or a changed saved version; note gives recovery steps for the conflicting paths. path is the current file path; fromPath identifies the previous path after a rename. unchanged means the draft already matches the saved copy. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
         'missingActivationConfig flags an enabled worldbook entry without constant, vector, keyword or a recognized @@activate decorator, including unchanged saves. Check its intended activation: external scripts can activate entries too. If ordinary worldbook triggering is intended, set keywords or constant in the document header settings and save.',
-        'refresh replaces the named workspace files with the saved card content and returns {paths, refreshed:true}.',
+        'refresh replaces the named workspace files with their saved copies and returns {paths, refreshed:true}.',
         'setAvatar saves one workspace image as the selected card\'s cover and chat avatar. Returns {ok:true, avatar, name, sourcePath} after verifying the saved picture.',
         'previewRefreshFailed:true means the cover is saved but the page needs a refresh to display it.',
         'Use setAvatar when the user asks to apply a cover. Showing cover candidates leaves the card unchanged. For a newly drawn cover, open the target card before drawing and keep its avatar for the write.',

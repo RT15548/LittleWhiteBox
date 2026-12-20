@@ -25,7 +25,7 @@ function repeatedHandoff(response) {
 
 export async function requestUpdate(task, source, signal, onResponse) {
     if (!globalThis.xiaobaixAgent?.openSession) throw new Error(COPY.unavailable);
-    const session = await globalThis.xiaobaixAgent.openSession({ api: source, signal });
+    const session = await globalThis.xiaobaixAgent.openSession({ modelId: source, signal });
     try {
         let messages = task.messages, calls = 0;
         for (;;) {

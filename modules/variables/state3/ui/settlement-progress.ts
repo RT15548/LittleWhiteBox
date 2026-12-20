@@ -1,4 +1,4 @@
-import { COPY, playerErrorText, parameterIssueText } from './copy.js';
+import { COPY, playerErrorText, parameterIssueText, providerErrorText } from './copy.js';
 import { parameterIssues } from '../definition/schema-fields.js';
 import type { Definition } from '../types.js';
 import type { ErrorObject } from 'ajv';
@@ -15,12 +15,12 @@ function stepLabel(step: Step, definition?: Definition) {
         const reason = issue.code === 'constraint' ? issue.description : fields.length ? fields.join('；') : playerErrorText(issue, definition);
         return [reason, COPY.phaseLabel(step)].filter(Boolean).join(' · ');
     }
-    const reason = step.reason && COPY.retryReasons[step.reason] || (step.phase === 'correcting' ? COPY.retryRules
-        : step.phase === 'requesting' ? step.reason ? COPY.retryReason(step.status) : COPY.retryFormat : '');
+    const reason = step.phase === 'requesting' ? step.reason ? providerErrorText({ code: step.reason, status: step.status }) : COPY.retryFormat
+        : step.reason && COPY.retryReasons[step.reason] || (step.phase === 'correcting' ? COPY.retryRules : '');
     return [reason, COPY.phaseLabel(step)].filter(Boolean).join(' · ');
 }
 
-export function showProgress(main: HTMLElement, task: Timeline, retry?: 'local' | 'model' | 'save', definition?: Definition) {
+export function showProgress(main: HTMLElement, task: Timeline, retry?: 'local' | 'save', definition?: Definition) {
     const last = task.steps.at(-1)!;
     const details = element('details', undefined, 'lwb-state3-progress');
     details.open = last.phase !== 'success';
@@ -30,7 +30,7 @@ export function showProgress(main: HTMLElement, task: Timeline, retry?: 'local' 
         row.append(element('time', new Date(step.at).toTimeString().slice(0, 8)), element('span', stepLabel(step, definition)));
         details.append(row);
     }
-    if (retry) {details.append(element('p', retry === 'save' ? COPY.retryDisk : retry === 'local' ? COPY.retryLocal : COPY.retryPaid));}
+    if (retry) {details.append(element('p', retry === 'save' ? COPY.retryDisk : COPY.retryLocal));}
     if (task.finished) {main.append(details); return;}
     const status = element('p', undefined, 'lwb-state3-status');
     const tick = () => {status.textContent = COPY.elapsed(stepLabel(last, definition), Math.floor((Date.now() - last.at) / 1000));};

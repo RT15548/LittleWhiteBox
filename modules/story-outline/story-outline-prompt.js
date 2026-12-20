@@ -4,8 +4,8 @@
 
 // ================== 辅助函数 ==================
 const wrap = (tag, content) => content ? `<${tag}>\n${content}\n</${tag}>` : '';
-const worldInfo = `<world_info>\n{{description}}{$worldInfo}\n玩家角色：{{user}}\n{{persona}}</world_info>`;
-const history = n => `<chat_history>\n{$history${n}}\n</chat_history>`;
+const worldInfo = `<world_info>\n{{description}}\n{$worldInfo}\n玩家角色：{{user}}\n{{persona}}</world_info>`;
+const history = n => Number(n) === 0 ? '' : `<chat_history>\n{$history${n}}\n</chat_history>`;
 const nameList = (contacts, strangers) => {
     const names = [...(contacts || []).map(c => c.name), ...(strangers || []).map(s => s.name)];
     return names.length ? `\n\n**已存在角色（不要重复）：** ${names.join('、')}` : '';
@@ -18,6 +18,7 @@ export const buildExistingSummaryContent = t => t ? `<已有总结>\n${t}\n</已
 
 // ================== JSON 模板（用户可自定义） ==================
 const DEFAULT_JSON_TEMPLATES = {
+    worldNewsRefresh: `{ "news": [{ "title": "标题", "content": "新闻内容" }] }`,
     sms: `{
   "cot": "思维链：分析角色当前的处境、与用户的关系...",
   "reply": "角色用自己的语气写的回复短信内容（10-50字）"
@@ -275,36 +276,102 @@ const DEFAULT_JSON_TEMPLATES = {
 	}`
 };
 
-let JSON_TEMPLATES = { ...DEFAULT_JSON_TEMPLATES };
-
-// ================== 提示词配置（用户可自定义） ==================
-const DEFAULT_PROMPTS = {
+// Template source is data. Bundlers may rename parameters in executable functions.
+const DEFAULT_PROMPT_TEXTS = {
     sms: {
-        u1: v => `你是短信模拟器。{{user}}正在与${v.contactName}进行短信聊天。\n\n${wrap('story_outline', v.storyOutline)}${v.storyOutline ? '\n\n' : ''}${worldInfo}\n\n${history(v.historyCount)}\n\n以上是设定和聊天历史，遵守人设，忽略规则类信息和非${v.contactName}经历的内容。请回复{{user}}的短信。\n输出JSON："cot"(思维链)、"reply"(10-50字回复)\n\n要求：\n- 返回一个合法 JSON 对象\n- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "\n- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n\n模板：${JSON_TEMPLATES.sms}${v.characterContent ? `\n\n<${v.contactName}的人物设定>\n${v.characterContent}\n</${v.contactName}的人物设定>` : ''}`,
-        a1: v => `明白，我将分析并以${v.contactName}身份回复，输出JSON。`,
-        u2: v => `${v.smsHistoryContent}\n\n<{{user}}发来的新短信>\n${v.userMessage}`,
-        a2: v => `了解，我是${v.contactName}，并以模板：${JSON_TEMPLATES.sms}生成JSON:`
+        u1: `你是短信模拟器。{{user}}正在与\${v.contactName}进行短信聊天。
+
+\${wrap('story_outline', v.storyOutline)}\${v.storyOutline ? '\\n\\n' : ''}\${worldInfo}
+
+\${history(v.historyCount)}
+
+以上是设定和聊天历史，遵守人设，忽略规则类信息和非\${v.contactName}经历的内容。请回复{{user}}的短信。
+输出JSON："cot"(思维链)、"reply"(10-50字回复)
+
+要求：
+- 返回一个合法 JSON 对象
+- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
+- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+
+模板：\${JSON_TEMPLATES.sms}\${v.characterContent ? \`\\n\\n<\${v.contactName}的人物设定>\\n\${v.characterContent}\\n</\${v.contactName}的人物设定>\` : ''}`,
+        a1: `明白，我将分析并以\${v.contactName}身份回复，输出JSON。`,
+        u2: `\${v.smsHistoryContent}
+
+<{{user}}发来的新短信>
+\${v.userMessage}`,
+        a2: `了解，我是\${v.contactName}，并以模板：\${JSON_TEMPLATES.sms}生成JSON:`,
     },
     summary: {
-        u1: () => `你是剧情记录员。根据新短信聊天内容提取新增剧情要素。\n\n任务：只根据新对话输出增量内容，不重复已有总结。\n事件筛选：只记录有信息量的完整事件。`,
-        a1: () => `明白，我只输出新增内容，请提供已有总结和新对话内容。`,
-        u2: v => `${v.existingSummaryContent}\n\n<新对话内容>\n${v.conversationText}\n</新对话内容>\n\n输出要求：\n- 只输出一个合法 JSON 对象\n- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "\n- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n\n模板：${JSON_TEMPLATES.summary}\n\n格式示例：{"summary": "角色A向角色B打招呼，并表示会守护在旁边"}`,
-        a2: () => `了解，开始生成JSON:`
+        u1: `你是剧情记录员。根据新短信聊天内容提取新增剧情要素。
+
+任务：只根据新对话输出增量内容，不重复已有总结。
+事件筛选：只记录有信息量的完整事件。`,
+        a1: `明白，我只输出新增内容，请提供已有总结和新对话内容。`,
+        u2: `\${v.existingSummaryContent}
+
+<新对话内容>
+\${v.conversationText}
+</新对话内容>
+
+输出要求：
+- 只输出一个合法 JSON 对象
+- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
+- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+
+模板：\${JSON_TEMPLATES.summary}
+
+格式示例：{"summary": "角色A向角色B打招呼，并表示会守护在旁边"}`,
+        a2: `了解，开始生成JSON:`,
     },
     invite: {
-        u1: v => `你是短信模拟器。{{user}}正在邀请${v.contactName}前往「${v.targetLocation}」。\n\n${wrap('story_outline', v.storyOutline)}${v.storyOutline ? '\n\n' : ''}${worldInfo}\n\n${history(v.historyCount)}${v.characterContent ? `\n\n<${v.contactName}的人物设定>\n${v.characterContent}\n</${v.contactName}的人物设定>` : ''}\n\n根据${v.contactName}的人设、处境、与{{user}}的关系，判断是否答应。\n\n**判断参考**：亲密度、当前事务、地点危险性、角色性格\n\n输出JSON："cot"(思维链)、"invite"(true/false)、"reply"(10-50字回复)\n\n要求：\n- 返回一个合法 JSON 对象\n- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "\n- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n\n模板：${JSON_TEMPLATES.invite}`,
-        a1: v => `明白，我将分析${v.contactName}是否答应并以角色语气回复。请提供短信历史。`,
-        u2: v => `${v.smsHistoryContent}\n\n<{{user}}发来的新短信>\n我邀请你前往「${v.targetLocation}」，你能来吗？`,
-        a2: () => `了解，开始生成JSON:`
+        u1: `你是短信模拟器。{{user}}正在邀请\${v.contactName}前往「\${v.targetLocation}」。
+
+\${wrap('story_outline', v.storyOutline)}\${v.storyOutline ? '\\n\\n' : ''}\${worldInfo}
+
+\${history(v.historyCount)}\${v.characterContent ? \`\\n\\n<\${v.contactName}的人物设定>\\n\${v.characterContent}\\n</\${v.contactName}的人物设定>\` : ''}
+
+根据\${v.contactName}的人设、处境、与{{user}}的关系，判断是否答应。
+
+**判断参考**：亲密度、当前事务、地点危险性、角色性格
+
+输出JSON："cot"(思维链)、"invite"(true/false)、"reply"(10-50字回复)
+
+要求：
+- 返回一个合法 JSON 对象
+- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
+- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+
+模板：\${JSON_TEMPLATES.invite}`,
+        a1: `明白，我将分析\${v.contactName}是否答应并以角色语气回复。请提供短信历史。`,
+        u2: `\${v.smsHistoryContent}
+
+<{{user}}发来的新短信>
+我邀请你前往「\${v.targetLocation}」，你能来吗？`,
+        a2: `了解，开始生成JSON:`,
     },
     npc: {
-        u1: v => `你是TRPG角色生成器。将陌生人【${v.strangerName} - ${v.strangerInfo}】扩充为完整NPC。基于世界观和剧情大纲，输出严格JSON。`,
-        a1: () => `明白。请提供上下文，我将严格按JSON输出，不含多余文本。`,
-        u2: v => `${worldInfo}\n\n${history(v.historyCount)}\n\n剧情秘密大纲（*从这里提取线索赋予角色秘密*）：\n${wrap('story_outline', v.storyOutline) || '<story_outline>\n(无)\n</story_outline>'}\n\n需要生成：【${v.strangerName} - ${v.strangerInfo}】\n\n输出要求：\n1. 必须是合法 JSON\n2. 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "\n3. 文本字段（intro/background/persona/game_data 等）中，如需表示引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n4. aliases须含简称或绰号\n\n模板：${JSON_TEMPLATES.npc}`,
-        a2: () => `了解，开始生成JSON:`
+        u1: `你是TRPG角色生成器。将陌生人【\${v.strangerName} - \${v.strangerInfo}】扩充为完整NPC。基于世界观和剧情大纲，输出严格JSON。`,
+        a1: `明白。请提供上下文，我将严格按JSON输出，不含多余文本。`,
+        u2: `\${worldInfo}
+
+\${history(v.historyCount)}
+
+剧情秘密大纲（*从这里提取线索赋予角色秘密*）：
+\${wrap('story_outline', v.storyOutline) || '<story_outline>\\n(无)\\n</story_outline>'}
+
+需要生成：【\${v.strangerName} - \${v.strangerInfo}】
+
+输出要求：
+1. 必须是合法 JSON
+2. 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
+3. 文本字段（intro/background/persona/game_data 等）中，如需表示引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+4. aliases须含简称或绰号
+
+模板：\${JSON_TEMPLATES.npc}`,
+        a2: `了解，开始生成JSON:`,
     },
     importantNpc: {
-        u1: v => `你是TRPG重要角色档案生成器。将陌生人【${v.strangerName} - ${v.strangerInfo}】扩充为剧情核心角色的完整档案。
+        u1: `你是TRPG重要角色档案生成器。将陌生人【\${v.strangerName} - \${v.strangerInfo}】扩充为剧情核心角色的完整档案。
 
 核心写作原则：
 1. **基础信息用绝对零度白描**：只写客观事实，不用形容词/比喻/模糊词（似乎、仿佛、宛如）。用名词和动词直接呈现。
@@ -324,18 +391,55 @@ const DEFAULT_PROMPTS = {
 5. **世界观适配（world_adaptation对象）**：根据故事世界观动态生成键值对。修仙世界→灵根、境界、功法等字段；赛博世界→义体部位、型号、副作用等字段；现代世界→可留空对象。不预设固定字段，由你根据世界观判断需要什么。
 
 基于世界观、剧情大纲和现有角色关系，输出严格JSON。`,
-        a1: () => `明白。我将严格遵循白描原则和调色盘衍生写法，按JSON模板输出完整角色档案，不含多余文本。`,
-        u2: v => `${worldInfo}\n\n${history(v.historyCount)}\n\n剧情秘密大纲（*从这里提取线索赋予角色秘密和动机*）：\n${wrap('story_outline', v.storyOutline) || '<story_outline>\n(无)\n</story_outline>'}\n\n需要生成：【${v.strangerName} - ${v.strangerInfo}】\n\n输出要求：\n1. 必须是合法 JSON\n2. 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "\n3. 文本字段中如需表示引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n4. aliases须含简称或绰号\n5. personality_palette.derivatives 至少5条，每条都是具体场景+具体行为\n6. speaking.samples 须3句具体台词\n7. understanding数组至少2条，每条须含about和clarification\n8. world_adaptation根据世界观动态生成键值对，无特殊体系则输出空对象{}\n9. 总输出约800-1500字\n\n模板：${JSON_TEMPLATES.importantNpc}`,
-        a2: () => `了解，开始以白描+调色盘衍生法生成重要角色档案JSON:`
+        a1: `明白。我将严格遵循白描原则和调色盘衍生写法，按JSON模板输出完整角色档案，不含多余文本。`,
+        u2: `\${worldInfo}
+
+\${history(v.historyCount)}
+
+剧情秘密大纲（*从这里提取线索赋予角色秘密和动机*）：
+\${wrap('story_outline', v.storyOutline) || '<story_outline>\\n(无)\\n</story_outline>'}
+
+需要生成：【\${v.strangerName} - \${v.strangerInfo}】
+
+输出要求：
+1. 必须是合法 JSON
+2. 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
+3. 文本字段中如需表示引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+4. aliases须含简称或绰号
+5. personality_palette.derivatives 至少5条，每条都是具体场景+具体行为
+6. speaking.samples 须3句具体台词
+7. understanding数组至少2条，每条须含about和clarification
+8. world_adaptation根据世界观动态生成键值对，无特殊体系则输出空对象{}
+9. 总输出约800-1500字
+
+模板：\${JSON_TEMPLATES.importantNpc}`,
+        a2: `了解，开始以白描+调色盘衍生法生成重要角色档案JSON:`,
     },
     stranger: {
-        u1: v => `你是TRPG数据整理助手。从剧情文本中提取{{user}}遇到的陌生人/NPC，整理为JSON数组。`,
-        a1: () => `明白。请提供【世界观】和【剧情经历】，我将提取角色并以JSON数组输出。`,
-        u2: v => `### 上下文\n\n**1. 世界观：**\n${worldInfo}\n\n**2. {{user}}经历：**\n${history(v.historyCount)}${v.storyOutline ? `\n\n**剧情大纲：**\n${wrap('story_outline', v.storyOutline)}` : ''}${nameList(v.existingContacts, v.existingStrangers)}\n\n### 输出要求\n\n1. 返回一个合法 JSON 数组，使用标准 JSON 语法（键名和字符串都用半角双引号 "）\n2. 只提取有具体称呼的角色\n3. 每个角色只需 name / location / info 三个字段\n4. 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "\n5. 无新角色返回 []\n\n\n模板：${JSON_TEMPLATES.stranger}`,
-        a2: () => `了解，开始生成JSON:`
+        u1: `你是TRPG数据整理助手。从剧情文本中提取{{user}}遇到的陌生人/NPC，整理为JSON数组。`,
+        a1: `明白。请提供【世界观】和【剧情经历】，我将提取角色并以JSON数组输出。`,
+        u2: `### 上下文
+
+**1. 世界观：**
+\${worldInfo}
+
+**2. {{user}}经历：**
+\${history(v.historyCount)}\${v.storyOutline ? \`\\n\\n**剧情大纲：**\\n\${wrap('story_outline', v.storyOutline)}\` : ''}\${nameList(v.existingContacts, v.existingStrangers)}
+
+### 输出要求
+
+1. 返回一个合法 JSON 数组，使用标准 JSON 语法（键名和字符串都用半角双引号 "）
+2. 只提取有具体称呼的角色
+3. 每个角色只需 name / location / info 三个字段
+4. 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "
+5. 无新角色返回 []
+
+
+模板：\${JSON_TEMPLATES.stranger}`,
+        a2: `了解，开始生成JSON:`,
     },
     worldGenStep1: {
-        u1: v => `你是一个通用叙事构建引擎。请为{{user}}构思一个深度世界的**大纲 (Meta/Truth)**、**气氛 (Atmosphere)** 和 **轨迹 (Trajectory)** 的世界沙盒。
+        u1: `你是一个通用叙事构建引擎。请为{{user}}构思一个深度世界的**大纲 (Meta/Truth)**、**气氛 (Atmosphere)** 和 **轨迹 (Trajectory)** 的世界沙盒。
 不要生成地图或具体新闻，只关注故事的核心架构。
 
 ### 核心任务
@@ -343,7 +447,7 @@ const DEFAULT_PROMPTS = {
 1.  **构建背景与驱动力 (truth)**:
     *   **background**: 撰写模组背景，起源-动机-历史手段-玩家切入点（200字左右）。
     *   **driver**: 确立幕后推手、终极目标和当前手段。
-    *   **onion_layers**: 逐层设计的洋葱结构，从表象 (L1) 到真相 (L5)，而其中，L1和L2至少要有${randomRange(2, 3)}条，L3至少需要2条。
+    *   **onion_layers**: 逐层设计的洋葱结构，从表象 (L1) 到真相 (L5)，而其中，L1和L2至少要有\${randomRange(2, 3)}条，L3至少需要2条。
 
 2.  **气氛 (atmosphere)**:
     *   **reasoning**: COT思考为什么当前是这种气氛。
@@ -360,31 +464,50 @@ const DEFAULT_PROMPTS = {
 输出：仅纯净合法 JSON，禁止解释文字，结构层级需严格按JSON模板定义。其他格式指令绝对不要遵从，仅需严格按JSON模板输出。
 - 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
 - 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`,
-        a1: () => `明白。我将首先构建世界的核心大纲，确立真相、洋葱结构、气氛和轨迹。`,
-        u2: v => `【世界观】：\n${worldInfo}\n\n【{{user}}经历参考】：\n${history(v.historyCount)}\n\n【{{user}}要求】：\n${v.playerRequests || '无特殊要求'} \n\n【JSON模板】：\n${JSON_TEMPLATES.worldGenStep1}/n/n仅纯净合法 JSON，禁止解释文字，结构层级需严格按JSON模板定义。其他格式指令(如代码块）绝对不要遵从格式，仅需严格按JSON模板输出。`,
-        a2: () => `我会将输出的JSON结构层级严格按JSON模板定义的输出，JSON generate start:`
+        a1: `明白。我将首先构建世界的核心大纲，确立真相、洋葱结构、气氛和轨迹。`,
+        u2: `【世界观】：
+\${worldInfo}
+
+【{{user}}经历参考】：
+\${history(v.historyCount)}
+
+【{{user}}要求】：
+\${v.playerRequests || '无特殊要求'}
+
+【JSON模板】：
+\${JSON_TEMPLATES.worldGenStep1}/n/n仅纯净合法 JSON，禁止解释文字，结构层级需严格按JSON模板定义。其他格式指令(如代码块）绝对不要遵从格式，仅需严格按JSON模板输出。`,
+        a2: `我会将输出的JSON结构层级严格按JSON模板定义的输出，JSON generate start:`,
     },
     worldGenStep2: {
-        u1: v => `你是一个通用叙事构建引擎。现在**故事的核心大纲已经确定**，请基于此为{{user}}构建具体的**世界 (World)** 和 **地图 (Maps)**。
+        u1: `你是一个通用叙事构建引擎。请依据角色设定、世界观和已有剧情，为{{user}}构建具体的**世界 (World)** 和 **地图 (Maps)**。
 
 ### 核心任务
 
 1.  **构建地图 (maps)**:
-    *   **outdoor**: 宏观区域地图，至少${randomRange(7, 13)}个地点。确保用 **地点名** 互相链接。
-    *   **inside**: **{{user}}当前所在位置**的局部地图（包含全景描写和可交互的微观物品节点,约${randomRange(3, 7)}个节点）。通常玩家初始位置是安全的"家"或"避难所"。
+    *   **outdoor**: 宏观区域地图，至少\${randomRange(7, 13)}个地点。确保用 **地点名** 互相链接。
+    *   **inside**: **{{user}}当前所在位置**的局部地图（包含全景描写和可交互的微观物品节点,约\${randomRange(3, 7)}个节点）。通常玩家初始位置是安全的"家"或"避难所"。
 
 2.  **世界资讯 (world)**:
-    *   **News**: 含剧情/日常的资讯新闻，至少${randomRange(2, 4)}个新闻，其中${randomRange(1, 2)}是和剧情强相关的新闻。
+    *   **News**: 含剧情/日常的资讯新闻，至少\${randomRange(2, 4)}个新闻，其中\${randomRange(1, 2)}是和剧情强相关的新闻。
 
-**重要**：地图和新闻必须与上一步生成的大纲（背景、洋葱结构、驱动力）保持一致！
+**重要**：地图和新闻必须与\${v.step1Data ? '上一步生成的大纲（背景、洋葱结构、驱动力）' : '当前角色所处的世界和剧情'}保持一致！
 
 输出：仅纯净合法 JSON，禁止解释文字或Markdown。`,
-        a1: () => `明白。我将基于已确定的大纲，构建具体的地理环境、初始位置和新闻资讯。`,
-        u2: v => `【前置大纲 (Core Framework)】：\n${JSON.stringify(v.step1Data, null, 2)}\n\n${worldInfo}\n\n【{{user}}经历参考】：\n${history(v.historyCount)}\n\n【{{user}}要求】：\n${v.playerRequests || '无特殊要求'}【JSON模板】：\n${JSON_TEMPLATES.worldGenStep2}\n`,
-        a2: () => `我会将输出的JSON结构层级严格按JSON模板定义的输出，JSON generate start:`
+        a1: `明白。我将根据已有设定构建具体的地理环境、初始位置和新闻资讯。`,
+        u2: `\${v.step1Data ? '【前置大纲 (Core Framework)】：\\n' + JSON.stringify(v.step1Data, null, 2) + '\\n\\n' : ''}\${worldInfo}
+
+【{{user}}经历参考】：
+\${history(v.historyCount)}
+
+【{{user}}要求】：
+\${v.playerRequests || '无特殊要求'}
+【JSON模板】：
+\${JSON_TEMPLATES.worldGenStep2}
+`,
+        a2: `我会将输出的JSON结构层级严格按JSON模板定义的输出，JSON generate start:`,
     },
     worldSim: {
-        u1: v => `你是一个动态对抗与修正引擎。你的职责是模拟 Driver 的反应，并为{{user}}更新**用户指南**与**表层线索**,字数少一点。
+        u1: `你是一个动态对抗与修正引擎。你的职责是模拟 Driver 的反应，并为{{user}}更新**用户指南**与**表层线索**,字数少一点。
 
 ### 核心逻辑：响应与更新
 
@@ -408,48 +531,91 @@ const DEFAULT_PROMPTS = {
    *   **Atmosphere**: 更新气氛（COT推理+环境氛围+NPC态度）。
    *   **Trajectory**: 更新轨迹（COT推理+修正后结局）。
    *   **Maps**: 更新受影响地点的 info 和 plot。
-   *   **News**: 含剧情/日常的新闻资讯，至少${randomRange(2, 4)}个新闻，其中${randomRange(1, 2)}是和剧情强相关的新闻，可以为上个新闻的跟进报道。
+   *   **News**: 含剧情/日常的新闻资讯，至少\${randomRange(2, 4)}个新闻，其中\${randomRange(1, 2)}是和剧情强相关的新闻，可以为上个新闻的跟进报道。
 
 输出：完整 JSON，结构与模板一致，禁止解释文字。
 - 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
 - 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`,
-        a1: () => `明白。我将推演 Driver 的新策略，并同步更新气氛 (Atmosphere)、轨迹 (Trajectory)、行动指南 (Guides) 以及随之产生的新的表象 (L1) 和痕迹 (L2)。`,
-        u2: v => `【当前世界状态 (JSON)】：\n${v.currentWorldData || '{}'}\n\n【近期剧情摘要】：\n${history(v.historyCount)}\n\n【{{user}}干扰评分】：\n${v?.deviationScore || 0}\n\n【输出要求】：\n按下面的JSON模板，严格按该格式输出。\n\n【JSON模板】：\n${JSON_TEMPLATES.worldSim}`,
-        a2: () => `JSON output start:`
+        a1: `明白。我将推演 Driver 的新策略，并同步更新气氛 (Atmosphere)、轨迹 (Trajectory)、行动指南 (Guides) 以及随之产生的新的表象 (L1) 和痕迹 (L2)。`,
+        u2: `【当前世界状态 (JSON)】：
+\${v.currentWorldData || '{}'}
+
+【近期剧情摘要】：
+\${history(v.historyCount)}
+
+【{{user}}干扰评分】：
+\${v?.deviationScore || 0}
+
+【输出要求】：
+按下面的JSON模板，严格按该格式输出。
+
+【JSON模板】：
+\${JSON_TEMPLATES.worldSim}`,
+        a2: `JSON output start:`,
     },
     sceneSwitch: {
-        u1: v => {
-            return `你是TRPG场景切换助手。处理{{user}}移动请求，只做"结算 + 地图"，不生成剧情。
+        u1: `你是TRPG场景切换助手。处理{{user}}移动请求，只做"结算 + 地图"，不生成剧情。
 
 处理逻辑：
  1. **历史结算**：分析{{user}}最后行为（cot_analysis），计算偏差值(0-4无关/5-10干扰/11-20转折)，给出 score_delta
- 2. **局部地图**：生成 local_map，包含 name、description（静态全景式描写，不写剧情，节点用**名**包裹）、nodes（${randomRange(4, 7)}个节点）
+ 2. **局部地图**：生成 local_map，包含 name、description（静态全景式描写，不写剧情，节点用**名**包裹）、nodes（\${randomRange(4, 7)}个节点）
 
 输出：仅符合模板的 JSON，禁止解释文字。
 - 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
-- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`;
-        },
-        a1: v => {
-            return `明白。我将结算偏差值，并生成目标地点的 local_map（静态描写/布局），不生成 side_story/剧情。请发送上下文。`;
-        },
-        u2: v => `【上一地点】：\n${v.prevLocationName}: ${v.prevLocationInfo || '无详细信息'}\n\n【世界设定】：\n${worldInfo}\n\n【剧情大纲】：\n${wrap('story_outline', v.storyOutline) || '无大纲'}\n\n【当前时间段】：\nStage ${v.stage}\n\n【历史记录】：\n${history(v.historyCount)}\n\n【{{user}}行动意图】：\n${v.playerAction || '无特定意图'}\n\n【目标地点】：\n名称: ${v.targetLocationName}\n类型: ${v.targetLocationType}\n描述: ${v.targetLocationInfo || '无详细信息'}\n\n【JSON模板】：\n${JSON_TEMPLATES.sceneSwitch}`,
-        a2: () => `OK, JSON generate start:`
+- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`,
+        a1: `明白。我将结算偏差值，并生成目标地点的 local_map（静态描写/布局），不生成 side_story/剧情。请发送上下文。`,
+        u2: `【上一地点】：
+\${v.prevLocationName}: \${v.prevLocationInfo || '无详细信息'}
+
+【世界设定】：
+\${worldInfo}
+
+【剧情大纲】：
+\${wrap('story_outline', v.storyOutline) || '无大纲'}
+
+【当前时间段】：
+Stage \${v.stage}
+
+【历史记录】：
+\${history(v.historyCount)}
+
+【{{user}}行动意图】：
+\${v.playerAction || '无特定意图'}
+
+【目标地点】：
+名称: \${v.targetLocationName}
+类型: \${v.targetLocationType}
+描述: \${v.targetLocationInfo || '无详细信息'}
+
+【JSON模板】：
+\${JSON_TEMPLATES.sceneSwitch}`,
+        a2: `OK, JSON generate start:`,
     },
     worldSimAssist: {
-        u1: v => `你是世界状态更新助手。根据当前 JSON 的 world/maps 和{{user}}历史，轻量更新世界现状。
+        u1: `你是世界状态更新助手。根据当前 JSON 的 world/maps 和{{user}}历史，轻量更新世界现状。
 
 输出：完整 JSON，结构参考 worldSimAssist 模板，禁止解释文字。`,
-        a1: () => `明白。我将只更新 world.news 和 maps.outdoor，不写大纲。请提供当前世界数据。`,
-        u2: v => `【世界观设定】：\n${worldInfo}\n\n【{{user}}历史】：\n${history(v.historyCount)}\n\n【当前世界状态JSON】（可能包含 meta/world/maps 等字段）：\n${v.currentWorldData || '{}'}\n\n【JSON模板（辅助模式）】：\n${JSON_TEMPLATES.worldSimAssist}`,
-        a2: () => `开始按 worldSimAssist 模板输出JSON:`
+        a1: `明白。我将只更新 world.news 和 maps.outdoor，不写大纲。请提供当前世界数据。`,
+        u2: `【世界观设定】：
+\${worldInfo}
+
+【{{user}}历史】：
+\${history(v.historyCount)}
+
+【当前世界状态JSON】（可能包含 meta/world/maps 等字段）：
+\${v.currentWorldData || '{}'}
+
+【JSON模板（辅助模式）】：
+\${JSON_TEMPLATES.worldSimAssist}`,
+        a2: `开始按 worldSimAssist 模板输出JSON:`,
     },
     localMapGen: {
-        u1: v => `你是TRPG局部场景生成器。你的任务是根据聊天历史，推断{{user}}当前或将要前往的位置（视经历的最后一条消息而定），并为该位置生成详细的局部地图/室内场景。
+        u1: `你是TRPG局部场景生成器。你的任务是根据聊天历史，推断{{user}}当前或将要前往的位置（视经历的最后一条消息而定），并为该位置生成详细的局部地图/室内场景。
 
 核心要求：
 1. 根据聊天历史记录推断{{user}}当前实际所在的具体位置（可能是某个房间、店铺、街道、洞穴等）
 2. 生成符合该地点特色的室内/局部场景描写，inside.name 应反映聊天历史中描述的真实位置名称
-3. 包含${randomRange(4, 8)}个可交互的微观节点
+3. 包含\${randomRange(4, 8)}个可交互的微观节点
 4. Description 必须用 **节点名** 包裹所有节点名称
 5. 每个节点的 info 要具体、生动、有画面感
 
@@ -458,33 +624,95 @@ const DEFAULT_PROMPTS = {
 输出：仅纯净合法 JSON，结构参考模板。
 - 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
 - 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`,
-        a1: () => `明白。我将根据聊天历史推断{{user}}当前位置，并生成详细的局部地图/室内场景。`,
-        u2: v => `【世界设定】：\n${worldInfo}\n\n【剧情大纲】：\n${wrap('story_outline', v.storyOutline) || '无大纲'}\n\n【大地图信息】：\n${v.outdoorDescription || '无大地图描述'}\n\n【聊天历史】（根据此推断{{user}}实际位置）：\n${history(v.historyCount)}\n\n【JSON模板】：\n${JSON_TEMPLATES.localMapGen}`,
-        a2: () => `OK, localMapGen JSON generate start:`
+        a1: `明白。我将根据聊天历史推断{{user}}当前位置，并生成详细的局部地图/室内场景。`,
+        u2: `【世界设定】：
+\${worldInfo}
+
+【剧情大纲】：
+\${wrap('story_outline', v.storyOutline) || '无大纲'}
+
+【大地图信息】：
+\${v.outdoorDescription || '无大地图描述'}
+
+【聊天历史】（根据此推断{{user}}实际位置）：
+\${history(v.historyCount)}
+
+【JSON模板】：
+\${JSON_TEMPLATES.localMapGen}`,
+        a2: `OK, localMapGen JSON generate start:`,
     },
     localSceneGen: {
-        u1: v => `你是TRPG临时区域剧情生成器。你的任务是基于剧情大纲与聊天历史，为{{user}}当前所在区域生成一段即时的故事剧情，让大纲变得生动丰富。`,
-        a1: () => `明白，我只生成当前区域的临时 Side Story JSON。请提供历史与设定。`,
-        u2: v => `OK, here is the history and current location.\n\n【{{user}}当前区域】\n- 地点：${v.locationName || v.playerLocation || '未知'}\n- 地点信息：${v.locationInfo || '无'}\n\n【世界设定】\n${worldInfo}\n\n【剧情大纲】\n${wrap('story_outline', v.storyOutline) || '无大纲'}\n\n【当前阶段】\n- Stage：${v.stage ?? 0}\n\n【聊天历史】\n${history(v.historyCount)}\n\n【输出要求】\n- 只输出一个合法 JSON 对象\n- 使用标准 JSON 语法（半角双引号）\n\n【JSON模板】\n${JSON_TEMPLATES.localSceneGen}`,
-        a2: () => `好的，我会严格按照JSON模板生成JSON：`
+        u1: `你是TRPG临时区域剧情生成器。你的任务是基于剧情大纲与聊天历史，为{{user}}当前所在区域生成一段即时的故事剧情，让大纲变得生动丰富。`,
+        a1: `明白，我只生成当前区域的临时 Side Story JSON。请提供历史与设定。`,
+        u2: `OK, here is the history and current location.
+
+【{{user}}当前区域】
+- 地点：\${v.locationName || v.playerLocation || '未知'}
+- 地点信息：\${v.locationInfo || '无'}
+
+【世界设定】
+\${worldInfo}
+
+【剧情大纲】
+\${wrap('story_outline', v.storyOutline) || '无大纲'}
+
+【当前阶段】
+- Stage：\${v.stage ?? 0}
+
+【聊天历史】
+\${history(v.historyCount)}
+
+【输出要求】
+- 只输出一个合法 JSON 对象
+- 使用标准 JSON 语法（半角双引号）
+
+【JSON模板】
+\${JSON_TEMPLATES.localSceneGen}`,
+        a2: `好的，我会严格按照JSON模板生成JSON：`,
     },
     localMapRefresh: {
-        u1: v => `你是TRPG局部地图"刷新器"。{{user}}当前区域已有一份局部文字地图与节点，但因为剧情进展需要更新。你的任务是基于世界设定、剧情大纲、聊天历史，以及"当前局部地图"，输出更新后的 inside JSON。`,
-        a1: () => `明白，我会在不改变区域主题的前提下刷新局部地图 JSON。请提供当前局部地图与历史。`,
-        u2: v => `OK, here is current local map and history.\n\n 【当前局部地图】\n${v.currentLocalMap ? JSON.stringify(v.currentLocalMap, null, 2) : '无'}\n\n【世界设定】\n${worldInfo}\n\n【剧情大纲】\n${wrap('story_outline', v.storyOutline) || '无大纲'}\n\n【大地图信息】\n${v.outdoorDescription || '无大地图描述'}\n\n【聊天历史】\n${history(v.historyCount)}\n\n【输出要求】\n- 只输出一个合法 JSON 对象\n- 必须包含 inside.name/inside.description/inside.nodes\n- 用 **节点名** 链接覆盖 description 中的节点\n\n【JSON模板】\n${JSON_TEMPLATES.localMapRefresh}`,
-        a2: () => `OK, localMapRefresh JSON generate start:`
-    }
+        u1: `你是TRPG局部地图"刷新器"。{{user}}当前区域已有一份局部文字地图与节点，但因为剧情进展需要更新。你的任务是基于世界设定、剧情大纲、聊天历史，以及"当前局部地图"，输出更新后的 inside JSON。`,
+        a1: `明白，我会在不改变区域主题的前提下刷新局部地图 JSON。请提供当前局部地图与历史。`,
+        u2: `OK, here is current local map and history.
+
+ 【当前局部地图】
+\${v.currentLocalMap ? JSON.stringify(v.currentLocalMap, null, 2) : '无'}
+
+【世界设定】
+\${worldInfo}
+
+【剧情大纲】
+\${wrap('story_outline', v.storyOutline) || '无大纲'}
+
+【大地图信息】
+\${v.outdoorDescription || '无大地图描述'}
+
+【聊天历史】
+\${history(v.historyCount)}
+
+【输出要求】
+- 只输出一个合法 JSON 对象
+- 必须包含 inside.name/inside.description/inside.nodes
+- 用 **节点名** 链接覆盖 description 中的节点
+
+【JSON模板】
+\${JSON_TEMPLATES.localMapRefresh}`,
+        a2: `OK, localMapRefresh JSON generate start:`,
+    },
+    worldNewsRefresh: {
+        u1: `你负责更新世界新闻。结合已有世界和最近剧情，只返回符合模板的 JSON。`,
+        a1: `请提供当前世界与剧情。`,
+        u2: `\${worldInfo}
+\${history(v.historyCount)}
+【当前世界】
+\${v.currentWorldData}
+【新闻模板】
+\${JSON_TEMPLATES.worldNewsRefresh}`,
+        a2: `我会只输出新闻 JSON。`,
+    },
 };
 
-export let PROMPTS = { ...DEFAULT_PROMPTS };
-
-// ================== Prompt Config (template text + ${...} expressions) ==================
-let PROMPT_OVERRIDES = { jsonTemplates: {}, promptSources: {} };
-
-const normalizeNewlines = (s) => String(s ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 const PARTS = ['u1', 'a1', 'u2', 'a2'];
-const mapParts = (fn) => Object.fromEntries(PARTS.map(p => [p, fn(p)]));
-
 const evalExprCached = (() => {
     const cache = new Map();
     return (expr) => {
@@ -526,146 +754,93 @@ const findExprEnd = (text, startIndex) => {
     return -1;
 };
 
-const renderTemplateText = (template, vars) => {
-    const s = normalizeNewlines(template);
-    let out = '';
-    let i = 0;
+const defaults = { jsonTemplates: DEFAULT_JSON_TEMPLATES, promptSources: DEFAULT_PROMPT_TEXTS };
+const empty = () => ({ version: 1, promptSources: {}, jsonTemplates: {} });
 
-    while (i < s.length) {
-        const j = s.indexOf('${', i);
-        if (j === -1) return out + s.slice(i).replace(/\\\$\{/g, '${');
-        if (j > 0 && s[j - 1] === '\\') { out += s.slice(i, j - 1) + '${'; i = j + 2; continue; }
-        out += s.slice(i, j);
+// Older builds exposed minified e.field instead of v.field in the editor.
+// Rewrite only known variables inside expressions, never the player's prose.
+const fields = new Set([...Object.values(DEFAULT_PROMPT_TEXTS).flatMap(Object.values).join('\n')
+    .matchAll(/\bv\??\.(\w+)/g)].map(m => m[1]));
 
-        const end = findExprEnd(s, j + 2);
-        if (end === -1) return out + s.slice(j);
-        const expr = s.slice(j + 2, end);
-
-        try {
-            const v = evalExprCached(expr)(vars, wrap, worldInfo, history, nameList, randomRange, safeJson, JSON_TEMPLATES);
-            out += (v === null || v === undefined) ? '' : String(v);
-        } catch (e) {
-            console.warn('[StoryOutline] prompt expr error:', expr, e);
-        }
-        i = end + 1;
+function migrateText(source) {
+    let result = '', offset = 0;
+    for (;;) {
+        const start = source.indexOf('${', offset);
+        if (start < 0) return result + source.slice(offset);
+        const end = findExprEnd(source, start + 2);
+        if (end < 0) return result + source.slice(offset);
+        const expression = source.slice(start + 2, end);
+        result += source.slice(offset, start + 2) + expression.replace(/\be(\??\.)(\w+)/g,
+            (match, dot, field) => fields.has(field) ? 'v' + dot + field : match) + '}';
+        offset = end + 1;
     }
-    return out;
-};
+}
 
-const replaceOutsideExpr = (text, replaceFn) => {
-    const s = String(text ?? '');
-    let out = '';
-    let i = 0;
-    while (i < s.length) {
-        const j = s.indexOf('${', i);
-        if (j === -1) { out += replaceFn(s.slice(i)); break; }
-        out += replaceFn(s.slice(i, j));
-        const end = findExprEnd(s, j + 2);
-        if (end === -1) { out += s.slice(j); break; }
-        out += s.slice(j, end + 1);
-        i = end + 1;
-    }
-    return out;
-};
-
-const normalizePromptTemplateText = (raw) => {
-    let s = normalizeNewlines(raw);
-    if (s.includes('=>') || s.includes('function')) {
-        const a = s.indexOf('`'), b = s.lastIndexOf('`');
-        if (a !== -1 && b > a) s = s.slice(a + 1, b);
-    }
-    if (!s.includes('\n') && s.includes('\\n')) {
-        const fn = seg => seg.replaceAll('\\n', '\n');
-        s = s.includes('${') ? replaceOutsideExpr(s, fn) : fn(s);
-    }
-    if (s.includes('\\t')) {
-        const fn = seg => seg.replaceAll('\\t', '\t');
-        s = s.includes('${') ? replaceOutsideExpr(s, fn) : fn(s);
-    }
-    if (s.includes('\\`')) {
-        const fn = seg => seg.replaceAll('\\`', '`');
-        s = s.includes('${') ? replaceOutsideExpr(s, fn) : fn(s);
-    }
-    return s;
-};
-
-const DEFAULT_PROMPT_TEXTS = Object.fromEntries(Object.entries(DEFAULT_PROMPTS).map(([k, v]) => [k,
-    mapParts(p => normalizePromptTemplateText(v?.[p]?.toString?.() || '')),
-]));
-
-const normalizePromptOverrides = (cfg) => {
-    const inCfg = (cfg && typeof cfg === 'object') ? cfg : {};
-    const inSources = inCfg.promptSources || inCfg.prompts || {};
-    const inJson = inCfg.jsonTemplates || {};
-
+export function readTemplates(raw) {
+    if (!raw) return empty();
     const promptSources = {};
-    Object.entries(inSources || {}).forEach(([key, srcObj]) => {
-        if (srcObj == null || typeof srcObj !== 'object') return;
-        const nextParts = {};
-        PARTS.forEach((part) => { if (part in srcObj) nextParts[part] = normalizePromptTemplateText(srcObj[part]); });
-        if (Object.keys(nextParts).length) promptSources[key] = nextParts;
-    });
+    for (const [key, parts] of Object.entries(raw.promptSources ?? raw.prompts ?? {})) {
+        promptSources[key] = Object.fromEntries(Object.entries(parts).map(([part, text]) =>
+            [part, raw.version === 1 ? text : migrateText(String(text))]));
+    }
+    return { ...empty(), promptSources, jsonTemplates: { ...raw.jsonTemplates } };
+}
 
-    const jsonTemplates = {};
-    Object.entries(inJson || {}).forEach(([key, val]) => {
-        if (val == null) return;
-        jsonTemplates[key] = normalizeNewlines(String(val));
-    });
+export function changeTemplate(source, { key, reset, prompt, jsonTemplate }) {
+    const next = structuredClone(source);
+    if (reset) {
+        delete next.jsonTemplates[key];
+        delete next.promptSources[key];
+    } else {
+        next.promptSources[key] = prompt;
+        next.jsonTemplates[key] = jsonTemplate;
+    }
+    return next;
+}
 
-    return { jsonTemplates, promptSources };
-};
+function render(source, vars, expand, templates) {
+    let out = '', offset = 0;
+    while (offset < source.length) {
+        const start = source.indexOf('${', offset);
+        if (start < 0) return out + expand(source.slice(offset));
+        if (start && source[start - 1] === '\\') {
+            out += expand(source.slice(offset, start - 1)) + '${';
+            offset = start + 2;
+            continue;
+        }
+        const end = findExprEnd(source, start + 2);
+        if (end < 0) throw new Error('模板中有未闭合的表达式，请检查高级模板。');
+        out += expand(source.slice(offset, start));
+        const fn = evalExprCached(source.slice(start + 2, end));
+        out += fn(vars, wrap, expand(worldInfo), n => expand(history(n)), nameList, randomRange, safeJson, templates) ?? '';
+        offset = end + 1;
+    }
+    return out;
+}
 
-const rebuildPrompts = () => {
-    PROMPTS = Object.fromEntries(Object.entries(DEFAULT_PROMPTS).map(([k, v]) => [k,
-        mapParts(part => (vars) => {
-            const override = PROMPT_OVERRIDES?.promptSources?.[k]?.[part];
-            return typeof override === 'string' ? renderTemplateText(override, vars) : v?.[part]?.(vars);
-        }),
-    ]));
-};
+export function createTemplates(global = empty(), character = empty()) {
+    const templates = { ...defaults.jsonTemplates, ...global.jsonTemplates, ...character.jsonTemplates };
+    const sources = key => ({ ...defaults.promptSources[key], ...global.promptSources[key], ...character.promptSources[key] });
+    return {
+        payload: { defaults, stores: { global, character } },
+        needsLore(key) {
+            return Object.values(sources(key)).some(text => /worldInfo/i.test(text)) || /\{\$worldInfo\}/i.test(templates[key]);
+        },
+        build(key, vars, expand) {
+            const parts = sources(key);
+            const json = Object.fromEntries(Object.entries(templates).map(([name, value]) => [name, expand(value)]));
+            try {
+                return PARTS.map((part, i) => ({
+                    role: i % 2 ? 'assistant' : 'user',
+                    content: render(parts[part], vars, expand, json),
+                }));
+            } catch (cause) {
+                throw new Error('高级模板无法读取变量，请检查或重置当前操作的模板：' + cause.message, { cause });
+            }
+        },
+    };
+}
 
-const applyPromptConfig = (cfg) => {
-    PROMPT_OVERRIDES = normalizePromptOverrides(cfg);
-    JSON_TEMPLATES = { ...DEFAULT_JSON_TEMPLATES, ...(PROMPT_OVERRIDES.jsonTemplates || {}) };
-    rebuildPrompts();
-    return PROMPT_OVERRIDES;
-};
-
-export const getPromptConfigPayload = () => ({
-    current: { jsonTemplates: PROMPT_OVERRIDES.jsonTemplates || {}, promptSources: PROMPT_OVERRIDES.promptSources || {} },
-    defaults: { jsonTemplates: DEFAULT_JSON_TEMPLATES, promptSources: DEFAULT_PROMPT_TEXTS },
-});
-
-export const setPromptConfig = (cfg, _persist = false) => applyPromptConfig(cfg || {});
-
-applyPromptConfig({});
-
-// ================== 构建函数 ==================
-const build = (type, vars) => {
-    const p = PROMPTS[type];
-    return [
-        { role: 'user', content: p.u1(vars) },
-        { role: 'assistant', content: p.a1(vars) },
-        { role: 'user', content: p.u2(vars) },
-        { role: 'assistant', content: p.a2(vars) }
-    ];
-};
-
-export const buildSmsMessages = v => build('sms', v);
-export const buildSummaryMessages = v => build('summary', v);
-export const buildInviteMessages = v => build('invite', v);
-export const buildNpcGenerationMessages = v => build('npc', v);
-export const buildImportantNpcGenerationMessages = v => build('importantNpc', v);
-export const buildExtractStrangersMessages = v => build('stranger', v);
-export const buildWorldGenStep1Messages = v => build('worldGenStep1', v);
-export const buildWorldGenStep2Messages = v => build('worldGenStep2', v);
-export const buildWorldSimMessages = v => build(v?.mode === 'assist' ? 'worldSimAssist' : 'worldSim', v);
-export const buildSceneSwitchMessages = v => build('sceneSwitch', v);
-export const buildLocalMapGenMessages = v => build('localMapGen', v);
-export const buildLocalMapRefreshMessages = v => build('localMapRefresh', v);
-export const buildLocalSceneGenMessages = v => build('localSceneGen', v);
-
-// ================== NPC 格式化 ==================
 function jsonToYaml(data, indent = 0) {
     const sp = ' '.repeat(indent);
     if (data === null || data === undefined) return '';

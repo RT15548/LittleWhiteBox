@@ -106,22 +106,22 @@ async function fetchJsonWithDiagnostics(url, options = {}) {
     };
 }
 
-function extractOpenAIModels(data, filter) {
-    return filterModels((data?.data || []).map((item) => item?.id), filter);
-}
-
-function extractAnthropicModels(data) {
+function extractDataIds(data) {
     return (data?.data || []).map((item) => item?.id);
 }
 
 const ANTHROPIC_MODEL_PAGES = {
+    catalog: data => data?.data,
     parameter: 'after_id',
     next: data => data?.has_more === true ? data.last_id || data.data?.at(-1)?.id || '' : null,
 };
 const GOOGLE_MODEL_PAGES = {
+    catalog: data => data?.models ?? data?.data,
     parameter: 'pageToken',
     next: data => data?.nextPageToken === '' ? null : data?.nextPageToken ?? null,
 };
+
+class ModelPageError extends Error {}
 
 async function collectModelPages(first, requestOptions, extractModels, pagination, providerLabel) {
     const models = extractModels(first.data);
@@ -129,25 +129,31 @@ async function collectModelPages(first, requestOptions, extractModels, paginatio
     let next = pagination.next(first.data);
     while (next !== null) {
         if (typeof next !== 'string' || !next.trim() || seen.has(next)) {
-            throw new Error(`${providerLabel} 拉取模型失败：分页游标无效或重复。`);
+            throw new ModelPageError(`${providerLabel} 拉取模型失败：分页游标无效或重复。`);
         }
         seen.add(next);
         // Keep the original discovery route, including a relative path or a Gemini key.
         const cursor = new URLSearchParams({ [pagination.parameter]: next });
         const pageUrl = first.url + (first.url.includes('?') ? '&' : '?') + cursor;
-        const page = await fetchJsonWithDiagnostics(pageUrl, requestOptions);
-        if (!page.ok || page.parseError) {
+        let page;
+        try {
+            page = await fetchJsonWithDiagnostics(pageUrl, requestOptions);
+        } catch (cause) {
+            if (cause?.name === 'AbortError') throw cause;
+            throw new ModelPageError(`${providerLabel} 拉取后续模型失败：${cause.message}`, { cause });
+        }
+        if (!page.ok || page.parseError || !Array.isArray(pagination.catalog(page.data))) {
             // Don't fall back to a different endpoint or return a partial list
             // once discovery has accepted the first page.
-            throw Object.assign(new Error(`${providerLabel} 拉取后续模型失败（HTTP ${page.status}）。`), { status: page.status });
+            throw Object.assign(new ModelPageError(`${providerLabel} 拉取后续模型失败（HTTP ${page.status}）。`), { status: page.status });
         }
         models.push(...extractModels(page.data));
         next = pagination.next(page.data);
     }
-    return filterModels(models);
+    return models;
 }
 
-async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pagination, providerLabel }) {
+async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pagination, providerLabel, filter }) {
     let lastFailure = null;
 
     candidates: for (const url of urls) {
@@ -165,9 +171,10 @@ async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pa
                 };
                 continue;
             }
-            const models = pagination
+            const ids = pagination
                 ? await collectModelPages(result, requestOptions, extractModels, pagination, providerLabel)
                 : extractModels(result.data);
+            const models = filterModels(ids, filter);
             if (models.length) {
                 return models;
             }
@@ -179,6 +186,10 @@ async function tryCandidateFetches({ urls, requestOptionsList, extractModels, pa
     }
 
     if (lastFailure) {
+        if (filter === 'all' && lastFailure.ok && !lastFailure.parseError) {
+            const catalog = lastFailure.data?.data ?? lastFailure.data?.models;
+            if (Array.isArray(catalog) && catalog.length === 0) return [];
+        }
         const safeUrl = lastFailure.url?.replace(/([?&]key=)[^&]*/g, '$1[redacted]');
         const suffix = safeUrl ? ` (${safeUrl})` : '';
         const detail = lastFailure.errorSnippet ? `：${lastFailure.errorSnippet}` : '';
@@ -210,8 +221,9 @@ async function pullAnthropicModels(baseUrl, providerConfig, options = {}) {
             },
             signal: options.signal,
         }],
-        extractModels: direct ? extractAnthropicModels : data => filterModels(extractAnthropicModels(data)),
-        pagination: direct ? ANTHROPIC_MODEL_PAGES : undefined,
+        extractModels: extractDataIds,
+        filter: options.filter,
+        pagination: ANTHROPIC_MODEL_PAGES,
         providerLabel: 'Anthropic',
     });
 }
@@ -227,28 +239,29 @@ async function pullSillyTavernClaudeModels(providerConfig, options = {}) {
         try {
             return await pullAnthropicModels(baseUrl, providerConfig, options);
         } catch (error) {
+            if (error instanceof ModelPageError || options.signal?.aborted || error?.name === 'AbortError') throw error;
             if (customBaseUrl) {
                 // Some relays expose model discovery only through their OpenAI
                 // endpoint. Keep discovery behind the host proxy; generation
                 // continues to use the selected Claude adapter and credentials.
-                if (!options.signal?.aborted && error?.name !== 'AbortError'
-                    && (error instanceof TypeError || [404, 405, 501].includes(error?.status))) {
-                    return filterModels(await fetchHostChatCompletionsModels(
+                if (error instanceof TypeError || [404, 405, 501].includes(error?.status)) {
+                    return await fetchHostChatCompletionsModels(
                         {
                             ...providerConfig,
                             baseUrl: options.baseUrlResolved ? customBaseUrl : resolveApiBaseUrl(customBaseUrl, '/v1'),
                         },
                         HOST_CHAT_COMPLETIONS_SOURCE_OPENAI,
                         { signal: options.signal },
-                    ));
+                    );
                 }
                 throw error;
             }
-            // SillyTavern does not expose Claude model listing through /status.
-            // Browser-side official Anthropic fetches may also be blocked by CORS, so keep the config page usable.
+            // Only legacy chat suggestions can use built-ins when the browser blocks discovery.
+            if (options.filter === 'all' || !(error instanceof TypeError)) throw error;
         }
     }
 
+    if (options.filter === 'all') throw new Error('获取 Claude 官方列表需要填写 API Key，也可以手动添加模型。');
     return [...SILLYTAVERN_CLAUDE_FALLBACK_MODELS];
 }
 
@@ -264,7 +277,7 @@ export async function pullModelsForProvider(providerConfig, options = {}) {
     const auth = resolveAgentAuth(provider, providerConfig.apiKey);
 
     if (provider === 'sillytavern-claude') {
-        return filterModels(await pullSillyTavernClaudeModels(providerConfig, options));
+        return filterModels(await pullSillyTavernClaudeModels(providerConfig, options), options.filter);
     }
 
     const googleBearer = provider === 'sillytavern-google'
@@ -281,7 +294,7 @@ export async function pullModelsForProvider(providerConfig, options = {}) {
             } : provider === 'sillytavern-openai-compatible' ? { ...providerConfig, baseUrl: openAIBaseUrl } : providerConfig,
             googleBearer ? HOST_CHAT_COMPLETIONS_SOURCE_OPENAI : getSillyTavernChatCompletionSource(provider),
             { signal: options.signal },
-        ));
+        ), options.filter);
     }
 
     if (provider === 'google') {
@@ -301,6 +314,7 @@ export async function pullModelsForProvider(providerConfig, options = {}) {
             ],
             extractModels: extractModelListIds,
             pagination: GOOGLE_MODEL_PAGES,
+            filter: options.filter,
             providerLabel: 'Google AI',
         });
     }
@@ -324,7 +338,14 @@ export async function pullModelsForProvider(providerConfig, options = {}) {
             },
             signal: options.signal,
         }],
-        extractModels: data => extractOpenAIModels(data, options.filter),
+        extractModels: extractDataIds,
+        filter: options.filter,
         providerLabel: provider === 'openai-responses' ? 'OpenAI Responses' : 'OpenAI-Compatible',
     });
+}
+
+// A shared service catalogue lists the provider's actual IDs, including
+// aliases and non-chat models. Text-only discovery retains its own filtering.
+export function pullServiceModels(providerConfig, { signal } = {}) {
+    return pullModelsForProvider(providerConfig, { signal, filter: 'all' });
 }

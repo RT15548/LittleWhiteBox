@@ -1,4 +1,5 @@
 import { PLANNER_COPY } from './ena-planner-copy.js';
+import { mountMessagePart } from '../../shared/common/message-parts.js';
 
 const COPY = PLANNER_COPY.preview;
 
@@ -153,7 +154,7 @@ export function createPlannerPreview({ getContext, identity, document = globalTh
             node.setAttribute('aria-busy', String(Boolean(pending) || ['preparing', 'planning', 'sending'].includes(current.phase)));
             for (const name of Object.keys(COPY.actions)) buttons[name].disabled = !enabled(name);
             buttons.stop.hidden = current.phase !== 'planning';
-            if (node.previousSibling !== body || node.parentNode !== body.parentNode) body.after(node);
+            mountMessagePart(body, node, 'editor');
         } finally { observe(); }
     }
 

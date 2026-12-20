@@ -21,13 +21,15 @@ export function buildVertexBody(history, message, config) {
     };
 }
 
-function checkError(data, httpStatus) {
+function checkError(data, response) {
+    const httpStatus = response.ok ? undefined : response.status;
     if (!data?.error && !httpStatus) return;
     const source = data?.error;
     const error = new Error(source?.message || (typeof source === 'string' ? source : `${COPY.failed}${httpStatus ? `（HTTP ${httpStatus}）` : ''}`));
     error.code = source?.code ?? 'VERTEX_REQUEST_FAILED';
     if (source?.status) error.reason = source.status;
     if (httpStatus) error.status = httpStatus;
+    error.headers = response.headers;
     throw error;
 }
 
@@ -41,7 +43,7 @@ async function* readEvents(response) {
         const text = raw.split(/\r\n|\r|\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
         if (!text || text.trim() === '[DONE]') return null;
         const value = JSON.parse(text);
-        checkError(value);
+        checkError(value, response);
         return value;
     }
     try {
@@ -89,7 +91,7 @@ export function createVertexClient({ url, timeoutMs }) {
                     const raw = await response.text();
                     let data;
                     try { data = JSON.parse(raw); } catch { data = null; }
-                    checkError(data, response.status);
+                    checkError(data, response);
                 }
                 const output = [];
                 if (streaming && response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -100,7 +102,7 @@ export function createVertexClient({ url, timeoutMs }) {
                     }
                 } else {
                     const data = await response.json();
-                    checkError(data);
+                    checkError(data, response);
                     if (data.candidates?.[0]?.content) output.push(data.candidates[0].content);
                     yield data;
                 }

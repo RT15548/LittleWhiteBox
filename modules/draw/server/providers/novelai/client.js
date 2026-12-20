@@ -7,6 +7,7 @@ const { randomBytes } = require('node:crypto');
 const { setTimeout: wait } = require('node:timers/promises');
 const { name: pluginName } = require('../../../../../server-plugin/littlewhitebox-server/manifest.json');
 const { readNovelV5FinalImage } = require('./v5-stream.js');
+const { prepareV5Reference } = require('./v5-reference-task.js');
 const { splitMultipartCharacterReference } = require('../../../providers/novelai/character-reference-contract.cjs');
 const { getRetryDelay } = require('../../../providers/novelai/novel-image-retry-policy.cjs');
 
@@ -74,13 +75,18 @@ function isRedirect(response) {
     return [301, 302, 303, 307, 308].includes(responseStatus(response));
 }
 
-async function openUpstreamResponse({ url, key, payload, rawBody, contentType, insecure, signal, accept }) {
+async function openUpstreamResponse({ url, key, payload, rawBody, contentType, insecure, signal, accept, deadline }) {
     let target = new URL(url);
     let method = 'POST';
     let body = rawBody ?? JSON.stringify(payload);
     let sendAuthorization = true;
 
     for (let redirectCount = 0; ; redirectCount++) {
+        // A worker completion can run before an already-due timeout callback.
+        signal?.throwIfAborted();
+        if (deadline !== undefined && performance.now() >= deadline) {
+            throw Object.assign(new Error('NovelAI request timed out'), { code: 'timeout' });
+        }
         const response = await requestUpstream({
             url: target,
             key,
@@ -122,7 +128,7 @@ async function openImageResponse(options, retryDelayMs) {
     }
 }
 
-function createMultipartRequest(payload) {
+async function createMultipartRequest(payload, signal) {
     const boundary = `----LittleWhiteBox${randomBytes(12).toString('hex')}`;
     const multipart = splitMultipartCharacterReference(payload);
     const json = JSON.stringify(multipart.payload);
@@ -132,11 +138,13 @@ function createMultipartRequest(payload) {
         'utf8',
     );
     const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const parts = [head, Buffer.from(json, 'utf8')];
+    for (const { name, base64 } of multipart.parts) {
+        const png = await prepareV5Reference(base64, signal);
+        parts.push(Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="blob"\r\nContent-Type: image/png\r\n\r\n`), png);
+    }
     return {
-        body: Buffer.concat([head, Buffer.from(json, 'utf8'), ...multipart.parts.flatMap(({ name, base64 }) => [
-            Buffer.from(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="blob"\r\nContent-Type: image/png\r\n\r\n`),
-            Buffer.from(base64, 'base64'),
-        ]), tail]),
+        body: Buffer.concat([...parts, tail]),
         contentType: `multipart/form-data; boundary=${boundary}`,
     };
 }
@@ -378,12 +386,13 @@ async function encodeVibe({ url, key, payload, insecure, signal }) {
     return { ok: true, encoding: buffer.toString('base64') };
 }
 
-async function openImageStream({ url, key, payload, insecure, signal, retryDelayMs }) {
-    const multipart = createMultipartRequest(payload);
+async function openImageStream({ url, key, payload, insecure, signal, retryDelayMs, deadline }) {
+    const multipart = await createMultipartRequest(payload, signal);
     const response = await openImageResponse({
         url,
         key,
         rawBody: multipart.body,
+        deadline,
         contentType: multipart.contentType,
         insecure,
         signal,
@@ -436,7 +445,7 @@ async function testConnection({ url, baseUrl, key, payload, multipart, insecure,
             parameters: { width: 64, height: 64, steps: 1, n_samples: 1 },
         }
         : payload;
-    const multipartRequest = !legacy && multipart ? createMultipartRequest(requestPayload) : null;
+    const multipartRequest = !legacy && multipart ? await createMultipartRequest(requestPayload, signal) : null;
     const response = await openUpstreamResponse({
         url: legacy ? resolveLegacyImageApi(baseUrl) : url,
         key,

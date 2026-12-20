@@ -80,12 +80,10 @@ export interface PublicAgentSession {
 }
 export interface PublicAgentStatus {
     enabled: boolean;
-    main: { configured: boolean; provider: string; model: string; simpleNative?: true };
-    delegate: { configured: boolean; provider: string; model: string; simpleNative?: true };
-    logistics: PublicAgentStatus['delegate'];
+    main: { configured: boolean; id: string; provider: string; model: string; simpleNative?: true };
+    models: { id: string; service: string; provider: string; model: string; displayName: string }[];
     web: { configured: boolean; provider: string };
 }
-export type AgentApiRole = 'main' | 'delegate' | 'logistics';
 export interface WebSearchInput { query: string; maxResults?: number; signal?: AbortSignal }
 export interface WebFetchInput { urls: string[]; signal?: AbortSignal }
 export interface WebSearchResult {
@@ -133,8 +131,8 @@ export interface PublicSessionWeb {
 export interface PublicAgentApi {
     getStatus(): Promise<PublicAgentStatus>;
     /** For the simplified native preset, read the actual declarations without sending a model request. */
-    previewWireTools?(input: AgentChatInput, options?: { api?: AgentApiRole; signal?: AbortSignal }): Promise<AgentToolDefinition[] | undefined>;
-    openSession(options?: { api?: AgentApiRole; signal?: AbortSignal }): Promise<PublicAgentSession>;
+    previewWireTools?(input: AgentChatInput, options?: { modelId?: string; signal?: AbortSignal }): Promise<AgentToolDefinition[] | undefined>;
+    openSession(options?: { modelId?: string; signal?: AbortSignal }): Promise<PublicAgentSession>;
     web: {
         getTools(): AgentToolDefinition[];
         search(input: WebSearchInput): Promise<WebSearchResult>;

@@ -3,19 +3,21 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 import { mergeAbortSignals } from '../../../shared/common/abort-utils.js';
 import { isGenerating } from '../../../shared/common/sillytavern-generation-state.js';
 import { waitForAfterAiReady } from '../../../core/after-ai-gate.js';
-import { trackSwipeDeletion } from '../shared/reply-version.js';
+import { captureReplyVersion, trackSwipeDeletion } from '../shared/reply-version.js';
 import { createReplyTasks } from './runtime/reply-tasks.js';
 import { createSettlementService } from './runtime/service.js';
 import { createHostAdapter, state3Context as getContext, inGroup, latestUserIndex, type ChatMessage } from './runtime/host.js';
 import { compileDefinition } from './definition/compile.js';
-import { initialize, settle } from './engine/settle.js';
+import { trySettlement } from './engine/settle.js';
 import { diagnostic, reject } from './engine/diagnostics.js';
-import { recordResult, isOpeningReceipt } from './runtime/history.js';
-import { openDraft, saveDraft, checkDraft, saveCardDraft, exportRules, prepareRuleImport, importRules } from './definition/authoring.js';
+import { recordResult, isOpeningReceipt, isPanelReceipt, isReviewReceipt } from './runtime/history.js';
+import { connectPanel, notifyPanel } from './runtime/panel.js';
+import { openDraft, workspaceDraft, saveDraft, checkDraft, verifyDraft, saveCardDraft, exportRules, prepareRuleImport, importRules } from './definition/authoring.js';
 import { onRulesSaved } from './definition/card-host.js';
 import { createRuleRefresh } from './definition/refresh.js';
 import { currentCard, readCharacter } from '../../card-workspace/host.js';
 import { createState3Page } from './ui/settings.js';
+import type { FloorResult } from './ui/result-dialog.js';
 import { notifyError } from './ui/notifications.js';
 import { CHAT_KEY, CARD_EXTENSION } from './definition/format.js';
 import { createState3Macros } from './model/macros.js';
@@ -32,6 +34,16 @@ import { EXTENSION_COPY } from './extensions/copy.js';
 
 let runtime: { page: ReturnType<typeof createState3Page>; modeChanged(): void; dispose(): void } | undefined;
 
+// The selected swipe owns the changes. A live attempt can add diagnostics or a pending save.
+function withFeedback(recorded: Success, live: Result): Result {
+    if (!live.ok) {return recorded.breakdown ? { ...live, breakdown: recorded.breakdown } : live;}
+    if (!recorded.breakdown && live.receipt) {return live;}
+    // A correction explains its own delta in the preview, never the whole floor's total.
+    const details = live.receipt && isReviewReceipt(live.receipt) ? {} : live;
+    return { ...details, ...recorded, diagnostics: live.diagnostics, persistence: live.persistence,
+        saved: recorded.saved === false ? false : live.saved, restoration: live.restoration };
+}
+
 export function initState3() {
     if (runtime) {return;}
     const events = createModuleEvents('variables3'), macros = createState3Macros();
@@ -43,6 +55,12 @@ export function initState3() {
     let newChat: { chat: ChatMessage[]; metadata: object } | undefined;
     let openingWork: { epoch: AbortController; promise: Promise<Result | undefined> } | undefined;
     let resultSequence = 0;
+    let writes = 0;
+    async function writing<T>(work: () => Promise<T>) {
+        writes++; notifyPanel();
+        try {return await work();}
+        finally {writes--; notifyPanel();}
+    }
     const adapter = createHostAdapter({ confirmed: () => replies.confirmed() });
     const topology = new MutationObserver(() => { if (adapter.rememberOrder()) {replies.checkIdle(); refresh();} });
     const chatElement = document.getElementById('chat');
@@ -54,11 +72,11 @@ export function initState3() {
         observeBackgroundTask(handled, { source: import.meta.url, operation: 'state3' });
         return handled;
     };
-    function available(queued = false) {
+    function available(capturing = false) {
         lifecycle.signal.throwIfAborted();
         if (!state3Selected()) {reject('not-enabled');}
-        if (queued && isGenerating()) {reject('context-busy');}
-        if (isGenerating() || openingWork?.epoch === lifecycle || !openingReady()) {reject('commit-busy');}
+        if (openingWork?.epoch === lifecycle || !openingReady()) {reject('commit-busy');}
+        if (isGenerating()) {reject(capturing ? 'context-busy' : 'commit-busy');}
     }
     const owned = <T extends RunOptions>(options?: T) => ({ ...options, signal: mergeAbortSignals(lifecycle.signal, options?.signal)! });
     async function syncProjection() {
@@ -76,13 +94,14 @@ export function initState3() {
             throw error;
         }
     }
-    const retain = async (promise: Promise<Result>, index?: number): Promise<Result> => {
+    const retain = async (promise: Promise<Result>, index?: number, commitsOnly = false): Promise<Result> => {
         const epoch = lifecycle, sequence = ++resultSequence;
         const current = () => epoch === lifecycle && !epoch.signal.aborted && sequence === resultSequence;
         const ctx = getContext(), target = index === undefined ? [...ctx.chat].reverse().find(message => !message.is_user && !message.is_system) : ctx.chat[index];
         let result: Result;
         try { result = await promise; }
         catch (error) { result = { ok: false, diagnostics: [diagnostic(error)] }; }
+        if (commitsOnly && (!result.ok || !result.committed)) {return result;}
         if (epoch === lifecycle && target) {replies.complete(ctx.chat.indexOf(target), result);}
         const interrupted = !result.ok && result.diagnostics[0]?.code === 'context-busy' && replies.executing;
         if (current() && !interrupted) {
@@ -101,33 +120,47 @@ export function initState3() {
     };
     const stopRulesSaved = onRulesSaved(rulesChanged);
     const reloadRules = createRuleRefresh({ current: currentCard, read: readCharacter, changed: rulesChanged });
+    const autoAfter = () => readSettings().auto && adapter.bundle().definition.updates.includes('after');
     const replies: ReturnType<typeof createReplyTasks> = createReplyTasks({
         context: getContext,
-        enabled: () => state3Selected() && !inGroup(getContext()) && Boolean(getContext().chatMetadata[CHAT_KEY])
-            && readSettings().auto && adapter.bundle().definition.updates.includes('after'),
+        enabled: intent => state3Selected() && !inGroup(getContext()) && Boolean(getContext().chatMetadata[CHAT_KEY])
+            && (intent === 'continue' || autoAfter()),
         busy: () => updater.status().busy,
         retryIndex: () => updater.status().retryIndex,
         idle: signal => waitForAfterAiReady(String(getContext().chatId), signal),
-        run: (index, signal): Promise<Result> => retain(updater.update({ stage: 'after', index, signal, queued: true }), index),
+        run: (index, signal, intent): Promise<Result> => {
+            // A completed continuation invalidates its swipe even with automatic requests off.
+            if (intent === 'continue' && !autoAfter()) {
+                return retain(service.rollback({ index, signal }, { queuedReply: true, scope: 'swipe' }), index);
+            }
+            return retain(updater.update({ stage: 'after', index, signal, origin: 'reply', intent }), index);
+        },
         refresh,
         observe: work => observeBackgroundTask(report(work), { source: import.meta.url, operation: 'afterGeneration' }),
     });
-    const updater = createState3Updater({ service, adapter, available, track: replies.track, sent: replies.sent, changed: () => { refresh(); replies.wake(); }, rewound: async () => {
+    const updater = createState3Updater({ service, adapter, available, idle: waitForAfterAiReady, track: replies.track, sent: replies.sent, changed: () => { refresh(); replies.wake(); }, rewound: async () => {
         lastResult = undefined; resultMessage = undefined; beforeResult = undefined;
         await syncProjection(); refresh();
     } });
     const before = createBeforeGeneration({ adapter, service, updater, retain, refresh, report, ready: openingReady, drainReplies: replies.drain });
     const writable = () => { available(); if (before.status().busy || replies.running) {reject('commit-busy');} };
     const api: State3Api = {
-        stage(options) { writable(); return service.stage(owned(options)); },
-        apply(input, options) { writable(); return retain(service.apply(input, owned(options)), options?.index); },
+        async stage(options) {
+            writable();
+            const staged = await service.stage(owned(options));
+            const run = staged.run;
+            staged.run = (input, settings) => settings?.preview === false
+                ? writing(() => run(input, settings)) : run(input, settings);
+            return staged;
+        },
+        apply(input, options) { writable(); return writing(() => retain(service.apply(input, owned(options)), options?.index)); },
         // Previews never replace the live result or its pending save.
         async preview(input, options) {
             available();
             try { return await service.preview(input, owned(options)); }
             catch (error) { return { ok: false, diagnostics: [diagnostic(error)] }; }
         },
-        undo(options) { writable(); return retain(service.undo(owned(options)), options?.index); },
+        undo(options) { writable(); return writing(() => retain(service.undo(owned(options)), options?.index)); },
         inspect: () => service.inspect(),
         openingIndex: adapter.openingIndex,
         async enable(options) {
@@ -142,15 +175,12 @@ export function initState3() {
                 return result;
             })());
         },
-        async tryDefinition(bundle, input = [], { state, signal, stage, prepared, opening } = {}) {
+        async tryDefinition(bundle, input = [], options = {}) {
             try {
-                const compiled = compileDefinition(bundle);
-                if (state !== undefined) {return settle(compiled, state, input, { signal, stage, prepared });}
-                const initial = await initialize(compiled, { signal, opening });
-                return initial.ok ? settle(compiled, initial.state, input, { signal, stage, prepared }) : initial;
+                return await trySettlement(compileDefinition(bundle), input, options);
             } catch (error) { return { ok: false, diagnostics: [diagnostic(error)] }; }
         },
-        openDraft, saveDraft, checkDraft, exportRules, prepareRuleImport,
+        openDraft, saveDraft, checkDraft, verifyDraft, exportRules, prepareRuleImport,
         saveCardDraft, importRules,
         refreshRules: options => reloadRules({ ...options, signal: mergeAbortSignals(lifecycle.signal, options.signal)! }),
         lastResult: () => lastResult,
@@ -183,25 +213,68 @@ export function initState3() {
             if (test.kind !== 'calculate' && !globalThis.confirm(EXTENSION_COPY.liveConfirm)) {return { ok: false, diagnostics: [{ code: 'cancelled' }] };}
             return testDraftExtension(draft, test, owned(options), { ...extensionHost, authorize: async () => {} }, assertCurrent);
         },
-        async openAssistant(options) {
+        async openAssistant({ assertDraft, ...options } = {}) {
             const { openCardWorkspace } = await import('../../assistant/assistant.js');
-            await openCardWorkspace({ variables: true, version: '3.0', ...options });
+            await openCardWorkspace({ variables: true, version: '3.0', ...options,
+                assertWorkspace: assertDraft && ((card, files) => {
+                    if (currentCard().avatar !== card.avatar) {reject('stale-target');}
+                    assertDraft(workspaceDraft(card, files));
+                }),
+            });
         },
     };
-    page = createState3Page(api, adapter.rollbackTargets);
+    const disconnectPanel = connectPanel({
+        enabled: () => state3Selected() && !inGroup(getContext()),
+        busy: () => Boolean(writes || isGenerating() || openingWork?.epoch === lifecycle || before.status().busy || replies.running),
+        edit(edits) {
+            writable();
+            if (writes) {reject('commit-busy');}
+            const ctx = getContext(), epoch = lifecycle;
+            let index = ctx.chat.length - 1;
+            while (index >= 0 && ctx.chat[index].is_system) {index--;}
+            if (index < 0) {reject('target-missing');}
+            return writing(async () => {
+                const result = await service.editPanel(index, edits);
+                if (epoch === lifecycle && !epoch.signal.aborted) {
+                    lastResult = result; resultMessage = ctx.chat[index];
+                    refresh();
+                    document.dispatchEvent(new CustomEvent('lwb:state3:committed', { detail: structuredClone(result) }));
+                }
+                return result;
+            });
+        },
+        retrySave: () => api.retrySave(),
+    });
+    page = createState3Page(api, (index, wholeFloor) => {
+        const snapshot = adapter.capture(index, [], 'replace');
+        const targets = wholeFloor || service.updateScope(snapshot.records, index) === 'suffix' ? snapshot.rollback!.targets : [];
+        return { targets, assertCurrent() {
+            if (!adapter.isCurrent(snapshot)) {reject('stale-target');}
+            adapter.assertMutable(snapshot);
+            snapshot.rollback!.assertCurrent();
+        } };
+    });
     function refresh() {
         if (lifecycle.signal.aborted) {return;}
+        notifyPanel();
         if (!state3Selected() || inGroup(getContext())) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
         try {
             const snapshot = adapter.view();
             if (!snapshot) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
             const ctx = getContext(), definition = adapter.bundle().definition, updates = definition.updates;
             const userIndex = latestUserIndex(ctx.chat);
-            const beforeIndex = updates.includes('before') && ctx.chat[userIndex]?.mes?.trim() ? userIndex : -1;
+            const showUser = updates.includes('before') && ctx.chat[userIndex]?.mes?.trim() || snapshot.records[userIndex]?.entries.some(isPanelReceipt);
+            const beforeIndex = showUser ? userIndex : -1;
+            const project = (index: number) => {
+                const result = recordResult(snapshot.state, snapshot.records, index);
+                if (result?.receipt && result.receipt.revision === snapshot.failedRevision) {result.saved = false;}
+                return result;
+            };
             const floors = beforeIndex >= 0 && beforeIndex !== snapshot.index ? [beforeIndex, snapshot.index] : [snapshot.index];
-            const results = floors.flatMap(index => {
-                const projected = recordResult(snapshot.state, snapshot.records, index), receipt = projected?.receipt;
-                return receipt ? [{ index, result: (receipt.id === beforeResult?.receipt?.id && receipt.revision === beforeResult.receipt.revision ? beforeResult : projected) as Result,
+            const results: FloorResult[] = floors.flatMap(index => {
+                const projected = project(index), receipt = projected?.receipt;
+                return receipt ? [{ index, firstUpdate: service.updateScope(snapshot.records, index) === 'append',
+                    result: (!projected?.breakdown && receipt.id === beforeResult?.receipt?.id && receipt.revision === beforeResult.receipt.revision ? beforeResult : projected) as Result,
                     stage: ctx.chat[index]?.is_user ? 'before' as const : 'after' as const,
                     edited: Boolean(receipt.beforeUpdate && receipt.beforeUpdate.inputDigest !== digest(ctx.chat[index]?.mes)) }] : [];
             });
@@ -213,10 +286,51 @@ export function initState3() {
                 if (lastResult.ok && lastResult.receipt && existing?.result.ok && existing.result.receipt
                     && existing.result.receipt.revision > lastResult.receipt.revision) {
                     lastResult = undefined; resultMessage = undefined;
+                } else if (existing?.result.ok) {
+                    existing.result = withFeedback(existing.result, lastResult);
                 } else if (existing) {existing.result = lastResult;} else {results.push({ index: resultIndex, result: lastResult,
                     stage: ctx.chat[resultIndex]?.is_user ? 'before' : 'after', edited: false });}
             }
             const timelines = replies.views();
+            for (const item of results) {
+                const { index, result } = item, message = ctx.chat[index];
+                if (!message || !floors.includes(index) || !result.ok || !result.receipt) {continue;}
+                const sameVersion = captureReplyVersion(message), tailId = snapshot.records[index].entries.at(-1)?.id;
+                const { single, floor } = service.undoScope(snapshot, index);
+                const current = () => {
+                    const now = adapter.capture(index);
+                    if (now.metadata !== ctx.chatMetadata || now.message !== message || !sameVersion()
+                        || now.revision !== snapshot.revision || now.records[index]?.entries.at(-1)?.id !== tailId) {reject('stale-target');}
+                    return now;
+                };
+                if (floor && (item.stage !== 'before' || result.saved !== false && updates.includes('before'))) {
+                    item.undoFloor = () => {
+                        writable();
+                        if (!service.undoScope(current(), index).floor) {reject('stale-target');}
+                        return item.stage === 'before' ? api.undoBefore(index) : api.undo({ index, all: true });
+                    };
+                }
+                if (index !== snapshot.index || snapshot.failedRevision !== undefined || !service.canReview(snapshot, index)) {continue;}
+                const assertReply = () => {
+                    writable();
+                    if (writes || adapter.view()?.failedRevision !== undefined) {reject('commit-busy');}
+                    const now = current();
+                    if (!service.canReview(now, index)) {reject('stale-target');}
+                    return now;
+                };
+                if (updates.includes('after')) {
+                    item.review = (review, signal) => {
+                        assertReply();
+                        return retain(updater.update(owned({ index, stage: 'after' as const, review, signal })), index, true);
+                    };
+                }
+                if (single?.review) {
+                    item.undoReview = () => {
+                        if (!service.undoScope(assertReply(), index).single?.review) {reject('stale-target');}
+                        return api.undo({ index });
+                    };
+                }
+            }
             const latest = new Map(results.map(item => [item.index, item]));
             for (const [index, task] of timelines) {
                 const receipt = snapshot.records[index].entries.at(-1);
@@ -229,10 +343,19 @@ export function initState3() {
                 }
             }
             page?.mountControl(snapshot.index, results, { updates, beforeIndex, definition, timelines,
-                historical: index => recordResult(snapshot.state, snapshot.records, index),
+                history: {
+                    stage(index) {
+                        const tail = snapshot.records[index]?.entries.at(-1);
+                        if (tail && !isOpeningReceipt(tail)) {return ctx.chat[index]?.is_user ? 'before' : 'after';}
+                    },
+                    result(index, feedback) {
+                        const recorded = project(index);
+                        return recorded && feedback ? withFeedback(recorded, feedback) : recorded ?? feedback;
+                    },
+                },
                 cancelTask(index) {
                     replies.cancel(index);
-                    if (!replies.executing && updater.status().index === index) {before.cancel();}
+                    before.cancelTask(index);
                     refresh();
                 },
             });
@@ -346,6 +469,7 @@ export function initState3() {
         return restoring;
     });
     events.on(event_types.MESSAGE_EDITED, refresh);
+    events.on(event_types.MORE_MESSAGES_LOADED, refresh);
     events.on(event_types.MESSAGE_SWIPE_DELETED, ({ messageId, swipeId }: { messageId: number; swipeId: number }) => {
         const message = getContext().chat[messageId];
         if (!state3Selected() || !message) {return;}
@@ -357,8 +481,7 @@ export function initState3() {
     events.on(event_types.GENERATION_STARTED, async (type: string, _options: unknown, dryRun: boolean) => {
         if (dryRun) {return syncProjection();}
         if (!state3Selected() || !['normal', 'regenerate', 'swipe', 'continue', undefined, ''].includes(type)) {return;}
-        const status = before.status(), last = getContext().chat.length - 1;
-        if (type === 'continue' && (status.index === last || status.retryIndex === last)) {return;}
+        if (type === 'continue' && updater.settling(getContext().chat.length - 1)) {return;}
         replies.begin(type);
         if (isGenerating()) {replies.checkIdle();}
         const epoch = lifecycle, initialization = initializeGreeting();
@@ -392,7 +515,7 @@ export function initState3() {
         }
     });
     window.LWB_StateV3 = api;
-    runtime = { page, modeChanged, dispose() { stopRulesSaved(); lifecycle.abort(); replies.clear(); clearSwipeRecovery(); topology.disconnect(); before.dispose(); macros.dispose(); events.cleanup(); page?.dispose(); delete window.LWB_StateV3; } };
+    runtime = { page, modeChanged, dispose() { disconnectPanel(); stopRulesSaved(); lifecycle.abort(); replies.clear(); clearSwipeRecovery(); topology.disconnect(); before.dispose(); macros.dispose(); events.cleanup(); page?.dispose(); delete window.LWB_StateV3; } };
     refresh();
     if (state3Selected()) {observeBackgroundTask(report(syncProjection()), { source: import.meta.url, operation: 'projection' });}
 }

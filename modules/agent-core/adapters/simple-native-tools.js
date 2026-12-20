@@ -2,7 +2,7 @@ import Ajv from 'ajv';
 import Ajv2019 from 'ajv/dist/2019.js';
 import Ajv2020 from 'ajv/dist/2020.js';
 import toolModeContract from '../tool-mode-contract.cjs';
-import { TOOL_ARGUMENTS_INVALID } from '../runtime/tool-arguments.js';
+import { rejectedToolCalls, TOOL_ARGUMENTS_INVALID } from '../runtime/tool-arguments.js';
 
 const { NATIVE_SIMPLE } = toolModeContract;
 const INPUT = 'input_json';
@@ -172,7 +172,11 @@ export function decodeSimpleNativeResult(result, prepared) {
         const args = readObject(outer[INPUT], call, INPUT);
         const { validator, validate } = contract;
         if (!validate(args)) {
-            throw argumentError(call, 'invalid_schema', validator.errorsText(validate.errors, { dataVar: INPUT }));
+            const error = argumentError(call, 'invalid_schema', validator.errorsText(validate.errors, { dataVar: INPUT }));
+            if (result.toolCalls.length === 1 && result.completion === 'complete' && !result.truncated) {
+                rejectedToolCalls.set(error, { name: call.name, args, validate });
+            }
+            throw error;
         }
         return { ...call, arguments: outer[INPUT] };
     });

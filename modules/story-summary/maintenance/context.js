@@ -4,7 +4,7 @@ import { resolveConversationTokens } from '../../agent-core/runtime/context-toke
 import { replayAfterPrefixChange } from '../../agent-core/runtime/history-replay.js';
 import { recentTurnArchiveCounts, hasChatAnswer } from '../../agent-core/runtime/recent-turns.js';
 import { DEFAULT_MAX_TOKENS } from '../../agent-core/config.js';
-import { MEMORY_COMPACTION_PROMPT, getMemoryMaintenancePrompt } from './prompt.js';
+import { MEMORY_COMPACTION, getMemoryMaintenancePrompt } from './prompt.js';
 import { MEMORY_TOOLS } from './tools.js';
 import { MemoryMaintenanceError, requireMemory } from './errors.js';
 
@@ -39,7 +39,7 @@ export function createMemoryContext({ config, signal, limits, countTokens = reso
         for (const lines of chunks) {
             signal?.throwIfAborted();
             const source = buildSummarySource(lines, notes);
-            const request = buildSummaryRequest(source, summaryConfig, signal, MEMORY_COMPACTION_PROMPT);
+            const request = buildSummaryRequest(source, summaryConfig, signal, MEMORY_COMPACTION);
             const measured = await count(request.messages, request.systemPrompt, request.tools);
             requireMemory(measured.tokens <= inputLimit, 'input_limit');
             const result = await summarize(request, measured);

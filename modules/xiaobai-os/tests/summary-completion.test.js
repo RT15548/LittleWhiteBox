@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AGENT_SETTINGS_CONFIG_VERSION } from '../../agent-core/config.js';
 import { readResponseCompletion } from '../../agent-core/runtime/response-completion.js';
 import { summarizeAdministrator } from '../apps/administrator/agent/history.js';
 import { summariseLearningHistory } from '../apps/learning/agent/history-compaction.js';
@@ -7,6 +8,7 @@ import { learningHistoryPrompt } from '../apps/learning/agent/history-prompt.js'
 import { createFourthWallContextService, createGatewayContextService } from '../apps/fourth-wall/host/context-service.js';
 import { summarizeConversation } from '../apps/game/expedition/narrative/memory.js';
 import { createCampaign } from '../apps/game/expedition/campaign/rules.js';
+import { OS_AGENT_SCOPE } from '../capabilities/agent/execution.js';
 
 // Acceptance contracts (cost: lost paid replies / memory corruption):
 // - All summary consumers adopt plain-text summaries despite abnormal completion flags.
@@ -35,9 +37,17 @@ function harness(kind, respond, signal = new AbortController().signal) {
     }
     if (kind === 'fourth-wall') {
         const source = fourthWallSession();
+        const config = {
+            configVersion: AGENT_SETTINGS_CONFIG_VERSION,
+            selections: { [OS_AGENT_SCOPE]: 'summary' },
+            services: [{
+                id: 'fixture', name: 'Offline fixture', provider: 'openai-compatible',
+                models: [{ id: 'summary', model: 'offline-summary' }],
+            }],
+        };
         const context = createGatewayContextService({ run }, async () => ({ tokens: 100 }));
         return { source, requests, commits, async execute() {
-            await context.prepare({ session: source, config: {}, manual: true, signal, buildPrompt,
+            await context.prepare({ session: source, config, manual: true, signal, buildPrompt,
                 commit: async (text, archivedCount) => { commits.push({ text, archivedCount }); } });
             return commits.at(-1).text;
         } };

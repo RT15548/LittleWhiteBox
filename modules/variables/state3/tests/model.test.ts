@@ -152,6 +152,35 @@ test('converted action inputs preserve unrelated references and model-supplied o
     assert.equal(accepts({first:{},second:{roll:3}}),false);
 });
 
+test('the tool requires conversion inputs and parent objects without requiring computed targets', async () => {
+    const bundle = equipmentExample(), { definition } = bundle;
+    definition.initial.party = { A: { next: 'B' }, B: { next: 'A' } };
+    definition.schema = { type: 'object' };
+    definition.scopes = { team: { each: ['party'] } };
+    const action = definition.actions[0];
+    action.parameters = { type: 'object', additionalProperties: false, required: ['who', 'selected'], properties: {
+        who: { target: ['team'] }, selected: { target: ['team'] },
+        meta: { type: 'object', required: ['roll'], properties: { roll: { type: 'integer' } } },
+    } };
+    action.conversions = [
+        { path: ['who'], value: { get: { of: { in: 'team', key: { param: ['who'] } }, path: ['next'] } } },
+        { path: ['selected'], value: { param: ['who'] } },
+        { path: ['meta', 'roll'], value: { literal: 1 } },
+    ];
+    const compiled = compileDefinition(bundle), start = accepted(await initialize(compiled)).state;
+    const tools = getTools(compiled), native = new Ajv({ strict: false }).compile(tools[0].function.parameters);
+    const simple = prepareSimpleNativeTools({ tools })!.contracts.get('write')!.validate;
+    for (const [params, issue] of [[{ who: 'A', meta: {} }, undefined],
+        [{ meta: {} }, 'scope-target'], [{ who: 'A' }, 'missing-parent']] as const) {
+        const state = [{ action: action.id, params }];
+        assert.equal(native({ state }), !issue);
+        assert.equal(simple({ state }), !issue);
+        const result = await settle(compiled, start, state);
+        if (issue) {assert.equal(result.diagnostics[0].code, issue);}
+        else {assert.deepEqual(accepted(result).actions[0].params, { who: 'B', selected: 'B', meta: { roll: 1 } });}
+    }
+});
+
 test('replacing a converted object preserves references to its original children', () => {
     const bundle = equipmentExample(), action = bundle.definition.actions[0];
     action.parameters = {
@@ -314,6 +343,27 @@ test('referenced state schemas expose the same writable fields and stage restric
     }
     const result = accepted(await settle(compiled, state, [{ op: 'set', path: ['head', 'next'], value: { value: 3 } }], { stage: 'after' }));
     assert.deepEqual(result.state, { head: { value: 1, next: { value: 3 } }, backup: { value: 2 } });
+});
+
+test('the writing guide keeps a member field writable when only one concrete address is protected', async () => {
+    const bundle = equipmentExample(), { definition } = bundle;
+    definition.initial.party = { 'A.1': { health: 50 }, B: { health: 50 } };
+    definition.schema = { type: 'object' };
+    definition.scopes = { team: { each: ['party'], use: { access: [
+        { path: ['health'], direct: true, description: 'Member health', update: 'Record injury.' },
+    ] } } };
+    const blocked = ['party', 'A.1', 'health'], allowed = ['party', 'B', 'health'];
+    definition.access.push({ path: blocked, direct: false, description: 'Protected health' });
+    const compiled = compileDefinition(bundle), state = accepted(await initialize(compiled)).state;
+    const guide = buildUpdateView(compiled, state, 'after');
+    const fields = guide.fields.filter(field => field.path[0] === 'party');
+    assert.deepEqual(fields.map(({ write }) => write), [[], ['direct']]);
+    const scope = guide.writable.find(({ path }) => path[0] === 'party')!;
+    assert.deepEqual(scope.excluded, [blocked]);
+    for (const path of [blocked, allowed]) {
+        const result = await settle(compiled, state, [{ op: 'set', path, value: 40 }], { stage: 'after' });
+        assert.equal(result.ok, path === allowed);
+    }
 });
 
 // M1: scope grants and exclusions must match execution for nested and staged paths.

@@ -1,10 +1,33 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pullModelsForProvider } from '../model-list.js';
+import { pullModelsForProvider, pullServiceModels } from '../model-list.js';
 import { createAgentAdapter } from '../provider-config.js';
 import { setHostChatCompletionsRequestHeadersProvider } from '../../../shared/host-llm/chat-completions/client.js';
-import { normalizeAgentPreset } from '../config.js';
+import { normalizeService } from '../config.js';
 import { resolveActiveProviderConfig } from '../provider-resolution.js';
+
+// Missing catalog entries: shared relay listings include models for multiple
+// protocols and modalities. Only text-only callers filter this catalog.
+test('service discovery returns the entire relay catalog while chat discovery keeps its filter', async t => {
+    const ids = ['gpt-5', 'claude-opus', 'gemini-flash-tts', 'image-1', 'text-embedding-3'];
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: ids.map(id => ({ id })) }));
+    for (const provider of ['openai-compatible', 'anthropic', 'google']) {
+        const service = { provider, baseUrl: 'https://relay.invalid/v1', modelListAuth: 'bearer' };
+        assert.deepEqual(await pullServiceModels(service), ids);
+        assert.deepEqual(await pullModelsForProvider(service), ['gpt-5', 'claude-opus']);
+    }
+});
+
+// Protocol mismatch: only a successful, empty catalog may be presented as
+// empty. An invalid payload or a rejected connection must surface an error.
+test('service discovery distinguishes an empty list from a failed lookup', async t => {
+    const service = { provider: 'openai-compatible', baseUrl: 'https://relay.invalid/v1' };
+    const replies = [Response.json({ data: [] }), Response.json({ error: 'invalid' }), Response.json({ data: [] }, { status: 403 })];
+    t.mock.method(globalThis, 'fetch', async () => replies.shift());
+    assert.deepEqual(await pullServiceModels(service), []);
+    await assert.rejects(pullServiceModels(service));
+    await assert.rejects(pullServiceModels(service), { status: 403 });
+});
 
 // Missing catalog entries / leaked credentials: follow the provider's cursor on
 // the same route and credentials, and never publish a partial list as success.
@@ -50,6 +73,7 @@ test('relative Claude and Gemini relay addresses work for single and paginated c
     const pageBase = 'https://tavern.test/app/';
     for (const [provider, baseUrl, modelListAuth, path, parameter] of [
         ['anthropic', '/relay', 'x-api-key', '/relay/v1/models', 'after_id'],
+        ['sillytavern-claude', '/relay', 'x-api-key', '/relay/v1/models', 'after_id'],
         ['google', './relay', 'x-goog-api-key', '/app/relay/v1beta/models', 'pageToken'],
     ]) {
         for (const paginated of [false, true]) await t.test(`${provider}/${paginated ? 'multiple' : 'single'}`, async t => {
@@ -63,7 +87,7 @@ test('relative Claude and Gemini relay addresses work for single and paginated c
                 requests.push(target);
                 const more = paginated && requests.length === 1;
                 const id = 'model-' + requests.length;
-                return Response.json(provider === 'anthropic'
+                return Response.json(parameter === 'after_id'
                     ? { data: [{ id }], has_more: more, last_id: 'cursor+/' }
                     : { models: [{ name: 'models/' + id }], ...(more ? { nextPageToken: 'cursor+/' } : {}) });
             });
@@ -76,6 +100,7 @@ test('relative Claude and Gemini relay addresses work for single and paginated c
 test('Claude and Gemini reject a failed or looping next page instead of returning the first page', async t => {
     for (const [provider, page, second] of [
         ['anthropic', { data: [{ id: 'fixture-first' }], has_more: true, last_id: 'next' }, 403],
+        ['sillytavern-claude', { data: [{ id: 'fixture-first' }], has_more: true, last_id: 'next' }, 404],
         ['google', { models: [{ name: 'models/gemini-first' }], nextPageToken: 'next' }, 200],
     ]) {
         await t.test(provider, async t => {
@@ -85,10 +110,10 @@ test('Claude and Gemini reject a failed or looping next page instead of returnin
                 return Response.json(page, { status: requests.length === 1 ? 200 : second });
             });
             await assert.rejects(pullModelsForProvider({ provider, baseUrl: 'https://relay.test', apiKey: 'fixture' }),
-                provider === 'anthropic' ? { status: 403 } : /分页游标/);
+                provider === 'google' ? /分页游标/ : { status: second });
             assert.equal(requests.length, 2);
             assert.equal(requests[0].search, '');
-            assert.equal(requests[1].searchParams.get(provider === 'anthropic' ? 'after_id' : 'pageToken'), 'next');
+            assert.equal(requests[1].searchParams.get(provider === 'google' ? 'pageToken' : 'after_id'), 'next');
         });
     }
 });
@@ -228,8 +253,8 @@ test('hosted Google Bearer discovery stops on failures or cancellation without c
 test('Google model-list auth survives Agent settings and resolved provider config', () => {
     for (const provider of ['google', 'sillytavern-google']) {
         for (const modelListAuth of [undefined, 'x-goog-api-key', 'bearer']) {
-            const preset = normalizeAgentPreset({ provider, modelListAuth });
-            const config = resolveActiveProviderConfig(preset);
+            const preset = normalizeService({ provider, modelListAuth });
+            const config = resolveActiveProviderConfig({ currentPresetName: 'test', presets: { test: { ...preset, model: 'test' } } });
             assert.equal(config.modelListAuth, modelListAuth ?? 'bearer');
         }
     }
@@ -367,6 +392,8 @@ test('hosted Claude never retries authentication, server failures or cancellatio
             });
             await assert.rejects(pullModelsForProvider({ provider: 'sillytavern-claude', baseUrl: 'https://relay.test/v1', apiKey: '' }));
             assert.equal(requests.length, 1);
+            await assert.rejects(pullServiceModels({ provider: 'sillytavern-claude', baseUrl: '', apiKey: 'fixture' }), { status });
+            assert.equal(requests.length, 2);
         });
     }
     const controller = new AbortController();

@@ -9,6 +9,7 @@ import { latestReply, collectMaterial, hasBodyUpdate } from './context.js';
 import { buildUpdateTask } from './handoff.js';
 import { requestUpdate } from './transport.js';
 import { createUpdateController } from './controller.js';
+import { variableModel } from '../shared/model-selection.js';
 import { createUpdaterView } from './view.js';
 import { captureReplyVersion } from '../shared/reply-version.js';
 
@@ -55,7 +56,7 @@ export function initVariableUpdater(stateApi) {
         });
     }
     const controller = createUpdateController({ context: getContext, stateApi, assemble, request: requestUpdate,
-        settings: readSettings, assertAvailable, changed: refresh });
+        settings: () => variableModel('variables2'), assertAvailable, changed: refresh });
     const api = {
         settings: readSettings, saveSettings(value) { saveSettings(value); refresh(); },
         async preview() {

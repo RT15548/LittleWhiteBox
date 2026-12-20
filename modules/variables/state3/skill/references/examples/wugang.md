@@ -61,7 +61,7 @@ The after stage reads the completed conversation to judge whether each person's 
 
 ## Randomness and batch ownership
 
-[prepare](<wugang/variables/scripts/prepare.js>) samples one raw roll for every possible exhibit in a run. It does not compute examination outcomes from the pre-batch state. [The examination function](<wugang/variables/functions/setExhibitState.js>) applies the roll using the state when that action executes, so sealing followed by examination works in the same batch as well as separate batches.
+[prepare](<wugang/variables/scripts/prepare.js>) samples one raw roll for every possible exhibit in a run. It does not compute examination outcomes from the pre-batch state. [The examination function](<wugang/variables/functions/examine.js>) receives only the selected exhibit, its ID and rolls. It applies the roll using the state when that action executes, so sealing followed by examination works in the same batch as well as separate batches.
 
 A correction may change the selected exhibit while reusing the same preparation. Preparing the complete finite set supports that correction without rerolling or treating missing data as failure. Missing or invalid supplied material rejects a trial. The successful examination's conclusion is stored in the case; regenerating prose and restoring a saved reply read that conclusion without drawing again. Explicitly recomputing an edited request is a new settlement, not a restoration.
 

@@ -2,7 +2,6 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ESLint } from 'eslint';
 
 // Type-aware lint needs saved files in the root project, just like newly authored source.
 const fixtureDirectory = fs.mkdtempSync(path.join(import.meta.dirname, 'lint-fixture-'));
@@ -16,9 +15,30 @@ fs.writeFileSync(typedFixture, 'export {};');
 fs.writeFileSync(vueFixture, '<script setup lang="ts"></script><template><div /></template>');
 for (const file of [jsFixture, mjsFixture, cjsFixture]) fs.writeFileSync(file, '');
 
-const eslint = new ESLint();
 const unsafe = 'const view = {}; view.innerHTML = JSON.parse(\'"input"\');';
 const safe = 'const view = {}; view.textContent = JSON.parse(\'"input"\');';
+const consumer = path.join(fixtureDirectory, 'caller.js');
+const page = path.join(fixtureDirectory, 'page.html');
+fs.writeFileSync(path.join(fixtureDirectory, 'api.ts'), 'export async function save() {}');
+fs.writeFileSync(consumer, "import { save } from './api.js'; save();");
+fs.writeFileSync(page, `<script>${unsafe}</script>`);
+
+// Load the root rules after fixture creation. Keep api.ts out of the roots so
+// only the caller's import brings its return type into the program.
+const { selectLintFiles, localESLint, lintFailures } = await import('./lint-local.mjs');
+const selected = selectLintFiles([jsFixture, mjsFixture, cjsFixture, typedFixture, vueFixture, consumer, page]);
+const eslint = localESLint(selected);
+
+// A narrowed run must still reject warnings and dropped promises from imported
+// code, without letting unrelated failures block the selected work.
+test('local lint limits the scope but retains warning and imported Promise checks', async () => {
+    assert.throws(() => selectLintFiles([jsFixture, 'dist']));
+    assert.deepEqual(await lintFailures(eslint, selectLintFiles([jsFixture])), []);
+    const failures = await lintFailures(eslint, selected);
+    assert.deepEqual(new Set(failures.map(result => result.filePath)), new Set([consumer, page]));
+    assert.ok(failures.some(result => result.messages.some(message => message.ruleId === '@typescript-eslint/no-floating-promises')));
+    assert.equal(failures.find(result => result.filePath === page).warningCount, 1);
+});
 
 // Contract: generated/private files stay outside lint, while new authored source
 // is checked (cost: private data exposure or a missing safety check).
