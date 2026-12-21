@@ -97,7 +97,8 @@ import {
 import { attachDrawAgentSettingsSurface } from "../../shared/agent-settings-surface.js";
 import { createSerialImageRequestQueue } from "../../shared/serial-image-request-queue.js";
 import { runSequentialImageBatch } from '../../shared/sequential-image-batch.js';
-import { characterLibraryFromSettings, selectEnabledCharacters } from "../../shared/character-library.js";
+import { selectEnabledCharacters } from "../../shared/character-library.js";
+import { currentCharacterLibrary } from "../../shared/character-library-runtime.js";
 import { markNewGroupsOff, restoreGroupPresetReferences } from "../../shared/character-group-presets.js";
 import {
     findApiPreset,
@@ -113,7 +114,7 @@ import { resolveImageTaskOrientations } from '../../shared/image-orientation.js'
 import { detectPresentCharacters } from "../../shared/present-characters.js";
 import { normalizeNamedTagList } from "../../shared/named-tag-items.js";
 import { joinTags } from "../../shared/character-prompts.js";
-import { resolveAutoLearnCharacter } from "./novel-character-learning.js";
+import { scopedLearning } from "./novel-character-learning.js";
 import {
     mergeAutoLearnOps,
     snapshotAutoLearnFields,
@@ -354,7 +355,7 @@ async function checkBackendPluginStatus({ signal } = {}) {
 }
 
 function holdNovelPlanningReferences(settings, preset, cast) {
-    const knownCharacters = selectEnabledCharacters(characterLibraryFromSettings(settings));
+    const knownCharacters = selectEnabledCharacters(currentCharacterLibrary(settings));
     const eggPreset = settings.easterEggEnabled ? resolveEasterEggPreset(settings) : null;
     const presets = eggPreset && eggPreset.id !== preset?.id ? [preset, eggPreset] : [preset];
     const files = presets.flatMap(item => getPotentialNovelReferenceFiles(cast, {
@@ -1087,6 +1088,7 @@ function normalizeSettings(saved = {}) {
     merged.characterTags = (merged.characterTags || []).map(char => ({
         id: char.id || generateSlotId(),
         enabled: char.enabled !== false,
+        ...(char.cardAvatar ? { cardAvatar: char.cardAvatar } : {}),
         name: char.name || '',
         aliases: char.aliases || [],
         type: char.type || 'girl',
@@ -1594,9 +1596,10 @@ function autoLearnFromTasks(tasks, settings) {
 
     const knownTags = settings.characterTags || [];
     const mode = settings.autoLearnMode || 'new_only';
+    const learning = scopedLearning(currentCharacterLibrary(settings));
 
     for (const [, char] of charMap) {
-        const match = resolveAutoLearnCharacter(char, knownTags);
+        const match = learning.resolve(char, knownTags);
         if (match.action === 'skip') continue;
         const found = match.character;
 
@@ -1900,7 +1903,7 @@ export function createNovelGenerationRecipe({
         resolveForBackend: resolveForBackend === true,
         vibeReferences: Array.isArray(vibeReferences) ? cloneSettingsObject(vibeReferences) : [],
         // 只携带有效启用的角色（分组开着且角色自己开着），后台 500 条上限也按这个数计。
-        knownCharacters: cloneSettingsObject(selectEnabledCharacters(characterLibraryFromSettings(settings))),
+        knownCharacters: cloneSettingsObject(selectEnabledCharacters(currentCharacterLibrary(settings))),
         autoLearnEnabled: settings.autoLearnCharacters === true,
         autoLearnMode: ['new_only', 'auto_update'].includes(settings.autoLearnMode)
             ? settings.autoLearnMode
@@ -2886,23 +2889,23 @@ async function maybeAutoLearnFromTasks(tasks = [], settings = {}) {
         if (!learnResult.ops.length) return;
         // 学习用的是任务开始时的快照；写回时把操作列表合并到保存时最新的角色库，
         // 任务期间用户的整理（分组、移动、复制、删除、导入、启停）原样保留。
-        const mergeOptions = {
-            mode: settings.autoLearnMode || 'new_only',
-            resolve: resolveAutoLearnCharacter,
-            fillExisting: fillExistingCharacterFromCandidate,
+        const merge = draft => {
+            const library = currentCharacterLibrary(draft);
+            const scope = scopedLearning(library);
+            return mergeAutoLearnOps(library, learnResult.ops.filter(scope.accepts), {
+                mode: settings.autoLearnMode || 'new_only',
+                resolve: scope.resolve,
+                fillExisting: fillExistingCharacterFromCandidate,
+            });
         };
-        const probe = mergeAutoLearnOps(
-            characterLibraryFromSettings(getSharedDrawSettings()),
-            learnResult.ops,
-            mergeOptions,
-        );
+        const probe = merge(getSharedDrawSettings());
         if (!probe.changed) return;
         const parts = [];
         if (probe.created.length) parts.push(`新角色: ${probe.created.join(', ')}`);
         if (probe.updated.length) parts.push(`更新: ${probe.updated.join(', ')}`);
         const msg = `已学习 ${parts.join(' | ')}`;
         const ok = await updateSharedSettingsPersistent((draft) => {
-            const merged = mergeAutoLearnOps(characterLibraryFromSettings(draft), learnResult.ops, mergeOptions);
+            const merged = merge(draft);
             if (merged.changed) draft.characterTags = merged.characters;
         }, msg);
         if (ok && overlayCreated && frameReady) observeBackgroundTask(sendInitData(), { source: import.meta.url, operation: 'maybeAutoLearnFromTasks' });
@@ -3022,7 +3025,7 @@ async function buildTextSourceTasks(options, galleryMeta) {
 }
 
 function detectNovelPresentCharacters(text, settings) {
-    return detectPresentCharacters(text, characterLibraryFromSettings(settings), { includeLibraryIdentity: true });
+    return detectPresentCharacters(text, currentCharacterLibrary(settings), { includeLibraryIdentity: true });
 }
 
 async function generateImagesFromText(options = {}) {
@@ -3292,7 +3295,7 @@ async function generateAndInsertImages({
             const vibeReferences = await ensurePresetVibeReady(settings, preset, { signal });
             const possibleReferences = getPotentialNovelReferenceFiles(presentCharacters, {
                 params: preset?.params,
-                knownCharacters: selectEnabledCharacters(characterLibraryFromSettings(settings)),
+                knownCharacters: selectEnabledCharacters(currentCharacterLibrary(settings)),
                 vibeReferences,
                 preferCharacterReference: preset?.vibe?.preferCharacterReference,
             });
@@ -3300,7 +3303,7 @@ async function generateAndInsertImages({
             const easterEggOverride = await buildEasterEggOverride({ settings, preset, signal });
             const eggReferences = easterEggOverride ? getPotentialNovelReferenceFiles(presentCharacters, {
                 ...easterEggOverride,
-                knownCharacters: selectEnabledCharacters(characterLibraryFromSettings(settings)),
+                knownCharacters: selectEnabledCharacters(currentCharacterLibrary(settings)),
             }) : [];
             return await submitProviderDrawRun({
                 ctx,
@@ -3780,7 +3783,7 @@ async function loadContinuityMemoryRecords(ctx, stats = null) {
 }
 
 function allContinuityCharacters() {
-    return expandCharacterForms(selectEnabledCharacters(characterLibraryFromSettings(getRuntimeSettings())));
+    return expandCharacterForms(selectEnabledCharacters(currentCharacterLibrary(getRuntimeSettings())));
 }
 
 // scanned：编辑记忆时刚读过的 { records, scan, characters }（编辑只改聊天元数据，记录仍有效），带上就不用再读一遍。

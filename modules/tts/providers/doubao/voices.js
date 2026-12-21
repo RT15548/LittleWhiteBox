@@ -1,5 +1,6 @@
 import { hasVoiceCredentials, inferResourceIdBySpeaker, isSeed3CloneVoice, SEED3_CLONE_FEE_NOTICE } from './catalog.js';
 import { SEED3_MODEL } from './seed3.js';
+import { normalizeSpeed } from './speed.js';
 
 export const FREE_VOICES = [
     { key: 'female_1',    name: '晓晓',   tag: '温暖百变', gender: 'female' },
@@ -32,7 +33,7 @@ export const getVoiceSource = id => !id || trialIds.has(id) ? 'free' : 'auth';
 
 export function playbackPreferences(config) {
     const volc = config?.volc;
-    return { favorites: volc?.mySpeakers || [], defaultSpeaker: volc?.defaultSpeaker || FREE_DEFAULT_VOICE, speed: volc?.speechRate ?? 1 };
+    return { favorites: volc?.mySpeakers || [], defaultSpeaker: volc?.defaultSpeaker || FREE_DEFAULT_VOICE, speed: normalizeSpeed(volc?.speechRate) };
 }
 
 export function defaultVoiceNotice(settings, id) {

@@ -55,7 +55,9 @@ export async function enqueueMessage({ segments, messageId, batchId, config, pla
     const mixed = hasFree && segments.some(s => s.resolvedSource === 'auth');
     if (mixed) segments = expandMixedSegments(segments);
     updateState({ totalSegments: segments.length, currentSegment: 0, status: 'sending' });
-    const ctx = { ...cache, config, player, signal, buildCacheKey, updateState };
+    const synthesisRate = playbackPreferences(config).speed;
+    const queue = { enqueue: item => player.enqueue({ ...item, synthesisRate }) };
+    const ctx = { ...cache, config, player: queue, signal, buildCacheKey, updateState };
     if (!mixed) {
         const options = { ...ctx, messageId, batchId, segments };
         if (hasFree) return speakMessageFree({ ...options, updateState: updateQueueState });
@@ -74,7 +76,7 @@ export async function enqueueMessage({ segments, messageId, batchId, config, pla
                 config.volc.speechRate, ({ state }) => { if (state === 'cached') updateState({ status: 'cached', cached: true }); }, cache);
             if (signal.aborted) return;
             updateState({ status: 'queued' });
-            player.enqueue({ id: `msg-${messageId}-batch-${batchId}-seg-${index}`, messageId,
+            queue.enqueue({ id: `msg-${messageId}-batch-${batchId}-seg-${index}`, messageId,
                 segmentIndex: index, batchId, audioBlob, text: segment.text });
         } catch (error) {
             if (!signal.aborted) updateState({ status: 'error', error: error.message });

@@ -1,13 +1,14 @@
-import { draftKey, getDraft, hasDraft } from './drafts.js';
+import { playbackKey, getDraft, hasDraft } from './drafts.js';
 import { lyric, sourceKey } from './script.js';
 import { button, el, host, ib, small } from './ui.js';
 
 // Only the focused floor owns playback. Older entries keep a short caption
 // and their draft identity, never a second transport or a chat full of blobs.
-export function createFloorHistory({ base, getConfig, snapshot, transport }, openDrawer) {
+export function createFloorHistory({ base, getConfig, snapshot, transport, inline }, openDrawer) {
     const entries = new Map();
 
     function remove(id) {
+        if (entries.has(id)) inline?.remove(id);
         entries.get(id)?.container?.remove();
         entries.delete(id);
     }
@@ -36,9 +37,10 @@ export function createFloorHistory({ base, getConfig, snapshot, transport }, ope
         if (!current || !getConfig().showFloorButton || getConfig().studio?.mode === 'legacy' ||
             (state?.messageId === id && !state.detached)) return remove(id);
 
-        const key = draftKey(sourceKey(current), current.config);
+        const key = playbackKey(sourceKey(current), current.config);
         const old = entries.get(id);
         if (old?.key === key && old.target === target && !detached) {
+            if (old.rows) inline?.sync(id, old.rows, key);
             if (old.container && target.nextElementSibling !== old.container) target.after(old.container);
             return;
         }
@@ -48,6 +50,8 @@ export function createFloorHistory({ base, getConfig, snapshot, transport }, ope
         const mount = rows => {
             if (entries.get(id) !== entry) return;
             if (!target.isConnected || !rows?.length) return remove(id);
+            entry.rows = rows;
+            inline?.sync(id, rows, key);
             const title = '台词 · ' + rows.length + ' 句';
             entry.container = card(id, key, title, lyric(rows[0].text));
             target.after(entry.container);

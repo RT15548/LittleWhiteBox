@@ -12,7 +12,7 @@ export const models = { fish: fishModels, gemini: geminiModels };
 export const settingsKey = id => id === 'doubao' ? 'volc' : id;
 export const modelFor = (id, config) => config[settingsKey(id)]?.model || models[id]?.[0] || '';
 export const labelOf = id => getTtsProvider(id)?.label || id;
-export const selectedEngine = (config, native) => getTtsProvider(config.studio?.provider)?.id || native;
+export const selectedEngine = config => getTtsProvider(config.studio?.provider)?.id || 'fish';
 const transient = { tryLoadLocalCache: () => null, storeLocalCache() {} };
 const feeNotices = new Set();
 
@@ -22,18 +22,20 @@ export function compile(row, voice, config) {
     const configured = modelFor(provider, config);
     const selected = provider === 'fish' ? resolveFishModel(row, configured) : configured;
     let text = row.text.trim();
-    if (!lyric(text)) throw new Error('请填写台词');
+    if (!lyric(text) && !(row.ambient && provider === 'fish' && ['drama-3', 's3-pro-free'].includes(selected) && text)) throw new Error('请填写台词');
     const options = { speaker: voiceId || '', emotion: row.emotion || '' };
+    // A Japanese voice can intentionally read Chinese. The voice's catalog
+    // language does not override the language of the actual speech.
+    const language = row.spokenLanguage ?? (row.language || voice.language);
     if (provider === 'doubao') {
         text = lyric(text);
         options.emotion = normalizeEmotion(row.emotion);
         if (getVoiceSource(voiceId) !== 'free') {
             if (resourceId) options.resourceId = resourceId;
             if (row.context) options.contextTexts = [row.context];
-            if (row.language || voice.language) options.language = row.language || voice.language;
+            if (language) options.language = language;
         }
     } else {
-        const language = row.language || voice.language;
         if (language) options.language = language;
         if (row.context) options.contextTexts = [row.context];
         if (provider === 'fish' && !scopedFish(selected)) {

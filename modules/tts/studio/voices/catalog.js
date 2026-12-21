@@ -6,18 +6,13 @@ import { recommendedVoices as fishVoices } from '../../providers/fish/catalog.js
 import { searchVoices } from '../../providers/fish/api.js';
 import { catalogRequest, OFFICIAL_URL, resolveApiBase } from '../../providers/fish/protocol.js';
 import { CONNECTIONS } from '../../tts-relay-contract.js';
+import { languageOf } from './languages.js';
+export { languageOf, languages, referenceOf } from './languages.js';
 
 export const engines = TTS_PROVIDER_OPTIONS.filter(p => p.load);
 export const label = id => getTtsProvider(id)?.label || id;
 export const clean = value => typeof value === 'string' ? value.trim() : '';
 export const key = value => clean(value).normalize('NFKC').toLowerCase();
-export const languages = [['', '不限语种'], ['zh', '中文'], ['ja', '日语'], ['en', '英语'], ['ko', '韩语'],
-    ['fr', '法语'], ['de', '德语'], ['es', '西语'], ['pt', '葡语'], ['ru', '俄语']];
-
-export function languageOf(raw) {
-    const name = key(raw).split(/[-_]/)[0];
-    return languages.find(([, title]) => title === name)?.[0] ?? (/^[a-z]{2,3}$/.test(name) ? name : '');
-}
 
 export function asBinding(provider, value) {
     const voiceId = clean(value?.voiceId);
@@ -30,6 +25,8 @@ export function asBinding(provider, value) {
     if (provider === 'fish') {
         if (clean(value.ref)) binding.ref = clean(value.ref);
         if (languageOf(value.language)) binding.language = languageOf(value.language);
+        const cover = coverUrl(value.cover);
+        if (cover) binding.cover = cover;
     }
     return binding;
 }
@@ -68,21 +65,12 @@ export function localCatalog(provider, config) {
     return result;
 }
 
-export function referenceOf(raw) {
-    const value = clean(raw);
-    const match = /^(.+?)\s*#(\d+)$/.exec(value);
-    if (!match) return null;
-    const rank = Number(match[2]);
-    if (!rank || rank > 1000 || !clean(match[1])) throw new Error('请填写角色名和 1 至 1000 的序号，如 芙宁娜#1。');
-    return { query: match[1].trim(), rank };
-}
-
-function coverUrl(raw) {
+export function coverUrl(raw) {
     const path = clean(raw);
-    if (!path) return '';
+    if (!path || path.length > 2048 || /[\\\u0000-\u001F]/.test(path)) return '';
     try {
         const url = new URL(path, 'https://public-platform.r2.fish.audio/');
-        if (url.protocol === 'https:' && url.hostname.endsWith('.fish.audio') && !url.username && !url.password) return url.href;
+        if (url.protocol === 'https:' && url.hostname.endsWith('.fish.audio') && !url.username && !url.password && !url.port) return url.href;
     } catch { return ''; }
     return '';
 }
@@ -109,7 +97,7 @@ export async function findCommunity(query, language, settings = {}, signal, rank
     if (settings.connection === CONNECTIONS.server) {
         if (page !== 1) throw new Error('酒馆转发仅支持前 50 个音色，请使用更精确的角色名。');
         const voices = await searchVoices(filters, requestSignal, settings);
-        return voices.map((v, i) => ({ ...v, voiceId: v.value, rank: i + 1, languages: [] }));
+        return voices.map((v, i) => ({ ...v, voiceId: v.value, rank: i + 1, cover: coverUrl(v.cover), languages: [] }));
     }
     const base = resolveApiBase(settings.baseUrl);
     const url = new URL(catalogRequest(base, filters));

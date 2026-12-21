@@ -9,6 +9,7 @@ import {
     setImageTitleSettingsProvider, startSharedDrawPreviewRuntime, stopSharedDrawPreviewRuntime, toScenePlannerProgress,
 } from '../../shared/draw-common.js';
 import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw-settings.js';
+import { currentCharacterSettings } from '../../shared/character-library-runtime.js';
 import { stripDrawImageSlots } from '../../shared/image-marker-syntax.js';
 import { normalizeMessageSceneSourceText } from '../../shared/scene-source.js';
 import { planChatSceneSelection, selectionPlannerOptions } from '../../shared/scene-selection.js';
@@ -135,7 +136,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
     // Native tags and redraws are not scene-planner output. Preserve their
     // exact placement, and rewrite each complete request before any image job.
     async function runPrepared(input) {
-        const shared = await loadSharedDrawSettings();
+        const shared = currentCharacterSettings(await loadSharedDrawSettings());
         const captured = captureReferenceSettings(provider, input.settings || settings(), shared);
         return withHeldReferences(captured, config => runPreparedWithSettings(input, config));
     }
@@ -198,7 +199,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
         const report = observeFloorImageJob(job, { getCurrentContext: getContext, classifyError,
             onStateChange: onStateChange || ((state, data, id) => panel?.setStateForMessage(id, state, data)) });
         try {
-            const [settings, sharedSettings] = await Promise.all([loadSettings(provider), loadSharedDrawSettings()]);
+            const [settings, sharedSettings] = await Promise.all([loadSettings(provider), loadSharedDrawSettings().then(currentCharacterSettings)]);
             const captured = captureReferenceSettings(provider, settings, sharedSettings);
             return await withHeldReferences(captured, config => planAndSubmit(config, sharedSettings));
         } catch (error) {
@@ -270,7 +271,7 @@ export function createMultimodalChatRuntime(provider, client, { openSettings, cl
         const monitorGeneration = monitors.captureGeneration();
         const signal = options.signal;
         const settings = await loadSettings(provider);
-        const sharedSettings = await loadSharedDrawSettings();
+        const sharedSettings = currentCharacterSettings(await loadSharedDrawSettings());
         const captured = captureReferenceSettings(provider, settings, sharedSettings);
         return withHeldReferences(captured, config => generateTextBatch(options, config, sharedSettings, monitorGeneration, signal));
     }

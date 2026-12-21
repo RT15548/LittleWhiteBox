@@ -1,9 +1,12 @@
-import { asBinding, defaultVoice, engines, key, label, languages } from './catalog.js';
+import { asBinding, defaultVoice, engines, key, label } from './catalog.js';
 import {
-    currentConfig, exportLibrary, importLibrary, readLibrary, updateLibrary, withCharacter, withDefault,
+    characterLanguages, currentConfig, exportLibrary, importLibrary, readLibrary, roleId, updateLibrary, withCharacter, withDefault,
 } from './library.js';
 import { voiceEditor } from './picker.js';
+import { roleEditor } from './role-editor.js';
+import { languages } from './languages.js';
 import { uiFor } from './ui.js';
+import { avatarNode, roleAvatar } from './avatar.js';
 
 function saveFile(document, library) {
     const blob = new Blob([JSON.stringify(exportLibrary(library), null, 2)], { type: 'application/json' });
@@ -19,18 +22,21 @@ function saveFile(document, library) {
 
 export function mountVoices(root, ctx) {
     const ui = uiFor(root, ctx);
-    const { document, el, box, button, hint, field, input, select, toggle, signal, notify } = ui;
+    const { document, el, box, button, hint, input, select, toggle, signal, notify } = ui;
     const shell = box('vc-root');
     const config = () => currentConfig(ctx);
     const library = () => readLibrary(config());
     const save = change => updateLibrary({ ...ctx, signal }, change);
     const closed = new Set();
-    let query = '', cancelPicker;
+    let query = '', cancelPicker, editor;
+    const slot = box('vc-edit-slot');
     root.replaceChildren(shell);
 
     function closeEditor() {
         cancelPicker?.();
         cancelPicker = null;
+        editor = null;
+        slot.replaceChildren();
         display();
     }
     async function persist(change, text = '已保存。') {
@@ -57,43 +63,19 @@ export function mountVoices(root, ctx) {
             hint('用于未绑定角色和旁白。每个引擎可单独设置，保存只影响当前引擎。'), chooser.view, box('vc-actions', reset, submit)));
     }
     function edit(character, group = '') {
+        if (editor?.dirty() && !ui.confirm('放弃未保存的修改并切换角色？')) return;
         cancelPicker?.();
-        const data = library();
-        const original = character || {};
-        const title = input(original.name, '角色姓名');
-        const aliases = input(original.aliases?.join('，'), '多个别名用逗号分隔');
-        const aliasList = () => aliases.value.split(/[,，、]/).map(v => v.trim()).filter(Boolean);
-        const locked = toggle('锁定音色', !!original.locked);
-        const enabled = toggle('启用角色', original.enabled !== false);
-        const groups = select([['', '未分组'], ...data.groups.map(g => [g.name, g.name])],
-            original.group ?? group, '角色分组');
-        const locale = select([['', '跟随台词'], ...languages.slice(1)], original.language || '', '角色语种');
-        let filter = original.language || 'zh';
-        const bindings = { ...original.bindings };
-        const chooser = voiceEditor(ui, ctx, {
-            bindings, start: original.provider || 'fish', getName: () => title.value, getAlias: () => aliasList()[0],
-            getLanguage: () => filter, onLanguage: l => { filter = l; }, allowClear: true,
+        editor = roleEditor(ui, ctx, {
+            character, group, groups: library().groups, persist, close: closeEditor,
         });
-        cancelPicker = chooser.cancel;
-        const submit = button('保存角色', () => {
-            const { provider } = chooser.read();
-            const draft = {
-                name: title.value, aliases: aliasList(), provider, bindings, group: groups.value, language: locale.value,
-                locked: locked.querySelector('input').checked, enabled: enabled.querySelector('input').checked,
-            };
-            return persist(lib => withCharacter(lib, draft, character), '角色音色已保存。');
-        }, 'primary');
-        const controls = box('vc-actions', button('取消', closeEditor), submit);
-        if (character) controls.prepend(button('删除角色', () => {
-            if (!ui.confirm(`删除“${character.name}”的全部音色绑定？已生成的录音会保留。`)) return;
-            return persist(lib => ({ ...lib, characters: lib.characters.filter(c => c.id !== character.id) }), '角色已删除。');
-        }, 'vc-danger'));
-        shell.replaceChildren(box('section vc-panel',
-            box('vc-bar', el('h3', '', character ? '编辑角色' : '添加角色'), button('返回', closeEditor)),
-            box('vc-grid', field('姓名', title), field('别名', aliases), field('分组', groups), field('朗读语种', locale)),
-            box('vc-inline', enabled, locked), hint('选中的引擎用于日常配音，切换后仍保留其他绑定。锁定可防止自动学习或导入覆盖。'),
-            chooser.view, controls));
-        if (!character) title.focus();
+        cancelPicker = editor.cancel;
+        slot.replaceChildren(editor.view);
+        for (const entry of shell.querySelectorAll('.vc-open')) {
+            entry.setAttribute('aria-pressed', String(!!character && entry.dataset.role === roleId(character)));
+        }
+        shell.querySelector('.vc-open[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+        shell.querySelector('.vc-layout')?.scrollIntoView?.({ block: 'start' });
+        if (!character) editor.title.focus();
     }
     function settings(data) {
         const choices = box('vc-defaults');
@@ -111,7 +93,7 @@ export function mountVoices(root, ctx) {
             data.learnGroup || '', '新角色保存到', learnGroup => save(lib => ({ ...lib, learnGroup })));
         return box('section vc-panel', el('h3', '', '默认音色'), choices, box('vc-inline', auto, learn,
             box('vc-learn', hint('新角色保存到'), target)),
-        hint('按姓名、别名匹配。芙宁娜#1 表示社区热度第一名，首次选定后使用保存的 ID。'));
+        hint('按角色名称、别名匹配。芙宁娜#CN_1、芙宁娜#JP_1 分别对应中文、日语热度第一名。'));
     }
     function tools(data) {
         const file = el('input');
@@ -144,38 +126,44 @@ export function mountVoices(root, ctx) {
             if (!name || name === '未分组' || lib.groups.some(g => key(g.name) === key(name))) throw new Error('请填写不重复的分组名称。');
             return { ...lib, groups: [...lib.groups, { name, enabled: true }] };
         }));
-        const reset = button(`清除检索记录（${data.cache.length}）`, () => {
-            if (!ui.confirm('清空检索记录？已绑定角色的音色和已有录音会保留。')) return;
-            return persist(lib => ({ ...lib, cache: [] }), '检索记录已清除。');
+        const count = data.cache.length + (Array.isArray(data.sceneVoices) ? data.sceneVoices.reduce((n, v) => n + (v?.roles?.length || 0), 0) : 0);
+        const reset = button(`清除检索记录（${count}）`, () => {
+            if (!ui.confirm('清空检索记录和各聊天的临时配音？已绑定角色的音色和已有录音会保留。')) return;
+            return persist(lib => ({ ...lib, cache: [], sceneVoices: [] }), '检索记录已清除。');
         });
-        reset.disabled = !data.cache.length;
+        reset.disabled = !count;
         return el('details', 'vc-tools', el('summary', '', '分组与管理'), box('vc-inline', group, create),
             box('vc-inline', file, button('导入角色', () => file.click()), button('导出角色', () => saveFile(document, library())), reset));
     }
     function row(character) {
         const binding = character.bindings[character.provider];
         const name = el('strong', '', character.name);
-        const badges = [label(character.provider), binding?.name, binding?.ref, character.locked && '锁定',
-            character.learned && '已学习', !character.enabled && '停用'].filter(Boolean);
+        const spoken = characterLanguages(character).map(l => languages.find(([code]) => code === l)?.[1] || l).join(' · ');
+        const badges = [character.cardAvatar, spoken, label(character.provider), binding?.name, binding?.ref, character.locked && '锁定',
+            character.learned && '已学习', character.enabled === false && '停用'].filter(Boolean);
         const open = button('', () => edit(character), 'vc-open');
+        open.dataset.role = roleId(character);
         open.append(name, hint(badges.join(' · ')));
         open.title = `编辑 ${character.name}  ${(character.aliases || []).join('、')}`;
-        const listen = button('试听', () => ui.preview(character.provider, binding, character.name, character.aliases?.[0]));
+        const language = characterLanguages(character)[0];
+        const listen = button('试听', () => ui.preview(character.provider, binding, character.name, character.aliases?.[0], language,
+            character.namesByLanguage?.[language]));
         const lock = button(character.locked ? '解锁' : '锁定', () => {
             if (character.locked && !ui.confirm('解除锁定后，导入可以更新此角色。确认解锁？')) return;
             return persist(lib => withCharacter(lib, { ...character, locked: !character.locked }, character));
         }, 'vc-lock');
-        return box('vc-person', open, listen, lock);
+        return box('vc-person', avatarNode(ui, character.name, roleAvatar(character)), open, listen, lock);
     }
     function renderList(list) {
         const data = library();
         const needle = key(query);
-        const filtered = data.characters.filter(c => key([c.name, ...c.aliases, c.group, label(c.provider),
-            ...Object.values(c.bindings).flatMap(v => [v.name, v.ref, v.voiceId])].join(' ')).includes(needle));
+        const filtered = data.characters.filter(c => key([c.name, ...(c.aliases || []), ...Object.values(c.namesByLanguage || {}), c.group, c.cardAvatar, label(c.provider),
+            ...[c.bindings, ...Object.values(c.languageBindings || {})].flatMap(slot =>
+                Object.values(slot).flatMap(v => [v.name, v.ref, v.voiceId]))].join(' ')).includes(needle));
         list.replaceChildren();
         if (!filtered.length) list.append(box('vc-empty', hint(needle ? '没有匹配的角色' : '还没有角色，添加一位或在配音时自动学习。')));
         for (const group of [...data.groups, { name: '', enabled: true }]) {
-            const rows = filtered.filter(item => item.group === group.name);
+            const rows = filtered.filter(item => (item.group || '') === group.name);
             if (!rows.length && (!group.name || needle)) continue;
             const personList = box('vc-people', ...rows.map(row));
             const name = group.name || '未分组';
@@ -214,8 +202,9 @@ export function mountVoices(root, ctx) {
         const list = box('vc-list');
         search.addEventListener('input', () => { query = search.value; renderList(list); });
         const title = box('vc-bar', el('h3', '', '角色列表 · ' + data.characters.length), button('停止试听', () => ctx.stop()));
-        shell.replaceChildren(settings(data), box('section vc-panel', title,
-            box('vc-search', search, button('添加角色', () => edit(null), 'primary')), tools(data), list));
+        const directory = box('section vc-panel vc-directory', title,
+            box('vc-search', search, button('添加角色', () => edit(null), 'primary')), tools(data), list);
+        shell.replaceChildren(settings(data), box('vc-layout', directory, slot));
         renderList(list);
     }
     display();

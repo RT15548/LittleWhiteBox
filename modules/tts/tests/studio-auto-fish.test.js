@@ -18,8 +18,8 @@ test('Agent nominates only strongly justified Fish dialogue, never other engines
         line, { ...line, narration: true }, { ...line, speaker: '店员' },
         { ...line, fishReason: '普通轻笑' }, { ...line, fishReason: null }, { ...line, fishModel: 'foreign' },
         { text: '等等。', provider: 'other', fishOverride: 'drama-3' },
-    ], { ...options, includeNarration: true });
-    assert.deepEqual(rows.map(row => row.fishModel), ['drama-3', 's2-pro', undefined, 's2-pro', 's2-pro', 's2-pro', 's2-pro']);
+    ], { ...options, includeNarration: true, fishAuto: true });
+    assert.deepEqual(rows.map(row => row.fishModel), ['drama-3', 's3-pro-free', undefined, 's3-pro-free', 's3-pro-free', 's3-pro-free', 's3-pro-free']);
     assert.equal(rows[0].fishReason, '失控哭泣');
     assert.equal(rows[1].fishReason, undefined);
     assert.equal(rows[2].provider, 'doubao');
@@ -28,14 +28,14 @@ test('Agent nominates only strongly justified Fish dialogue, never other engines
 });
 
 test('fixed, free and custom connections do not silently request a paid alternative', () => {
-    for (const model of ['s3-pro-free', 's2.1-pro-free', 's3-pro', 'my-local-adapter']) {
+    for (const model of ['s2-pro', 's3-pro-free', 's2.1-pro-free', 's3-pro', 'my-local-adapter']) {
         assert.equal(autoFish(model), false);
         assert.equal(parse([line], { ...options, model })[0].fishModel, undefined);
         assert.doesNotMatch(buildMessages([], { ...options, model })[0].content, /fishReason/);
     }
     assert.equal(parse([line], { ...options, fishAuto: false })[0].fishModel, undefined);
     assert.equal(parse([line], { ...options, model: 's3-pro-free', fishAuto: true })[0].fishModel, 'drama-3');
-    const mixed = { provider: 'gemini', model: 'example', fishModel: 's2-pro', characters: [{ name: '小夏', provider: 'fish' }] };
+    const mixed = { provider: 'gemini', model: 'example', fishModel: 's3-pro-free', fishAuto: true, characters: [{ name: '小夏', provider: 'fish' }] };
     assert.match(buildMessages([], mixed)[0].content, /fishReason/);
     assert.equal(parse([line], mixed)[0].fishModel, 'drama-3');
     assert.equal(parse([{ ...line, speaker: '小雪' }], mixed)[0].fishModel, undefined);

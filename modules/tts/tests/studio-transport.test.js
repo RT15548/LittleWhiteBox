@@ -115,6 +115,46 @@ function setup(t, options = {}) {
     return { transport, owner, audio, prepared, sent, saved, downloads, views, context, message, config, hooks, notifications };
 }
 
+test('manual mode stays between lines; play and next advance without replaying a completed take', async t => {
+    const { transport, audio, sent, config } = setup(t, { pacing: 'manual' });
+    await transport.start(4);
+    await audio.onended();
+    assert.equal(transport.state.status, 'waiting');
+    assert.equal(transport.state.waitRatio, null);
+    assert.equal(sent.length, 1);
+    await transport.start(4);
+    assert.equal(transport.state.index, 1);
+    await audio.onended();
+    await transport.jump(2);
+    assert.equal(transport.state.index, 2);
+    await audio.onended();
+    assert.equal(transport.state.status, 'ended');
+    await transport.start(4);
+    await audio.onended();
+    config.studio.pacing = 'continuous';
+    await transport.updatePacing();
+    assert.equal(transport.state.index, 1);
+    assert.equal(sent.length, 3);
+});
+
+test('reading waits can be skipped or cancelled during a prefetch without replaying that line', async t => {
+    const { transport, audio, message, sent } = setup(t, { pacing: 'auto', prefetch: true, followViewport: false });
+    message.mes = story.replace('</vic><vic>', '</vic>她低下头慢慢走过了这条街道。<vic>');
+    await transport.start(4);
+    await audio.onended();
+    assert.equal(transport.state.status, 'waiting');
+    assert.ok(transport.state.waitRatio > 0);
+    await transport.start(4);
+    assert.equal(transport.state.index, 1);
+    await transport.jump(0);
+    await audio.onended();
+    assert.equal(transport.state.status, 'waiting');
+    transport.stop(true);
+    await new Promise(resolve => setTimeout(resolve, 120));
+    assert.equal(transport.state, null);
+    assert.deepEqual(sent.map(call => call.text), texts.slice(0, 2), 'the abandoned third line never reached synthesis');
+});
+
 test('one play reads the whole mixed reply in order, using clean lyrics and one shared timeline', async t => {
     const { transport, audio, prepared, sent, saved, downloads, views } = setup(t);
     await transport.start(4);

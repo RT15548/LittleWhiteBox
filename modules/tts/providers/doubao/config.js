@@ -1,12 +1,8 @@
 import { getVoiceSource } from './voices.js';
+import { normalizeSpeed } from './speed.js';
 
-export const speedPatch = speechRate => ({ volc: { speechRate } });
-
-export function normalizeSpeed(value) {
-    const num = Number.isFinite(value) ? value : 1.0;
-    if (num >= 0.5 && num <= 2.0) return num;
-    return Math.min(2.0, Math.max(0.5, 1 + num / 100));
-}
+export { normalizeSpeed };
+export const speedPatch = speed => ({ volc: { speechRate: normalizeSpeed(speed) } });
 
 export function normalizeDoubaoSettings(volc) {
     let migrated = Object.hasOwn(volc, 'defaultResourceId');
@@ -21,7 +17,7 @@ export function normalizeDoubaoSettings(volc) {
     volc.disableEmojiFilter = volc.disableEmojiFilter === true;
     volc.enableLanguageDetector = volc.enableLanguageDetector === true;
     volc.explicitLanguage = typeof volc.explicitLanguage === 'string' ? volc.explicitLanguage : '';
-    volc.speechRate = normalizeSpeed(Number.isFinite(volc.speechRate) ? volc.speechRate : 1.0);
+    volc.speechRate = normalizeSpeed(volc.speechRate);
     volc.maxLengthToFilterParenthesis = Number.isFinite(volc.maxLengthToFilterParenthesis) ? volc.maxLengthToFilterParenthesis : 100;
     volc.postProcessPitch = Number.isFinite(volc.postProcessPitch) ? volc.postProcessPitch : 0;
     volc.emotionScale = Math.min(5, Math.max(1, Number.isFinite(volc.emotionScale) ? volc.emotionScale : 5));

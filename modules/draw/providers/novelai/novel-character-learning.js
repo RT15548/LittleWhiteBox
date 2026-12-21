@@ -1,4 +1,5 @@
 import { expandCharacterForms } from '../../shared/character-forms.js';
+import { selectEnabledCharacters } from '../../shared/character-library.js';
 import {
     findCharacterByName,
     findEnabledCharacterByName,
@@ -26,4 +27,22 @@ export function resolveAutoLearnCharacter(candidate, characters = []) {
     // Drawing may omit a type; creating a library entry must not invent one.
     if (!candidate.type) return { action: 'skip', character: null };
     return { action: 'create', character: null };
+}
+
+// An inactive namesake cannot receive another card's appearance, and must
+// not trigger creation of a second, globally enabled copy either.
+export function scopedLearning(library) {
+    const enabled = new Set(selectEnabledCharacters(library).map(c => c.id));
+    const hidden = new Set(library.characters.filter(c => !enabled.has(c.id)).map(c => c.id));
+    function resolve(candidate, characters) {
+        const available = characters.filter(c => !hidden.has(c.id));
+        const named = available.filter(c => findCharacterByName(candidate.name, [c]));
+        if (named.length > 1) return { action: 'skip', character: null };
+        const result = resolveAutoLearnCharacter(candidate, available);
+        if (result.action === 'create' && resolveAutoLearnCharacter(candidate, characters).action !== 'create') {
+            return { action: 'skip', character: null };
+        }
+        return result;
+    }
+    return { resolve, accepts: op => op.kind !== 'update' || enabled.has(op.id) };
 }

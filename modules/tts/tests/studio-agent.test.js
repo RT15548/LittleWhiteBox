@@ -35,7 +35,8 @@ test('one model call, public text only, role aliases and engine-specific acting 
     assert.equal(fetch.mock.callCount(), 1);
     const [url, request] = fetch.mock.calls[0].arguments;
     assert.equal(url, 'https://mock.invalid/v1/chat/completions');
-    const { messages } = JSON.parse(request.body);
+    const { messages, max_tokens: maxTokens } = JSON.parse(request.body);
+    assert.equal(maxTokens, 20000);
     assert.doesNotMatch(messages[1].content, /private-id|隐私|机密|状态栏|草稿|private-fixture-agent-key/);
     assert.match(messages[0].content, /Fish Audio/);
     assert.match(messages[0].content, /Gemini/);
@@ -43,8 +44,9 @@ test('one model call, public text only, role aliases and engine-specific acting 
     assert.equal(JSON.parse(messages[1].content).lines.length, 3);
     assert.equal(result.length, 2);
     assert.deepEqual(result[0], {
-        text: '出[换气]发！', provider: 'fish', speaker: '小雪', language: 'zh', emotion: 'happy',
-        context: '', narration: false, start: source.lastIndexOf('出发！'), end: source.lastIndexOf('出发！') + 3,
+        type: '话语', text: '出[换气]发！', provider: 'fish', speaker: '小雪', language: 'zh', emotion: 'happy', directionSource: 'agent',
+        sourceLanguage: 'zh', spokenLanguage: 'zh', context: '', narration: false,
+        start: source.lastIndexOf('出发！'), end: source.lastIndexOf('出发！') + 3,
     });
     assert.equal(result[1].provider, 'gemini');
     assert.equal(source.slice(result[1].start, result[1].end), 'Hello there!');

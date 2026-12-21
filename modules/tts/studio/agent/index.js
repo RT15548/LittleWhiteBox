@@ -1,7 +1,7 @@
-import { readableLines } from './dialogue.js';
-import { autoFish, fishCues, legacyCues, scopedFish } from '../fish-cues.js';
-import { buildMessages, CUES, defaultTemplate, outputFormat, inlineGuide, modelInstructions, SCRIPT } from './prompts.js';
-import { clearRequests, extractDialogue, fetchModels, newConnection, observeRequests, recentRequests, sharedLibrary } from './runtime.js';
+import { projectDialogue } from './dialogue.js';
+import { autoFish, directionLevel, fishCues, legacyCues, scopedFish } from '../fish-cues.js';
+import { buildMessages, CUES, defaultTemplate, outputFormat, inlineGuide, modelInstructions, promptLabels, readTemplate, SCRIPT, templateFields } from './prompts.js';
+import { clearRequests, DEFAULT_MAX_TOKENS, extractDialogue, fetchModels, newConnection, observeRequests, recentRequests, sharedLibrary } from './runtime.js';
 import { button, dump, editor, field, fold, node, note, panel, row, select, textField } from './editor.js';
 
 export { extractDialogue };
@@ -64,6 +64,7 @@ function connection({ body, settings, item, ctx, signal, report, change }) {
             });
             return;
         }
+        item.maxTokens ??= DEFAULT_MAX_TOKENS;
         const direct = item.provider === 'openai-compatible';
         const url = textField(item, 'baseUrl', { type: 'url', placeholder: direct ? 'https://api.deepseek.com/v1' : '留空使用酒馆连接' });
         const secret = textField(item, 'apiKey', { type: 'password', placeholder: 'API Key' });
@@ -112,15 +113,48 @@ function connection({ body, settings, item, ctx, signal, report, change }) {
     const test = button('试抽取', () => run(async active => {
         info.textContent = '正在抽取示例…';
         const segments = await extractDialogue({
-            source: EXAMPLE, settings: { ...structuredClone(settings), retries: 0 }, provider: ctx.provider, model: ctx.model,
+            source: EXAMPLE, settings: { ...structuredClone(settings), ...ctx.ambienceContext, retries: 0 }, provider: ctx.provider, model: ctx.model,
             fishAuto: ctx.fishAuto, fishModel: ctx.fishModel,
             characters: [], includeNarration: false, signal: active,
         });
         if (active.aborted) return;
-        info.textContent = segments.length ? segments.map(s =>
-            [s.speaker || '未指定', s.fishModel, s.fishReason, s.text].filter(Boolean).join(' · ')).join('\n') : '已连接，未提取到对话。';
+        const direction = { local: '本机补全', agent: 'Agent 演绎', restored: '已补回译文动作' };
+        info.textContent = segments.length ? segments.map(s => s.invalid ||
+            [s.type, s.speaker || '未指定', s.fishModel, s.fishReason, direction[s.directionSource], s.text].filter(Boolean).join(' · ')).join('\n') : '已连接，未提取到对话。';
     }));
-    body.append(field('连接方式', mode), fields, field('酒馆文本预设', preset), named,
+    const languages = select([
+        ['default', '按角色默认音色翻译'],
+        ['context', '按语境切换已绑定音色并翻译'],
+        ['off', '关闭 · 保留原文'],
+    ], settings.languageMode || 'default', value => {
+        settings.languageMode = value;
+        change();
+    });
+    settings.director ??= true;
+    settings.directorStrength = directionLevel(settings.directorStrength);
+    const strength = select([['light', '轻度 · 仅关键动作'], ['normal', '标准 · 主动补气口'], ['strong', '丰富 · 多处表演']],
+        settings.directorStrength, value => { settings.directorStrength = value; change(); });
+    strength.disabled = !settings.director;
+    function toggle(key, label) {
+        const control = node('input', '');
+        control.type = 'checkbox';
+        control.checked = !!settings[key];
+        control.addEventListener('change', () => {
+            settings[key] = control.checked;
+            if (key === 'director') strength.disabled = !control.checked;
+            change();
+        });
+        return node('label', 'tts-agent-check', control, label);
+    }
+    body.append(field('连接方式', mode), fields,
+        field('语言识别与翻译', languages),
+        note('支持中、日、英、韩。角色勾选「忽略翻译」后可用外语音色读原文。原文附译文时只读一次。'),
+        toggle('includeThoughts', '朗读角色心理描写'),
+        toggle('avatarChain', '对话识别头像链'),
+        toggle('director', '声优导演补全'),
+        field('Fish 表演强度', strength),
+        note('按语境补充换气、喘息和气声，保留译文动作。Fish 使用动作标签，豆包和 Gemini 使用表演说明。原文和歌词保持不变。'),
+        field('酒馆文本预设', preset), named,
         note('按启用顺序附加预设文本与助手预填。可在提示词页预览，不自动附加历史聊天。'),
         row(field('重试次数', textField(settings, 'retries', { type: 'number', min: 0, max: 3 })),
             field('超时（秒）', textField(settings, 'timeout', { type: 'number', min: 5, max: 300 }))),
@@ -145,10 +179,10 @@ function diagnostics(body, report) {
         const opened = new Set([...list.querySelectorAll('details[open]')].map(el => el.dataset.at));
         list.replaceChildren();
         for (const record of recentRequests()) {
-            const success = record.count !== undefined;
+            const success = record.count !== undefined && !record.missing;
             if (failed.checked && success) continue;
             const time = new Date(record.at).toLocaleTimeString();
-            const status = success ? `${record.count} 句` : '失败';
+            const status = record.missing ? record.count + ' 句 · ' + record.missing + ' 句待重试' : success ? record.count + ' 句' : '失败';
             const entry = fold(`${time} · ${record.model} · ${status} · ${(record.elapsed / 1000).toFixed(1)}s`);
             entry.dataset.at = String(record.at);
             entry.open = opened.has(entry.dataset.at);
@@ -168,19 +202,20 @@ function diagnostics(body, report) {
     return observeRequests(render);
 }
 
-const labels = { role: '角色与任务', selection: '正文与说话人', performance: '语气与情绪' };
 const providers = [['fish', 'Fish Audio'], ['doubao', '火山豆包'], ['gemini', 'Gemini']];
 function promptView({ body, settings, item, ctx, report, change, append }) {
     const { provider = 'fish', model = '' } = ctx;
+    const runtime = { ...settings, ...ctx.ambienceContext };
+    Object.assign(item, readTemplate(item));
     const preview = dump('');
     const previewBox = fold('预览发送内容', preview);
     function refreshPreview() {
         if (!previewBox.open) return;
         try {
             const source = ctx.source || EXAMPLE;
-            const lines = readableLines(source, ctx.skipRanges ?? ctx.config?.skipRanges);
-            const messages = buildMessages(lines, { ...ctx, settings });
-            preview.textContent = lines.length ? JSON.stringify(messages, null, 2) : '没有可发送的正文。';
+            const { lines, native } = projectDialogue(source, ctx.skipRanges ?? ctx.config?.skipRanges, ctx.characters);
+            const messages = buildMessages(lines, { ...ctx, settings: runtime });
+            preview.textContent = lines.length ? JSON.stringify(messages, null, 2) : native.length ? '已使用原文语音标记，无需发送。' : '没有可发送的正文。';
         } catch (error) {
             preview.textContent = error.message;
         }
@@ -191,12 +226,14 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
     const guide = note('');
     guide.classList.add('tts-agent-guide');
     const automatic = autoFish(provider === 'fish' ? model : ctx.fishModel, ctx.fishAuto);
+    const engines = new Set([provider, ...(ctx.characters || []).map(c => c.provider)]);
+    const activeFields = templateFields(runtime, engines, ctx.includeNarration, automatic);
     const example = dump('');
     function showCues(engine) {
         chips.replaceChildren();
         const active = engine === provider ? model : engine === 'fish' ? ctx.fishModel : '';
         const fish = engine === 'fish';
-        guide.textContent = modelInstructions(engine, active, automatic);
+        guide.textContent = modelInstructions(engine, active, automatic, settings.director !== false, settings.directorStrength);
         example.textContent = inlineGuide(engine, active);
         function chip(tag) {
             return button(tag, () => {
@@ -224,10 +261,11 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
     }
     const enginePicker = select(providers, provider, showCues);
     enginePicker.setAttribute('aria-label', '查看引擎提示');
-    const blocks = panel('抽取规则');
-    for (const [key, title] of Object.entries(labels)) {
-        const input = textField(item, key, { rows: 3 });
+    const blocks = panel('分项提示词', note('各项可独立修改和恢复。关闭的功能不发送对应提示，原文定位、音色绑定和输出校验始终生效。'));
+    for (const [key, title] of Object.entries(promptLabels)) {
+        const input = textField(item, key, { rows: 4 });
         const block = fold(title, input);
+        if (!activeFields.includes(key)) block.insertBefore(note('当前未启用，编辑后将在对应功能开启时生效。'), input);
         if (key === 'performance') {
             performance = input;
             performanceBlock = block;
@@ -259,14 +297,14 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
         if (source.size > 256 * 1024) { report(new Error('模板文件不能超过 256 KB。')); return; }
         source.text().then(text => {
             const imported = JSON.parse(text);
-            const keys = ['name', ...Object.keys(SCRIPT)];
+            const keys = ['name', 'role', 'selection', 'performance'];
             if (!keys.every(key => typeof imported?.[key] === 'string')) throw new Error('请使用语音提示词导出的模板文件。');
-            append(Object.fromEntries(keys.map(key => [key, imported[key]])));
+            append(readTemplate(imported));
         }).catch(report);
     });
     const download = button('导出', () => {
         const link = node('a', '');
-        link.href = URL.createObjectURL(new Blob([JSON.stringify(item, null, 2)], { type: 'application/json' }));
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(readTemplate(item), null, 2)], { type: 'application/json' }));
         link.download = item.name + '.json';
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
@@ -275,7 +313,7 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
         panel('演绎提示', enginePicker, fold('查看本模型的演绎规则和示例', guide), chips,
             note('这些规则已自动生效。点击标签可将它插入上方语气规则，实际请求按角色引擎选择提示。')),
         fold('主对话内联格式', example, copyButton('复制到剪贴板', () => example.textContent, report)),
-        fold('结构化输出格式', dump(outputFormat(automatic && (provider === 'fish' || ctx.characters?.some(c => c.provider === 'fish'))))), previewBox,
+        fold('结构化输出格式', dump(outputFormat(automatic && engines.has('fish'), runtime))), previewBox,
         note(ctx.source ? '预览当前回复与模板草稿，不发送请求。' : '当前没有选中回复，预览使用示例台词。'));
     return diagnostics(body, report);
 }

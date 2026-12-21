@@ -8,6 +8,7 @@
 // 样式见 character-library-ui.css（由宿主页面自行引入）。
 
 import { getCharacterSearchFields } from './character-forms.js';
+import { cardOptions } from './character-card-scope.js';
 import { bindInlineRename } from './inline-rename.js';
 import {
     MAX_IMPORT_FILE_BYTES,
@@ -268,6 +269,7 @@ export function createCharacterLibraryUi(options = {}) {
     /** 当前草稿：表单里的所有字段（含未保存的编辑）+ 卡片所在分组 + 记录的数组顺序。 */
     function getLibrary({ keepEmpty = true } = {}) {
         const groupOf = new Map(cardsIn().map(card => [cardId(card), groupIdOfCard(card)]));
+        const scopes = new Map(cardsIn().map(card => [cardId(card), card.querySelector('.lwb-cl-card-scope')?.value]));
         // 角色自己的锁以卡片上的状态为准（与启用开关一样：DOM 才是草稿的真值），已保存记录里的旧值不会回流。
         const lockedOf = new Map(cardsIn().map(card => [cardId(card), card.dataset?.characterLocked === 'true']));
         const rank = new Map(state.order.map((id, index) => [id, index]));
@@ -276,6 +278,8 @@ export function createCharacterLibraryUi(options = {}) {
                 const id = String(character.id || '');
                 const groupId = groupOf.get(id) || UNGROUPED_ID;
                 const base = withLocked(stripGroupId(character), lockedOf.get(id) === true);
+                if (scopes.get(id)) base.cardAvatar = scopes.get(id);
+                else if (scopes.get(id) === '') delete base.cardAvatar;
                 return {
                     character: groupId ? { ...base, groupId } : base,
                     rank: rank.has(id) ? rank.get(id) : Number.MAX_SAFE_INTEGER,
@@ -550,6 +554,22 @@ export function createCharacterLibraryUi(options = {}) {
     /** 给卡片加上拖拽手柄、选择框与复制按钮（换分组走拖拽、批量“移到”或分组头的“在本组添加”，卡片上不再放分组下拉框）。卡片本身的字段与既有事件不受影响。 */
     function decorateCard(card, character) {
         const id = cardId(card);
+        if (options.listHostCharacters || character?.cardAvatar) {
+            const field = create(document, 'label', { className: 'lwb-cl-card-field', text: '绑定角色卡 · 仅在这张卡或其群聊生效' });
+            const scope = create(document, 'select', { className: 'input lwb-cl-card-scope', attrs: { 'aria-label': '绑定角色卡' } });
+            function populate(all) {
+                const current = character?.cardAvatar || '';
+                const cards = all ? options.listHostCharacters?.() || [] : current ? [{ avatar: current }] : [];
+                const choices = cardOptions(cards, current, all ? options.getActiveAvatars?.() || [] : []);
+                scope.replaceChildren(...choices.map(([value, text]) => create(document, 'option',
+                    { attrs: { value, ...(value === current && { selected: '' }) }, text })));
+            }
+            // Populate lazily, so a large card collection isn't copied into every collapsed form.
+            populate(false);
+            scope.addEventListener('focus', () => populate(true), { once: true });
+            field.appendChild(scope);
+            card.querySelector('.sd-char-card-header')?.after(field);
+        }
         const label = String(character?.name || '').trim() || '新角色';
         const title = card.querySelector('.sd-char-card-title');
         if (title) {

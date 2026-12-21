@@ -1,8 +1,8 @@
 import { TTS_PROVIDER_OPTIONS } from '../../providers/registry.js';
-import { deleteTakes, getRetention, pruneTakes, readReply, readTakes, selectTake, watchPage } from './store.js';
+import { deleteTakes, getRetention, pruneTakes, readReply, readStem, readTakes, selectTake, watchPage } from './store.js';
 import { exportAudio } from './export.js';
 
-export { saveTake, listTakes, getActiveTake, selectTake, pruneTakes, readReply } from './store.js';
+export { saveTake, listTakes, getActiveTake, selectTake, pruneTakes, readReply, readStem } from './store.js';
 export { exportAudio, playbackBlob } from './export.js';
 
 const paths = {
@@ -17,7 +17,7 @@ const sizeText = bytes => bytes < mb ? Math.ceil(bytes / 1024) + ' KB' : (bytes 
 const timeText = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 
-export function mountRecordings(root, { preview, stop, notify, onSelect, getConfig } = {}) {
+export function mountRecordings(root, { preview, stop, notify, onSelect, getConfig, chatKey } = {}) {
     const doc = root.ownerDocument;
     const selected = new Set();
     const state = { query: '', provider: '', chosen: false, sourceId: '', page: 1, pageSize: 15 };
@@ -140,7 +140,15 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
     }
     limits.append('保留天数', age, '上限 MB', capacity, button('应用', applyLimits),
         el('span', 'muted', '0 表示不限。打开录音库或新增录音时，优先清理最早的录音。'));
-    top.append(search, filter, chosen, withLyrics, button('清理规则', showRules));
+    const scope = title(el('select', 'input'), '录音范围');
+    for (const label of ['全部缓存', '当前对话历史']) scope.append(el('option', '', label));
+    scope.onchange = () => {
+        selected.clear();
+        reply.replaceChildren();
+        chosen.hidden = scope.selectedIndex === 1;
+        load({ chatKey: scope.selectedIndex ? chatKey : '', sourceId: '', page: 1 });
+    };
+    top.append(scope, search, filter, chosen, withLyrics, button('清理规则', showRules));
 
     const confirmBox = el('div', 'rec-tools rec-confirm');
     confirmBox.setAttribute('role', 'alert');
@@ -253,17 +261,17 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         player.hidden = true;
         if (stopAudio) stop?.();
     }
-    async function listen(row) {
-        const same = current?.id === row.id;
+    async function listen(row, part) {
+        const same = current?.id === row.id && current.part === part;
         endPreview();
         if (same) return;
-        const session = { id: row.id, events: new AbortController() };
+        const session = { id: row.id, part, events: new AbortController() };
         current = session;
         const { signal } = session.events;
         try {
-            const [take] = await readTakes([row.id]);
+            const blob = part == null ? (await readTakes([row.id]))[0].blob : await readStem(row.id, part);
             if (signal.aborted) return;
-            const audio = await preview(take.blob);
+            const audio = await preview(blob);
             if (signal.aborted) return;
             if (!audio?.addEventListener) throw new Error('未连接试听播放器');
             session.audio = audio;
@@ -278,7 +286,7 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
             for (const type of ['play', 'pause']) audio.addEventListener(type, toggle, { signal });
             for (const type of ['timeupdate', 'durationchange', 'loadedmetadata']) audio.addEventListener(type, refresh, { signal });
             for (const type of ['ended', 'error', 'emptied', 'abort']) audio.addEventListener(type, () => endPreview(false), { signal });
-            track.textContent = row.speaker || row.label || '试听';
+            track.textContent = row.stems?.[part]?.speaker || row.speaker || row.label || '试听';
             player.hidden = false;
             refresh();
             toggle();
@@ -315,7 +323,7 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
             (row.index + 1) + '/' + row.total + ' 段', 'v' + row.version,
             dateFormat.format(row.createdAt), sizeText(row.size),
         ].join(' · '));
-        const detail = el('span', 'muted rec-more', [row.voiceId, row.model, row.type].filter(Boolean).join(' · '));
+        const detail = el('span', 'muted rec-more', [row.category, row.voiceId, row.model, row.type].filter(Boolean).join(' · '));
         info.append(heading, text, meta, detail);
         info.title = '展开台词与音色信息';
         info.setAttribute('aria-expanded', 'false');
@@ -328,6 +336,16 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         }, row.chosen ? 'rec-chosen' : '');
         use.disabled = !!row.chosen;
         actions.append(use);
+        if (row.stems?.length) {
+            const originals = el('details', '');
+            originals.append(el('summary', '', row.stems.length > 1 ? '分声部' : '心理原声'));
+            for (const [i, stem] of row.stems.entries()) {
+                const hear = button('试听 · ' + stem.speaker, () => listen(row, i));
+                hear.title = [stem.text, stem.provider, stem.model, stem.voiceId].join(' · ');
+                originals.append(hear);
+            }
+            actions.append(originals);
+        }
         if (!state.sourceId) actions.append(button('同回复', () => focusReply(row)));
         const name = [row.label || '录音', row.index + 1, 'v' + row.version].join('-');
         actions.append(iconButton('download', '下载此段', () => runExport(() => readTakes([row.id]), 'single', name)),

@@ -60,7 +60,7 @@ function line(row, frames) {
         + '.' + pad(centiseconds % 100) + ']' + text + '\n';
 }
 
-function wavHeader(frames, channels) {
+function wavHeader(frames, channels, rate = sampleRate) {
     const dataSize = frames * channels * 2;
     if (dataSize > 0xffffffff - 36) throw new Error('音频超过 WAV 上限，请改用 ZIP');
     const header = new Uint8Array(44);
@@ -71,8 +71,8 @@ function wavHeader(frames, channels) {
     view.setUint32(16, 16, true);
     view.setUint16(20, 1, true);
     view.setUint16(22, channels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * channels * 2, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * channels * 2, true);
     view.setUint16(32, channels * 2, true);
     view.setUint16(34, 16, true);
     header.set(encoder.encode('data'), 36);
@@ -103,8 +103,8 @@ async function appendPcm(parts, buffer, signal, gain = 1) {
     }
 }
 
-async function finishWav(parts, frames, channels, signal) {
-    const output = [wavHeader(frames, channels)];
+async function finishWav(parts, frames, channels, signal, rate) {
+    const output = [wavHeader(frames, channels, rate)];
     for (const part of parts) {
         signal?.throwIfAborted();
         if (part.channels === channels) output.push(part.blob);
@@ -118,6 +118,12 @@ async function finishWav(parts, frames, channels, signal) {
     return new Blob(output, { type: 'audio/wav' });
 }
 
+export async function encodeWav(buffer, signal, gain = 1) {
+    const parts = [];
+    await appendPcm(parts, buffer, signal, gain);
+    return finishWav(parts, buffer.length, buffer.numberOfChannels, signal, buffer.sampleRate);
+}
+
 // Use the same decoder and gain for listening and WAV export. Keep the
 // provider's compressed original in IndexedDB, never the temporary PCM.
 export async function playbackBlob(blob, signal) {
@@ -129,9 +135,7 @@ export async function playbackBlob(blob, signal) {
         signal?.throwIfAborted();
         const gain = loudnessGain(buffer);
         if (gain === 1) return blob;
-        const parts = [];
-        await appendPcm(parts, buffer, signal, gain);
-        return await finishWav(parts, buffer.length, buffer.numberOfChannels, signal);
+        return await encodeWav(buffer, signal, gain);
     } catch {
         // Media elements may support a codec even if Web Audio cannot decode it.
         signal?.throwIfAborted();

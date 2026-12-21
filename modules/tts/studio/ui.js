@@ -4,10 +4,17 @@ const paths = {
     scene: 'm12 2 2.6 7.4L22 12l-7.4 2.6L12 22l-2.6-7.4L2 12l7.4-2.6Z',
     prompt: 'M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3',
     library: 'M3 5v14m5-16v18m5-18v18m4-16 4 14',
+    delete: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7',
     close: 'm6 6 12 12M6 18 18 6',
     up: 'm6 15 6-6 6 6', down: 'm6 9 6 6 6-6', next: 'M18 5v14M6 5v14l9-7z', prev: 'M6 5v14M18 5v14l-9-7z',
     play: 'M7 4v16l12-8z', pause: 'M8 5v14m8-14v14', stop: 'M6 6h12v12H6z',
     retry: 'M3 4v6h6M3.5 10a9 9 0 1 1 .6 6',
+    loading: 'M20 12a8 8 0 1 1-8-8',
+    radio: 'M4 17a10 10 0 0 1 0-10M8 15a5 5 0 0 1 0-6m8 6a5 5 0 0 0 0-6m4 8a10 10 0 0 0 0-10M10 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0m2 2v7',
+    volume: 'M3 9h4l5-4v14l-5-4H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',
+    mute: 'M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6',
+    back: 'm15 5-7 7 7 7',
+    forward: 'M4 12h16m-6-6 6 6-6 6',
     list: 'M4 6h.5m4 0H21M4 12h.5m4 0H21M4 18h.5m4 0H21',
     edit: 'M4 16 16 4l4 4L8 20H4zm9-9 4 4',
     download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
@@ -53,6 +60,25 @@ export function button(text, action, name, className = '') {
     return b;
 }
 export const ib = (name, text, action, primary = '') => button(text, action, name, 'icon ' + primary);
+
+// This switch controls AI replies, independently of playback pacing or prefetch.
+export function autoReplyButton({ getConfig, setAuto }, className = 'dot') {
+    const dot = button('', async event => {
+        event.stopPropagation();
+        if (!setAuto || dot.disabled) return;
+        dot.disabled = true;
+        try { await setAuto(getConfig().autoSpeak !== true); }
+        finally { dot.disabled = false; dot.paint(); }
+    }, '', className);
+    dot.setAttribute('aria-label', '自动朗读新回复');
+    dot.paint = () => {
+        const auto = getConfig()?.autoSpeak === true;
+        dot.setAttribute('aria-pressed', String(auto));
+        dot.title = auto ? '已开启自动朗读新回复，点击关闭' : '自动分析并朗读新回复，可能产生费用';
+    };
+    dot.paint();
+    return dot;
+}
 export const row = (...children) => el('div', 'row', ...children);
 export const small = text => el('span', 'muted', text);
 export const field = (name, control, hint) => el('label', 'field', name, control, hint ? small(hint) : null);

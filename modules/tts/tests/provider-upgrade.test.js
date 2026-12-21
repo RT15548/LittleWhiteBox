@@ -22,7 +22,7 @@ test('new and upgraded profiles start in Agent mode once and retain later manual
         assert.equal(stored.studio?.mode, mode);
         if (mode) {
             assert.deepEqual(config.studio.agent, agent);
-            assert.equal(config.studio.fishAuto, true);
+            assert.equal(config.studio.fishAuto, false);
         }
         for (const choice of ['agent', 'script', 'local', 'legacy']) {
             const saved = mergeTtsConfig(config, { studio: { ...config.studio, mode: choice } }, provider.settingsKey);
@@ -32,6 +32,24 @@ test('new and upgraded profiles start in Agent mode once and retain later manual
             assert.equal(supportsAutoSpeak(reloaded.config.studio), ['script', 'legacy'].includes(choice));
         }
     }
+});
+
+test('the Fish free baseline is applied once without resetting disabled TTS, bindings or future selections', () => {
+    const saved = { studio: { provider: 'doubao', modeVersion: 1, mode: 'local', fishAuto: true,
+        voices: { characters: [{ name: '莉莉', provider: 'gemini' }] } },
+    fish: { apiKey: 'test', model: 's2-pro' }, showFloatingButton: false };
+    const { config } = readTtsConfig(saved, provider);
+    assert.equal(config.fish.model, 's3-pro-free');
+    assert.equal(config.fish.apiKey, 'test');
+    assert.equal(config.studio.provider, 'fish');
+    assert.equal(config.studio.mode, 'local');
+    assert.equal(config.studio.fishAuto, false);
+    assert.equal(config.showFloatingButton, false);
+    assert.deepEqual(config.studio.voices, saved.studio.voices);
+    config.fish.model = 's3-pro';
+    config.studio.fishAuto = true;
+    config.studio.provider = 'gemini';
+    assert.deepEqual(readTtsConfig(config, provider), { config, migrated: false });
 });
 
 test('missing or invalid modes share only Agent drafts and cannot start automatic synthesis', () => {

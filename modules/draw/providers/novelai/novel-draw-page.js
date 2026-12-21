@@ -3,6 +3,7 @@ import { isNovelV45Model } from './novel-model-capabilities.js';
 import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_SAVE_ACK_MS } from './character-reference-files.js';
 import { createCharacterReferenceEditor } from '../../shared/character-reference-editor.js';
 import { setCharacterReference } from '../../shared/character-reference.js';
+import { cardOptions } from '../../shared/character-card-scope.js';
 import { GALLERY_JPEG_COPY } from '../../shared/gallery-image-codec.js';
 import { DOMPurify } from '../../../../../../../../lib.js';
 import { createGalleryImageWindow } from '../../shared/gallery-image-window.js';
@@ -645,11 +646,6 @@ function normalizeCharType(type) {
     return knownTypes.has(type) ? type : 'custom';
 }
 
-// 有效启用 = 所在分组是开的 且 角色自己 enabled !== false（模块未加载时只看角色自己）。
-function isCharacterEffectivelyEnabled(char, library = getCharacterLibrary()) {
-    return CL ? CL.isCharacterEffectivelyEnabled(library, char) : char.enabled !== false;
-}
-
 // 角色所在分组是否关闭（未分组、分组不存在都算开）。
 function isCharacterGroupClosed(char, library = getCharacterLibrary()) {
     return CL ? !CL.isGroupEnabled(library, char.groupId || '') : false;
@@ -682,6 +678,8 @@ function getFilteredCharacters(chars = []) {
     const typeFilter = charFilters.type || 'all';
     const statusFilter = charFilters.status || 'all';
     const library = getCharacterLibrary();
+    const enabledIds = CL && ['enabled', 'disabled'].includes(statusFilter)
+        ? new Set(CL.selectEnabledCharacters(library).map(c => c.id)) : null;
 
     return chars.filter(char => {
         // 多形态角色：搜索覆盖每个形态的名称与内容，类型 / 状态筛选按形态汇总（没有额外形态时就是角色自己的字段）。
@@ -689,6 +687,7 @@ function getFilteredCharacters(chars = []) {
         if (query) {
             const haystack = [
                 char.name,
+                char.cardAvatar,
                 ...(char.aliases || []),
                 ...forms.flatMap(form => [
                     form.name,
@@ -715,8 +714,9 @@ function getFilteredCharacters(chars = []) {
         if (statusFilter === 'danbooru' && !forms.some(form => !!form.danbooruTag)) return false;
         if (statusFilter === 'negative' && !forms.some(form => !!form.negativeTags)) return false;
         // “已启用”= 有效启用；“已停用”= 自己关了或所在分组关了。
-        if (statusFilter === 'enabled' && !isCharacterEffectivelyEnabled(char, library)) return false;
-        if (statusFilter === 'disabled' && isCharacterEffectivelyEnabled(char, library)) return false;
+        const enabled = enabledIds ? enabledIds.has(char.id) : char.enabled !== false;
+        if (statusFilter === 'enabled' && !enabled) return false;
+        if (statusFilter === 'disabled' && enabled) return false;
 
         return true;
     });
@@ -801,7 +801,7 @@ function charFiltersActive() {
 }
 
 function getCharacterLibrary() {
-    return { characters: state.characterTags || [], groups: state.characterGroups || [] };
+    return { characters: state.characterTags || [], groups: state.characterGroups || [], activeAvatars: state.activeAvatars };
 }
 
 // 已保存的角色：不含还没点“保存”的空白草稿。持久化、撤销快照、指纹、导出都只看这一份。
@@ -1899,6 +1899,7 @@ function readEditingDraft() {
         id: editingCharId,
         name: value('.char-edit-name'),
         aliases: value('.char-edit-aliases'),
+        cardAvatar: value('.char-edit-card'),
     };
     // 多形态布局：每个形态卡片读成一个编辑模型（折叠 / 展开状态一并带上，重绘后恢复）。
     const forms = collectFormModels(card, { keepEmpty: true, withUiState: true });
@@ -2143,6 +2144,9 @@ function renderCharList({ keepDraft = false } = {}) {
             const draft = editingDraft && editingDraft.id === c.id ? editingDraft : null;
             const formName = draft ? draft.name : (c.name || '');
             const formAliases = draft ? draft.aliases : (c.aliases || []).join(', ');
+            const selectedCard = draft?.cardAvatar ?? c.cardAvatar ?? '';
+            const bindingOptions = cardOptions(state.hostCharacters || [], selectedCard, state.activeAvatars)
+                .map(([value, title]) => `<option value="${escapeHtml(value)}"${selectedCard === value ? ' selected' : ''}>${escapeHtml(title)}</option>`).join('');
             const isMulti = draft ? draft.multi === true : hasMultipleForms(c);
             const sectionCtx = { charId: c.id, escapeHtml, danbooruEnabled: !!state.danbooruLocalDB };
             const nameHtml = `
@@ -2192,6 +2196,10 @@ function renderCharList({ keepDraft = false } = {}) {
                     ${nameRowHtml}
                     <div data-reference-editor></div>
                     ${aliasesHtml}
+                    <div class="form-group">
+                        <label class="form-label">绑定角色卡 · 仅在这张卡或其群聊生效</label>
+                        <select class="input char-edit-card" aria-label="绑定角色卡">${bindingOptions}</select>
+                    </div>
                     ${formsHtml}
                     ${renderCharacterEditorNote()}
                 </div>

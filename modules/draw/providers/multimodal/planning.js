@@ -4,6 +4,7 @@ import { prepareChatSceneSelection } from '../../shared/scene-selection.js';
 import { detectPresentCharacters, DEFAULT_MESSAGE_FILTER_RULES, toScenePlannerProgress } from '../../shared/draw-common.js';
 import { characterLibraryFromSettings } from '../../shared/character-library.js';
 import { getSharedDrawSettings, loadSharedDrawSettings } from '../../shared/draw-settings.js';
+import { currentCharacterSettings } from '../../shared/character-library-runtime.js';
 import { WorldbookProcessor } from '../../shared/worldbook-processor.js';
 import { resolveEffectiveMaxImages } from '../../shared/max-images-override.js';
 import { getActiveParamsPreset } from './settings-model.js';
@@ -18,7 +19,7 @@ const plannerRetry = shared => ({ maxRetries: shared.plannerMaxRetries });
 
 export async function buildPlannerOptions(provider, { message, settings, sharedSettings, signal, onStateChange,
     useWorldbook = true, stripImageMarkers = true, selection, ...input }) {
-    const shared = sharedSettings || await loadSharedDrawSettings();
+    const shared = currentCharacterSettings(sharedSettings || await loadSharedDrawSettings());
     const filterRules = shared.messageFilterRules?.length ? shared.messageFilterRules : DEFAULT_MESSAGE_FILTER_RULES;
     const selected = selection && prepareChatSceneSelection(message.mes, selection, filterRules);
     const text = stripImageMarkers ? normalizeMessageSceneSourceText(message.mes) : String(message.mes || '');
@@ -45,7 +46,7 @@ function directPlannerOptions(provider, input, settings, presentCharacters) {
 }
 
 export function previewDirectInput(provider, input, settings, options = {}) {
-    const shared = getSharedDrawSettings();
+    const shared = currentCharacterSettings(getSharedDrawSettings());
     const roster = directCharacterRoster(input, shared);
     const config = captureReferenceSettings(provider, settings, shared, roster);
     return buildScenePlannerTask({ ...directPlannerOptions(provider, input, config, roster), ...options, preview: true });
@@ -62,7 +63,7 @@ export async function planDirectInput(provider, input, settings, { signal, onSta
     plan = generateAndParseScenePlan } = {}) {
     validateMultimodalInput(provider, input);
     signal?.throwIfAborted();
-    const shared = await loadSharedDrawSettings();
+    const shared = currentCharacterSettings(await loadSharedDrawSettings());
     signal?.throwIfAborted();
     onStateChange?.('llm', toScenePlannerProgress());
     const { request, roster } = savedCharacters?.length

@@ -1,14 +1,36 @@
 import { digest, sourceKey, speechSource } from './script.js';
 import { readingMode } from '../tts-config.js';
+import { defaultLanguage } from './voices/languages.js';
 
-// Independent of message.mes. Only extracted lines and manual corrections leave memory.
+// An adopted performance survives voice, prompt and engine changes. Explicit
+// regeneration replaces the script. Keep the old fingerprint for migration.
+export function playbackKey(source, config) {
+    const mode = readingMode(config.studio);
+    const skip = config.skipRanges?.length ? config.skipRanges : null;
+    const read = mode !== 'agent' && config.readRangesEnabled ? config.readRanges : null;
+    return 'v2/' + mode + '/' + source + (skip || read ? '/' + digest([skip, read]) : '');
+}
 export function draftKey(sourceId, config) {
-    const { provider, includeNarration, agent } = config.studio || {};
+    const { provider, includeNarration, agent, voices } = config.studio || {};
     const mode = readingMode(config.studio);
     const api = agent?.apiPresets?.[agent.apiIndex ?? 0];
-    return digest([sourceId, mode, includeNarration === true, config.skipRanges,
-        mode === 'agent' ? [provider, agent?.templates?.[agent.templateIndex ?? 0], agent?.tavern, agent?.tavernName, api?.name, api?.model, api?.provider, api?.sharedName]
-            : [config.readRangesEnabled, config.readRanges]]);
+    const options = mode === 'agent'
+        ? [provider, agent?.templates?.[agent.templateIndex ?? 0], agent?.tavern, agent?.tavernName, api?.name, api?.model, api?.provider, api?.sharedName]
+        : [config.readRangesEnabled, config.readRanges];
+    if (mode === 'agent') {
+        // Auto-learning a search result is part of playback, not a user edit.
+        // Do not invalidate the active script midway through the first line.
+        const languages = (voices?.characters || []).filter(c => !c.learned && c.enabled !== false &&
+            !voices.groups?.some(g => g.name === c.group && g.enabled === false) &&
+            (defaultLanguage(c) || c.ignoreTranslation || Object.keys(c.languageBindings || {}).length))
+            .map(c => [c.name, c.aliases, defaultLanguage(c), !!c.ignoreTranslation,
+                Object.keys(c.languageBindings || {}).filter(code => c.languageBindings[code]?.[c.provider]?.voiceId).sort()]);
+        const policy = agent?.languageMode || 'default';
+        if (languages.length || policy !== 'default' || agent?.includeThoughts) {
+            options.push(policy, !!agent?.includeThoughts, languages);
+        }
+    }
+    return digest([sourceId, mode, includeNarration === true, config.skipRanges, options]);
 }
 
 function transaction(mode, run) {
@@ -40,9 +62,14 @@ function priorKeys(current, id) {
     const clean = speechSource(original);
     // The unmodified pre-Draw reply and the literal pre-upgrade reply are
     // both possible owners of an existing recording. Prefer the former.
-    return [...new Set([clean, original])].map(source => ({
-        source, key: draftKey(sourceKey(current, source), current.config),
-    })).filter(item => item.key !== id);
+    const { config } = current;
+    const candidates = [config];
+    if (config.studio?.fishDefaultsApplied && config.studio.provider === 'fish' && readingMode(config.studio) === 'agent') {
+        candidates.push({ ...config, studio: { ...config.studio, provider: undefined } });
+    }
+    return [...new Set([undefined, clean, original])].flatMap(source => candidates.map(candidate => ({
+        source: source ?? clean, key: draftKey(sourceKey(current, source), candidate),
+    }))).filter(item => item.key !== id);
 }
 
 export async function getDraft(id, current) {
@@ -51,7 +78,7 @@ export async function getDraft(id, current) {
     if (found) return found;
     // Pre-upgrade drafts made AFTER Draw ran were indexed by the literal
     // message, including slot IDs. Keep the old recording/version group.
-    if (original !== current?.message?.mes || !current || draftKey(sourceKey(current), current.config) !== id) return;
+    if (original !== current?.message?.mes || !current || (playbackKey(sourceKey(current), current.config) !== id && draftKey(sourceKey(current), current.config) !== id)) return;
     for (const { source, key } of priorKeys(current, id)) {
         const old = await transaction('readonly', store => store.get(key));
         if (!old?.rows?.length) continue;
@@ -69,7 +96,7 @@ export async function hasDraft(id, current) {
     knownDrafts ??= transaction('readonly', store => store.getAllKeys()).then(ids => new Set(ids))
         .finally(() => { knownDrafts = null; });
     const ids = await knownDrafts;
-    return ids.has(id) || priorKeys(current, id).some(item => ids.has(item.key));
+    return ids.has(id) || ids.size > 0 && priorKeys(current, id).some(item => ids.has(item.key));
 }
 export function putDraft(id, rows, sourceId) {
     return transaction('readwrite', store => {

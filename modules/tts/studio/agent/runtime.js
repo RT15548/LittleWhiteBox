@@ -1,9 +1,10 @@
-import { parseDialogue, readableLines } from './dialogue.js';
+import { parseDialogue, projectDialogue } from './dialogue.js';
 import { buildMessages } from './prompts.js';
 
+export const DEFAULT_MAX_TOKENS = 20000;
 export const newConnection = () => ({
     name: '配音助手', provider: 'openai-compatible', baseUrl: '', apiKey: '', model: '',
-    temperature: 0.3, maxTokens: 4096,
+    temperature: 0.3, maxTokens: DEFAULT_MAX_TOKENS,
 });
 export const selectedConnection = settings => settings.apiPresets?.[settings.apiIndex ?? 0] ?? newConnection();
 const clamp = (value, low, high, fallback) => Number.isFinite(value) ? Math.min(high, Math.max(low, Math.round(value))) : fallback;
@@ -30,7 +31,8 @@ async function resolveConnection(settings, listing = false) {
             }
         }
         config = resolveActiveProviderConfig({
-            presets: { tts: { ...preset, baseUrl: preset.baseUrl.trim(), model: preset.model.trim() } },
+            presets: { tts: { ...preset, baseUrl: preset.baseUrl.trim(), model: preset.model.trim(),
+                maxTokens: preset.maxTokens ?? DEFAULT_MAX_TOKENS } },
             currentPresetName: 'tts',
         });
     }
@@ -127,10 +129,29 @@ async function request(adapter, config, messages, signal) {
 }
 
 export async function extractDialogue(options) {
-    const { source, settings = {}, signal, skipRanges } = options;
+    const { source, settings = {}, signal, skipRanges, retryLines } = options;
     signal?.throwIfAborted();
-    const lines = readableLines(source, skipRanges);
-    if (!lines.length) return [];
+    const project = projectDialogue(source, skipRanges, options.characters);
+    const lines = retryLines ? project.lines.filter(row => retryLines.includes(row.line)) : project.lines;
+    const native = retryLines ? [] : project.native;
+    if (!lines.length) return native;
+    let segments;
+    try {
+        segments = await requestLines(lines, options, settings, signal);
+    } catch (error) {
+        signal?.throwIfAborted();
+        if (!native.length || error.name === 'AbortError') throw error;
+        // A disconnected Agent must not suppress user-authored native lines.
+        segments = lines.map(line => ({
+            type: '话语', invalid: error.message, retryLine: line.line, text: '',
+            start: line.offsets[0], end: line.offsets.at(-1) + 1,
+        }));
+        options.onIssues?.(segments);
+    }
+    return [...native, ...segments].sort((a, b) => a.start - b.start);
+}
+
+async function requestLines(lines, options, settings, signal) {
     const messages = buildMessages(lines, options);
     const config = await resolveConnection(settings);
     const { createAgentAdapter } = await import('../../../agent-core/provider-config.js');
@@ -148,8 +169,24 @@ export async function extractDialogue(options) {
             try {
                 const raw = await request(adapter, config, messages, signal);
                 turn.response = redact(raw, config.apiKey);
-                const segments = parseDialogue(raw, lines, options);
-                record.count = segments.length;
+                let names;
+                const segments = parseDialogue(raw, lines, { ...options, recover: true, onNames: entries => { names = entries; } });
+                if (names && options.learnNames) {
+                    signal?.throwIfAborted();
+                    try {
+                        await options.learnNames(names);
+                    } catch {
+                        // A failed preference write must not trigger another paid request.
+                        turn.error = '自动译名未能保存，已保留本次朗读。';
+                    }
+                    signal?.throwIfAborted();
+                }
+                const issues = segments.filter(row => row.invalid);
+                if (issues.length) {
+                    turn.error = [turn.error, ...issues.map(row => row.invalid)].filter(Boolean).join('\n');
+                    record.missing = issues.length;
+                }
+                record.count = segments.length - issues.length;
                 record.result = redact(JSON.stringify(segments, null, 2), config.apiKey);
                 return segments;
             } catch (error) {

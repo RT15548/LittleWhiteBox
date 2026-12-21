@@ -4,6 +4,7 @@
  */
 
 import { registerToToolbar, removeFromToolbar } from '../../widgets/message-toolbar.js';
+import { autoReplyButton, icon } from './studio/ui.js';
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 常量
@@ -37,6 +38,8 @@ let saveConfigFn = null;
 let selectVoiceFn = null;
 let setSpeedFn = null;
 let openSettingsFn = null;
+let openQuickFn = null;
+let setAutoFn = null;
 let clearQueueFn = null;
 let getLastAIMessageIdFn = null;
 let speakMessageFn = null;
@@ -49,6 +52,8 @@ export function setPanelConfigHandlers(handlers) {
     selectVoiceFn = handlers.selectVoice;
     setSpeedFn = handlers.setSpeed;
     openSettingsFn = handlers.openSettings;
+    openQuickFn = handlers.openQuick;
+    setAutoFn = handlers.setAuto;
     clearQueueFn = handlers.clearQueue;
     getLastAIMessageIdFn = handlers.getLastAIMessageId;
     speakMessageFn = handlers.speakMessage;
@@ -62,6 +67,8 @@ export function clearPanelConfigHandlers() {
     selectVoiceFn = null;
     setSpeedFn = null;
     openSettingsFn = null;
+    openQuickFn = null;
+    setAutoFn = null;
     clearQueueFn = null;
     getLastAIMessageIdFn = null;
     speakMessageFn = null;
@@ -544,6 +551,51 @@ const STYLES = `
 .xb-tts-floating-global .xb-tts-btn.expand-btn { transform: rotate(180deg); }
 .xb-tts-floating-global.expanded .xb-tts-btn.expand-btn { transform: rotate(0deg); }
 
+/* Share Draw's toolbar footprint and dark tokens even with a light ST theme. */
+.xb-tts-panel[data-message-id] {
+    --bg:var(--draw-dark-bg-secondary,#1c1f2a);
+    --bg-hover:var(--draw-dark-bg-tertiary,#242834);
+    --border:var(--draw-dark-border,#b8b2a626);
+    --border-hover:var(--draw-dark-border-focus,#8fb4bd);
+    --text:var(--draw-dark-text-primary,#d4d0c8);
+    --text-dim:var(--draw-dark-text-muted,#858894);
+    --success:var(--draw-dark-success,#96b8b2);
+    --error:var(--draw-dark-danger,#d88490);
+}
+.xb-tts-panel[data-message-id] .xb-tts-capsule {
+    box-sizing:border-box;width:74px;height:34px;padding:0;gap:0;overflow:hidden;
+}
+.xb-tts-panel[data-message-id] .xb-tts-btn {
+    display:flex;height:100%;padding:0;border-radius:17px;opacity:1;
+}
+.xb-tts-panel[data-message-id] .play-btn {flex:1}
+.xb-tts-panel[data-message-id] .play-btn svg {width:16px;height:16px}
+.xb-tts-panel[data-message-id] .play-btn[data-icon=play] svg {fill:currentColor}
+.xb-tts-panel[data-message-id] .expand-btn svg {width:14px;height:14px}
+.xb-tts-panel[data-message-id] .expand-btn[aria-expanded=true] svg {transform:rotate(180deg)}
+.xb-tts-panel[data-message-id] .xb-tts-sep {margin:0}
+.xb-tts-panel[data-message-id] .xb-tts-auto-dot {
+    position:relative;display:grid;place-items:start center;flex:none;width:18px;height:100%;padding:6px 0 0;
+    top:auto;right:auto;background:transparent;border:0;border-radius:8px;cursor:pointer;
+    opacity:1;transform:none;box-shadow:none;touch-action:manipulation;
+}
+.xb-tts-panel[data-message-id] .xb-tts-auto-dot::before {
+    content:"";display:block;width:6px;height:6px;border-radius:50%;background:#cdced2;
+}
+.xb-tts-panel[data-message-id] .xb-tts-auto-dot[aria-pressed=true]::before {background:#53d997;box-shadow:0 0 5px #4fe59555}
+.xb-tts-panel[data-message-id] .xb-tts-auto-dot:hover {background:#ffffff10}
+.xb-tts-panel[data-message-id] :is(.xb-tts-info,.xb-tts-loading) {display:none}
+.xb-tts-panel[data-message-id]:is([data-status=playing],[data-status=waiting]) .xb-tts-capsule {border-color:var(--success)}
+.xb-tts-panel[data-message-id]:is([data-status=sending],[data-status=queued]) .xb-tts-capsule {
+    border-color:var(--draw-dark-warning,#c4ad84);
+}
+.xb-tts-panel[data-message-id]:is([data-status=sending],[data-status=queued]) .play-btn svg {
+    animation:xb-tts-spin 1s linear infinite;
+}
+.xb-tts-panel[data-message-id] .xb-tts-capsule:has(.stop-btn:not([style*="none"])) {width:98px}
+.xb-tts-panel[data-message-id] .xb-tts-progress {bottom:0;left:14px;right:14px}
+.xb-tts-panel[data-message-id] .xb-tts-progress-inner {background:var(--success)}
+
 .xb-tts-tag {
     display: inline-flex;
     align-items: center;
@@ -724,11 +776,26 @@ function createCapsuleElement(mode) {
     const playBtn = document.createElement('button');
     playBtn.className = 'xb-tts-btn play-btn';
     playBtn.title = PLAY_LABEL;
-    playBtn.textContent = '▶';
-    const autoDot = document.createElement('span');
-    autoDot.className = 'xb-tts-auto-dot';
-    playBtn.appendChild(autoDot);
+    if (mode === 'floor') {
+        playBtn.dataset.icon = 'play';
+        playBtn.setAttribute('aria-label', '播放本楼');
+        playBtn.append(icon('play'));
+    } else playBtn.textContent = '▶';
     capsule.appendChild(playBtn);
+    if (mode === 'floor') {
+        capsule.append(autoReplyButton({
+            getConfig: () => getConfigFn?.() || {},
+            async setAuto(enabled) {
+                if (setAutoFn && getConfigFn?.()?.studio) await setAutoFn(enabled);
+                else await saveConfigFn?.({ autoSpeak: enabled });
+                updateAutoSpeakAll();
+            },
+        }, 'xb-tts-auto-dot'));
+    } else {
+        const autoDot = document.createElement('span');
+        autoDot.className = 'xb-tts-auto-dot';
+        playBtn.appendChild(autoDot);
+    }
 
     const info = document.createElement('div');
     info.className = 'xb-tts-info';
@@ -757,7 +824,11 @@ function createCapsuleElement(mode) {
     const expandBtn = document.createElement('button');
     expandBtn.className = 'xb-tts-btn expand-btn';
     expandBtn.title = '设置';
-    expandBtn.textContent = mode === 'floating' ? '▲' : '▼';
+    if (mode === 'floor') {
+        expandBtn.setAttribute('aria-label', '朗读快捷设置');
+        expandBtn.setAttribute('aria-expanded', 'false');
+        expandBtn.append(icon('down'));
+    } else expandBtn.textContent = '▲';
     capsule.appendChild(expandBtn);
 
     const progress = document.createElement('div');
@@ -815,6 +886,7 @@ function cachePanelDOM(el) {
         speedVal: el.querySelector('.speed-val'),
         usageText: el.querySelector('.xb-tts-usage'),
         autoToggle: el.querySelector('.xb-tts-auto-toggle'),
+        autoDot: el.querySelector('.xb-tts-auto-dot'),
         expandBtn: el.querySelector('.expand-btn'),
         settingsBtn: el.querySelector('.settings-btn'),
     };
@@ -892,7 +964,7 @@ function bindProgressEvents($cache, getMessageId) {
 function createFloorPanel(messageId) {
     const config = getConfigFn?.() || {};
     const currentSpeed = config?.speed || 1.0;
-    const isAutoSpeak = config?.autoSpeak !== false;
+    const isAutoSpeak = config.autoSpeak === true;
 
     const div = createPanelElement(currentSpeed, isAutoSpeak, 'floor');
     div.dataset.messageId = messageId;
@@ -916,7 +988,8 @@ function bindFloorPanelEvents(panelData, onPlay) {
     $cache.expandBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
         if (getConfigFn?.()?.studio) {
-            openSettingsFn?.();
+            if (openQuickFn) openQuickFn($cache.expandBtn, messageId);
+            else openSettingsFn?.();
             return;
         }
         el.classList.toggle('expanded');
@@ -1211,6 +1284,10 @@ function updatePanelStateCore($cache, el, state) {
             statusText = hasQueue ? `${current}/${total}` : '暂停';
             showStop = true;
             break;
+        case 'waiting':
+            statusText = '下一句';
+            showStop = true;
+            break;
         case 'ended':
             statusText = '完成';
             playIcon = '↻';
@@ -1227,7 +1304,20 @@ function updatePanelStateCore($cache, el, state) {
             break;
     }
 
-    if ($cache.playBtn) {
+    if ($cache.playBtn && el.hasAttribute('data-message-id')) {
+        const [glyph, label] = ({
+            playing: ['pause', '暂停本楼'], paused: ['play', '继续播放'], waiting: ['play', '立即播放下一句'],
+            sending: ['loading', '取消合成'], queued: ['loading', '取消排队'], error: ['retry', '重试本楼'],
+            ended: ['retry', '重新播放本楼'], blocked: ['play', '继续播放'],
+        })[status] || ['play', '播放本楼'];
+        const play = $cache.playBtn;
+        if (play.dataset.icon !== glyph) {
+            play.dataset.icon = glyph;
+            play.querySelector('svg')?.replaceWith(icon(glyph));
+        }
+        play.setAttribute('aria-label', label);
+        play.title = [label, hasQueue && current && current + '/' + total, state.error].filter(Boolean).join(' · ');
+    } else if ($cache.playBtn) {
         $cache.playBtn.toggleAttribute('data-retry', retry);
         $cache.playBtn.title = retry ? [RETRY_LABEL, state.error].filter(Boolean).join('：') : PLAY_LABEL;
         const existingDot = $cache.playBtn.querySelector('.xb-tts-auto-dot');
@@ -1243,7 +1333,7 @@ function updatePanelStateCore($cache, el, state) {
 
     if ($cache.statusText) $cache.statusText.textContent = statusText;
     if ($cache.badge && hasQueue && current > 0) $cache.badge.textContent = `${current}/${total}`;
-    if ($cache.stopBtn) $cache.stopBtn.style.display = showStop ? '' : 'none';
+    if ($cache.stopBtn) $cache.stopBtn.style.display = showStop && !getConfigFn?.()?.studio ? '' : 'none';
 
     const duration = Number(state.duration) || 0;
     const progress = Math.max(0, Math.min(duration, Number(state.progress) || 0));
@@ -1278,12 +1368,13 @@ function updatePanelStateCore($cache, el, state) {
 
 export function updateAutoSpeakAll() {
     const config = getConfigFn?.();
-    const isAutoSpeak = config?.autoSpeak !== false;
+    const isAutoSpeak = config?.autoSpeak === true;
 
     panelMap.forEach((data) => {
         if (!data.root) return;
         data.root.dataset.auto = isAutoSpeak ? 'true' : 'false';
         data.$cache?.autoToggle?.classList.toggle('on', isAutoSpeak);
+        data.$cache?.autoDot?.paint?.();
     });
 
     if (floatingEl) {

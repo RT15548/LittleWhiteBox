@@ -1,6 +1,8 @@
 import { asBinding, clean, defaultVoice, engines, findCommunity, key, languages, localCatalog, referenceOf } from './catalog.js';
-import { active, currentConfig, matchCharacter, readLibrary, updateLibrary, withDefault } from './library.js';
+import { availableCache, availableRoles, bindingFor, currentConfig, matchCharacter, readLibrary, updateLibrary, withDefault } from './library.js';
+import { defaultLanguage, languageOf, rankedName } from './languages.js';
 import { uiFor } from './ui.js';
+import { avatarNode } from './avatar.js';
 import { isSeed3CloneVoice, SEED3_CLONE_FEE_NOTICE } from '../../providers/doubao/catalog.js';
 
 async function copyVoiceId(ui, text) {
@@ -29,31 +31,20 @@ function candidate(ui, voice, pick, listen) {
     if (meta.length || counts.length) info.append(hint([...meta, ...counts].join(' · ')));
     const select = button('', pick, 'vc-choice');
     select.title = '选用 ' + name + ' · ' + voiceId;
-    if (rank) {
-        const avatar = el('span', 'vc-avatar', Array.from(name)[0]);
-        if (cover) {
-            const image = el('img');
-            image.alt = '';
-            image.referrerPolicy = 'no-referrer';
-            image.loading = 'lazy';
-            image.onerror = () => image.remove();
-            image.src = cover;
-            avatar.append(image);
-        }
-        select.append(avatar);
-    }
+    if (rank) select.append(avatarNode(ui, name, cover));
     select.append(info);
     const item = box('vc-candidate', select, button('试听', listen));
     if (rank) item.append(button('复制 ID', () => copyVoiceId(ui, voiceId)));
     return item;
 }
 
-function availableVoices(provider, config) {
+function availableVoices(provider, config, context) {
     const library = readLibrary(config);
-    const rows = library.characters.filter(c => active(library, c) && c.bindings[provider]).map(c => ({
-        ...c.bindings[provider], tags: [c.name, ...c.aliases, c.group].filter(Boolean),
-    }));
-    if (provider === 'fish') rows.push(...library.cache);
+    const rows = availableRoles(library, context).flatMap(c =>
+        [c.bindings, ...Object.values(c.languageBindings || {})].filter(slot => slot[provider]).map(slot => ({
+            ...slot[provider], tags: [c.name, ...(c.aliases || []), c.group].filter(Boolean),
+        })));
+    if (provider === 'fish') rows.push(...availableCache(library, context));
     const seen = new Set();
     return [...rows, ...localCatalog(provider, config)].filter(row => {
         if (seen.has(row.voiceId)) return false;
@@ -64,10 +55,10 @@ function availableVoices(provider, config) {
 
 // One chooser serves character editing, defaults, and line-only overrides.
 // Switching tabs preserves the other backends' selections in the draft.
-export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLanguage, onLanguage, onChange, allowClear }) {
+export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getSpokenName, getLanguage, onLanguage, onChange, allowClear, changeSlot }) {
     const { box, hint, button, input, select, field, signal, el } = ui;
     const view = box('vc-picker');
-    let engine = start || 'fish', request;
+    let engine = start || 'fish', request, lookupRef;
     const name = () => clean(getName?.());
     const language = () => clean(getLanguage?.());
     const cancel = () => { request?.abort(); request = null; };
@@ -81,7 +72,7 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
         cancel();
         engine = provider;
         const fish = provider === 'fish';
-        const local = availableVoices(provider, currentConfig(ctx));
+        const local = availableVoices(provider, currentConfig(ctx), ctx.getContext?.());
         const tabs = box('vc-tabs');
         for (const p of engines) {
             const tab = button(p.label, () => open(p.id));
@@ -94,7 +85,7 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
             ['seed-icl-2.0', '复刻 2.0'], ['doubao-seed-tts-3.0', '3.0']], bindings[provider]?.resourceId || '', '豆包音色版本', manual);
         const summary = box('vc-summary');
         summary.setAttribute('aria-live', 'polite');
-        const query = input(fish ? name() : '', fish ? '按角色名搜索社区' : '搜索名称、音色 ID 或标签');
+        const query = input(fish ? name() : '', fish ? '输入名称或 芙宁娜#JP_1' : '搜索名称、音色 ID 或标签', fish ? '社区音色名称' : '音色名称');
         const results = box('vc-results');
         const region = box('vc-results-wrap');
         const status = hint('');
@@ -105,7 +96,7 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
             const value = bindings[provider];
             summary.replaceChildren();
             if (value) {
-                summary.append(el('strong', '', value.name), hint(value.ref || ''));
+                summary.append(hint('已选音色'), el('strong', '', value.name), hint(value.ref || ''));
                 if (provider === 'doubao' && isSeed3CloneVoice(value.voiceId, value.resourceId)) {
                     summary.append(hint(SEED3_CLONE_FEE_NOTICE));
                 }
@@ -125,7 +116,7 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
             sync();
         }
         voice.addEventListener('input', manual);
-        const hear = binding => ui.preview(provider, binding, name(), getAlias?.());
+        const hear = binding => ui.preview(provider, binding, name(), getAlias?.(), changeSlot ? language() : binding.language, getSpokenName?.());
         const controls = box('vc-inline', button('试听', () => hear(read())), button('停止', () => ctx.stop()));
         chosen.append(field('音色 ID', voice));
         if (provider === 'doubao') chosen.append(field('音色版本', version));
@@ -138,7 +129,7 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
             function more() {
                 for (const row of rows.slice(cursor, cursor + 20)) {
                     const binding = asBinding(provider, {
-                        ...row, ref: source && row.rank ? `${source}#${row.rank}` : row.ref,
+                        ...row, ref: source && row.rank ? rankedName(source, row.rank, language()) : row.ref,
                         language: source ? language() : row.language,
                     });
                     results.append(candidate(ui, row, () => {
@@ -165,12 +156,18 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
         function localResults() {
             cancel();
             const needle = key(query.value);
-            const rows = local.filter(row => key([row.name, row.ref, row.voiceId, ...row.tags || []].join(' ')).includes(needle));
+            const rows = local.filter(row => (!fish || !language() || !row.language || languageOf(row.language) === language()) &&
+                key([row.name, row.ref, row.voiceId, ...row.tags || []].join(' ')).includes(needle));
             show(rows, rows.length ? `本地音色 · ${rows.length}` : fish ? '本地无匹配，点击「搜社区」在线查找。' : '未找到匹配的音色。');
         }
         async function search() {
             cancel();
             const ref = referenceOf(query.value);
+            if (ref?.language && ref.language !== language()) {
+                if (changeSlot) return changeSlot(ref.language).search(query.value);
+                onLanguage(ref.language);
+                filter.value = language();
+            }
             const text = ref?.query || query.value.trim() || name();
             query.value = ref ? query.value : text;
             const task = new AbortController();
@@ -180,28 +177,37 @@ export function voiceEditor(ui, ctx, { bindings, start, getName, getAlias, getLa
             try {
                 const rows = await findCommunity(text, language(), currentConfig(ctx).fish, scoped, ref?.rank);
                 if (scoped.aborted || request !== task) return;
-                const selected = ref ? rows.filter(item => item.rank === ref.rank) : rows;
+                const selected = rows.filter(item => (!ref || item.rank === ref.rank) &&
+                    (!language() || !item.languages?.length || item.languages.map(languageOf).includes(language())));
                 show(selected, selected.length ? `社区音色 · ${selected.length} 个结果，点击名称选用` : '社区无匹配，请更换关键词或语种。', text);
             } catch (error) {
                 if (!scoped.aborted) show([], error.name === 'TimeoutError' ? '检索超时，请重试。' : error.message || '检索失败，请重试。');
             }
         }
-        const lookup = box('vc-lookup', query);
+        lookupRef = text => { query.value = text; return search(); };
+        const lookup = box('vc-lookup', field(fish ? '社区音色名称' : '音色名称', query));
+        let filter;
         if (fish) {
             const searchButton = button('搜社区', search);
-            lookup.append(select(languages, language(), '社区语种', value => { onLanguage(value); localResults(); }), searchButton);
+            if (!changeSlot) {
+                filter = select(languages, language(), '社区语种', value => { onLanguage(value); localResults(); });
+                lookup.append(filter);
+            }
+            lookup.append(searchButton);
             query.addEventListener('keydown', event => {
                 if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); searchButton.click(); }
             });
         }
         query.addEventListener('input', localResults);
         query.addEventListener('focus', () => { if (region.hidden) localResults(); });
-        view.replaceChildren(tabs, chosen, summary, lookup, region);
+        if (changeSlot && fish) view.replaceChildren(tabs, lookup, region, chosen, summary);
+        else view.replaceChildren(tabs, chosen, summary, lookup, region);
         sync();
         localResults();
+        if (changeSlot && fish) region.hidden = true;
     }
     open(engine);
-    return { view, read, cancel, engine: () => engine };
+    return { view, read, cancel, engine: () => engine, search: text => lookupRef(text) };
 }
 
 export function mountPicker(root, ctx) {
@@ -209,13 +215,13 @@ export function mountPicker(root, ctx) {
     const { box, button, hint, signal } = ui;
     const config = currentConfig(ctx);
     let role;
-    try { role = matchCharacter(readLibrary(config), ctx.speaker, ctx.language); }
+    try { role = matchCharacter(readLibrary(config), ctx.speaker, ctx.language, ctx.roleId, ctx.getContext?.()); }
     catch (error) { ui.notify(error.message); } // A line-only override can still disambiguate this speaker.
     const bindings = {};
-    for (const p of engines) bindings[p.id] = role?.bindings?.[p.id] || asBinding(p.id, defaultVoice(p.id, config));
+    for (const p of engines) bindings[p.id] = bindingFor(role, p.id, ctx.language) || asBinding(p.id, defaultVoice(p.id, config));
     const start = ctx.provider || role?.provider || 'fish';
     if (ctx.voiceId && ctx.voiceId !== bindings[start]?.voiceId) bindings[start] = asBinding(start, ctx);
-    let language = ctx.language || role?.language || 'zh';
+    let language = languageOf(ctx.language) || defaultLanguage(role) || 'zh';
     const chooser = voiceEditor(ui, ctx, { bindings, start, getName: () => ctx.speaker, getAlias: () => role?.aliases?.[0],
         getLanguage: () => language, onLanguage: value => { language = value; } });
     if (ctx.defaultOnly) {

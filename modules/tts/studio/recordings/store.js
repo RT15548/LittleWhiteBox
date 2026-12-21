@@ -34,7 +34,8 @@ async function resetChoice(sourceId, index, requestKey) {
 async function removeIds(ids) {
     if (!ids.length) return 0;
     const removed = (await db.takes.bulkGet(ids)).filter(Boolean);
-    await db.audio.bulkDelete(ids);
+    const stems = removed.flatMap(row => (row.stems || []).map((_, i) => row.id + ':' + i));
+    await db.audio.bulkDelete([...ids, ...stems]);
     await db.takes.bulkDelete(ids);
     for (const row of removed) {
         if (!row.active) continue;
@@ -77,7 +78,7 @@ export function pruneTakes(limits, { persist = false } = {}) {
     });
 }
 
-export async function saveTake({ sourceId, index, total, text, speaker, provider, voiceId, model, blob, requestKey, rowKey, label }) {
+export async function saveTake({ sourceId, index, total, text, speaker, provider, voiceId, model, blob, requestKey, rowKey, label, stems, chatKey, lineId, category, floor, start, reverb }) {
     if (typeof sourceId !== 'string' || !sourceId || typeof requestKey !== 'string' || !requestKey
         || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 0 || index >= total) {
         throw new Error('缺少录音来源或分段信息不完整');
@@ -87,17 +88,31 @@ export async function saveTake({ sourceId, index, total, text, speaker, provider
         const previous = await variants(sourceId, index, requestKey).toArray();
         await resetChoice(sourceId, index, requestKey);
         const row = {
-            sourceId, index, total, text, speaker, provider, voiceId, model, requestKey, rowKey, label,
+            sourceId, index, total, text, speaker, provider, voiceId, model, requestKey, rowKey, label, chatKey, lineId, category, floor, start, reverb,
             createdAt: Date.now(), size: blob.size, type: blob.type, active: true, chosen: true,
             version: (previous.at(-1)?.version ?? 0) + 1,
         };
+        if (stems?.length) {
+            row.stems = stems.map(({ blob: original, ...part }) => {
+                if (!original?.size) throw new Error('声部录音为空');
+                row.size += original.size;
+                return part;
+            });
+        }
         const id = await db.takes.add(row);
         await db.audio.add(blob, id);
+        for (const [i, part] of (stems || []).entries()) await db.audio.add(part.blob, id + ':' + i);
         const excess = previous.length + 1 - keepCount;
         if (excess > 0) await removeIds(previous.slice(0, excess).map(r => r.id));
         await trim(await getRetention(), id);
         return { ...row, id, blob };
     });
+}
+
+export async function readStem(id, index) {
+    const blob = await db.audio.get(id + ':' + index);
+    if (!blob?.size) throw new Error('声部录音已清理');
+    return blob;
 }
 
 export function listTakes(sourceId, index, requestKey) {
@@ -139,14 +154,16 @@ export function readTakes(ids) {
     });
 }
 
-export function readReply(sourceId) {
-    return db.transaction('r', db.takes, db.audio, async () => {
+export async function readReply(sourceId, chatKey) {
+    return db.transaction(chatKey ? 'rw' : 'r', db.takes, db.audio, async () => {
+        if (chatKey) await db.takes.where('sourceId').equals(sourceId).filter(r => !r.chatKey).modify({ chatKey });
         const rows = await db.takes.where('sourceId').equals(sourceId).filter(row => row.chosen).sortBy('index');
+        if (rows.every(r => Number.isFinite(r.start))) rows.sort((a, b) => a.start - b.start);
         return Promise.all(rows.map(withAudio));
     });
 }
 
-export function watchPage({ query, provider, sourceId, page, pageSize, chosen }, callback, error) {
+export function watchPage({ query, provider, sourceId, page, pageSize, chosen, chatKey }, callback, error) {
     const needle = query.trim().toLowerCase();
     return liveQuery(async () => {
         const rows = [];
@@ -154,13 +171,18 @@ export function watchPage({ query, provider, sourceId, page, pageSize, chosen },
         let size = 0;
         const collection = sourceId ? db.takes.where('sourceId').equals(sourceId) : db.takes;
         await collection.reverse().each(row => {
+            if (chatKey && (row.chatKey !== chatKey || !row.chosen)) return;
             if ((provider && row.provider !== provider) || (chosen && !row.chosen)) return;
             if (needle && ![row.text, row.speaker, row.label, row.voiceId, row.model]
                 .some(value => String(value || '').toLowerCase().includes(needle))) return;
-            if (total >= (page - 1) * pageSize && rows.length < pageSize) rows.push(row);
+            if (chatKey || (total >= (page - 1) * pageSize && rows.length < pageSize)) rows.push(row);
             total++;
             size += row.size;
         });
+        if (chatKey) {
+            rows.sort((a, b) => (b.floor ?? 0) - (a.floor ?? 0) || (a.start ?? a.index) - (b.start ?? b.index));
+            return { rows: rows.slice((page - 1) * pageSize, page * pageSize), total, size };
+        }
         return { rows, total, size };
     }).subscribe({ next: callback, error });
 }

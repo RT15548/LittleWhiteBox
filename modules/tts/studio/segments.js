@@ -15,14 +15,16 @@ function* tokens(text) {
 }
 
 export function splitParagraph(line) {
-    if (line.text.length <= 800) return [line];
+    // Group members can speak translations of different lengths. Their
+    // provider-sized fragments are concatenated per voice before mixing.
+    if (line.parts?.length || line.text.length <= 800) return [line];
     const rows = [];
     let offset = 0, cursor = 0, lastStop = 0, lastWord = 0;
     function emit(end) {
         const part = line.text.slice(offset, end);
         const text = part.trim();
         // LLM-inserted cues can make the edited text longer than its source.
-        const exact = line.end - line.start === line.text.length;
+        const exact = !line.originalText && line.end - line.start === line.text.length;
         if (text) rows.push({ ...line, text,
             start: exact ? line.start + offset + part.length - part.trimStart().length : line.start,
             end: exact ? line.start + offset + part.trimEnd().length : line.end,
@@ -40,5 +42,19 @@ export function splitParagraph(line) {
         if (/^[，、,\s]$/u.test(token)) lastWord = cursor;
     }
     emit(cursor);
+    // Splitting a long utterance must never repeat a knock or a vocal lead-in.
+    for (const row of rows.slice(1)) {
+        delete row.leadCue;
+        delete row.ambience;
+        delete row.sounds;
+    }
+    if (line.sounds?.length && rows.length > 1) {
+        rows[0].sounds = [];
+        delete rows[0].ambience;
+        for (const event of line.sounds) {
+            const target = event.anchor && rows.find(r => r.text.includes(event.anchor)) || rows[0];
+            (target.sounds ??= []).push(event);
+        }
+    }
     return rows;
 }

@@ -19,8 +19,9 @@ export function readCharacterEditor(card) {
     const aliases = text('.char-edit-aliases').split(/[,，]/).map(item => item.trim()).filter(Boolean);
     // 多形态：每张形态卡片一个模型；单形态：整张卡片读成一个（形态名在隐藏输入框里）。
     const models = collectFormModels(card) || [{ ...readFormFields(card), name: text('.char-edit-form-name') }];
-    const value = { name, aliases, models };
-    const key = JSON.stringify({ name, aliases, models: models.map((model) => { const rest = { ...model }; delete rest.key; return rest; }) });
+    const cardAvatar = card.querySelector('.char-edit-card')?.value;
+    const value = { name, aliases, ...(cardAvatar !== undefined && { cardAvatar }), models };
+    const key = JSON.stringify({ ...value, models: models.map((model) => { const rest = { ...model }; delete rest.key; return rest; }) });
     return name ? { key, value } : { error: CHARACTER_EDITOR_COPY.nameRequired, value };
 }
 
@@ -32,9 +33,11 @@ export function isBlankCharacterEditor(card) {
 }
 
 /** 把读出的内容写回角色对象（原地）。 */
-export function applyCharacterEdit(char, { name, aliases, models }) {
+export function applyCharacterEdit(char, { name, aliases, models, cardAvatar }) {
     char.name = name;
     char.aliases = aliases;
+    if (cardAvatar) char.cardAvatar = cardAvatar;
+    else if (cardAvatar === '') delete char.cardAvatar;
     return applyFormModelsToCharacter(char, models);
 }
 

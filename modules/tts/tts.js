@@ -423,7 +423,7 @@ async function handleMessagePlayClick(messageId) {
 
 async function speakMessage(messageId, { mode = 'manual' } = {}) {
     if (!isModuleEnabled()) return;
-    if (studio?.enabled) return studio.transport.start(messageId, { automatic: mode === 'auto' });
+    if (studio?.enabled) return mode === 'auto' ? studio.afterReply(messageId) : studio.transport.start(messageId);
     
     const message = getMessageData(messageId);
     if (!message || message.is_user || message.is_system) return;
@@ -1001,6 +1001,7 @@ async function initializeTts(selected, initEpoch) {
     });
 
     setPanelConfigHandlers({
+        setAuto: enabled => studio?.setAuto(enabled),
         getConfig: () => config && ({ ...implementation.playbackPreferences(config), studio: studio?.enabled,
             autoSpeak: config.autoSpeak && supportsAutoSpeak(config.studio),
             showFloorButton: config.showFloorButton, showFloatingButton: !studio?.enabled && config.showFloatingButton }),
@@ -1012,6 +1013,7 @@ async function initializeTts(selected, initEpoch) {
         setSpeed: speed => saveConfig(implementation.speedPatch(speed)),
         saveConfig: (updates) => isCurrentLifecycle(initEpoch) ? saveConfig(updates) : Promise.resolve(false),
         openSettings: openSettings,
+        openQuick: (target, messageId) => studio?.quick(target, messageId),
         clearQueue: (messageId) => {
             clearMessageFromQueue(messageId);
             
@@ -1037,7 +1039,7 @@ async function initializeTts(selected, initEpoch) {
             if (currentMessageId !== messageId) return false;
             return player.seek(seconds);
         },
-        setPlaybackRate: (rate) => studio?.enabled ? studio.transport.setRate(rate) : implementation.setLiveSpeed?.(player, rate),
+        setPlaybackRate: rate => { if (!studio?.enabled) implementation.setLiveSpeed?.(player, rate); },
     });
 
     if (!studio.enabled) initFloatingPanel();

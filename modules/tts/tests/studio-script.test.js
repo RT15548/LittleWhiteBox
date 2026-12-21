@@ -45,6 +45,20 @@ test('plain paragraphs stay whole, successive native directives reset speaker an
     }
 });
 
+test('locale ranks select Fish in native markers, speaker tags and local dialogue without changing the quote', () => {
+    const source = '(tts:id=芙宁娜#CN_1)你好。[tts:speaker=芙宁娜#EN_2]Hi![tts:id=芙宁娜#KR_3;lang=zh]안녕!';
+    const rows = parseScript(source);
+    assert.deepEqual(rows.map(v => [v.speaker, v.ref, v.language]), [
+        ['芙宁娜', '芙宁娜#CN_1', 'zh'], ['芙宁娜', '芙宁娜#EN_2', 'en'], ['芙宁娜', '芙宁娜#KR_3', 'ko'],
+    ]);
+    assert.deepEqual(anchors(source, rows), ['你好。', 'Hi!', '안녕!']);
+    assert.ok(rows.every(v => v.provider === 'fish' && v.explicit));
+    const localRows = parseScript('小雪#JP_1：「こんにちは。」\n小雪#CN_2：下午好。', local);
+    assert.deepEqual(localRows.map(v => [v.ref, v.language, v.text]), [
+        ['小雪#JP_1', 'ja', 'こんにちは。'], ['小雪#CN_2', 'zh', '下午好。'],
+    ]);
+});
+
 test('lyrics and Gemini style remove known cues and retain bracketed content', () => {
     const actions = ['低语', '换气', '停顿2秒', '轻声耳语', '语调上扬', '生气', 'laughing', 'shaky breath',
         'whispering', 'break', 'long-break', 'moaning, breathless, voice breaking'];

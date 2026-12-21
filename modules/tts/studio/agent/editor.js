@@ -68,7 +68,9 @@ export function editor(root, ctx, { key, index, title, create, draw }) {
             const latest = ctx.getConfig?.()?.studio?.agent ?? settings;
             const next = structuredClone({ ...latest, [key]: presets, [index]: settings[index] });
             if (key === 'apiPresets') {
-                for (const k of ['retries', 'timeout', 'tavern', 'tavernName']) next[k] = settings[k];
+                for (const k of ['retries', 'timeout', 'tavern', 'tavernName', 'languageMode', 'includeThoughts', 'avatarChain', 'director', 'directorStrength']) {
+                    next[k] = settings[k];
+                }
             }
             next[key].forEach((item, i) => { item.name = names[i]; });
             if (await ctx.save(next) === false) throw new Error('保存失败，已保留本页草稿。');

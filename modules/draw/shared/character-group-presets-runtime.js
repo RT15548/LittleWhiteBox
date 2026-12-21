@@ -5,6 +5,7 @@ import { getContext as hostGetContext } from '../../../../../../extensions.js';
 import { createModuleEvents, event_types as hostEventTypes } from '../../../core/event-manager.js';
 import { normalizeGroupPresets, planPresetApplication } from './character-group-presets.js';
 import { characterLibraryFromSettings } from './character-library.js';
+import { activeCards as getAvatarsFromContext, hostCards as listCharactersFromContext } from './character-card-scope.js';
 import {
     getSharedDrawSettings,
     loadSharedDrawSettings,
@@ -15,49 +16,7 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 
 const MODULE_ID = 'drawGroupPresets';
 
-function uniqueAvatarStrings(list) {
-    const seen = new Set();
-    for (const item of Array.isArray(list) ? list : []) {
-        if (typeof item === 'string' && item) seen.add(item);
-    }
-    return [...seen];
-}
-
-function hasValue(value) {
-    return value !== null && value !== undefined && value !== '';
-}
-
-/**
- * 从酒馆 context 取当前聊天涉及的角色卡 avatar 文件名。
- * 群聊（ctx.groupId 有值）：取 ctx.groups 中该群的 members（酒馆里 members 就是成员角色的 avatar 文件名数组；含被禁言成员）。
- * 单聊：ctx.characters[ctx.characterId].avatar。没有角色（characterId 为空且非群聊）或找不到则返回空数组。
- */
-export function getAvatarsFromContext(ctx) {
-    if (!ctx || typeof ctx !== 'object') return [];
-    if (hasValue(ctx.groupId)) {
-        const group = (Array.isArray(ctx.groups) ? ctx.groups : [])
-            .find(item => String(item?.id) === String(ctx.groupId));
-        return uniqueAvatarStrings(group?.members);
-    }
-    if (!hasValue(ctx.characterId)) return [];
-    const index = Number(ctx.characterId);
-    if (!Number.isInteger(index) || index < 0) return [];
-    const avatar = Array.isArray(ctx.characters) ? ctx.characters[index]?.avatar : undefined;
-    return uniqueAvatarStrings([avatar]);
-}
-
-/** 宿主已有角色列表（供绑定选择器用）：{ avatar, name }，按酒馆顺序，avatar 去重。本次只列角色，不含群组。 */
-export function listCharactersFromContext(ctx) {
-    const seen = new Set();
-    const result = [];
-    for (const character of Array.isArray(ctx?.characters) ? ctx.characters : []) {
-        const avatar = character?.avatar;
-        if (typeof avatar !== 'string' || !avatar || seen.has(avatar)) continue;
-        seen.add(avatar);
-        result.push({ avatar, name: typeof character.name === 'string' ? character.name : '' });
-    }
-    return result;
-}
+export { getAvatarsFromContext, listCharactersFromContext };
 
 function defaultToast(message) {
     try {

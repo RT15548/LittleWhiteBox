@@ -42,7 +42,8 @@ import {
 import { normalizeMaxImagesOverride, resolveEffectiveMaxImages } from "../../shared/max-images-override.js";
 import { getDrawAgentDiagnosticHistory } from "../../shared/draw-agent.js";
 import { createLlmRecordsView } from "../../shared/llm-records-view.js";
-import { characterLibraryFromSettings, selectEnabledCharacters } from "../../shared/character-library.js";
+import { selectEnabledCharacters } from "../../shared/character-library.js";
+import { currentCharacterLibrary } from "../../shared/character-library-runtime.js";
 import { attachDrawAgentSettingsSurface } from "../../shared/agent-settings-surface.js";
 import { createSerialImageRequestQueue } from "../../shared/serial-image-request-queue.js";
 import { runSequentialImageBatch } from '../../shared/sequential-image-batch.js';
@@ -783,7 +784,7 @@ function getEffectiveParams(settings = getSettings(), overrides = {}) {
 
 export function createComfyGenerationRecipe({
     settings = getSettings(),
-    characterLibrary = characterLibraryFromSettings(getSharedDrawSettings()),
+    characterLibrary = currentCharacterLibrary(getSharedDrawSettings()),
     paramsOverride = {},
     promptOverride = '',
     negativePromptOverride = '',
@@ -2872,6 +2873,8 @@ function ensureCharacterLibraryUi() {
     characterListAutofit = installTextareaAutofit(list);
     characterLibraryUi = createCharacterLibraryUi({
         document: doc,
+        listHostCharacters,
+        getActiveAvatars: getActiveCharacterAvatars,
         listElement: list,
         toolbarElement: toolbar,
         searchInput: querySettings('#comfy-char-search'),
@@ -4097,7 +4100,7 @@ async function buildComfyScenePlannerOptions({
     const sceneSource = selected ? selected.fullSource : createSceneSource(sourceText, { filterRules });
     if (!sceneSource.content) throw new Error('消息内容为空（可能被过滤规则清空）');
 
-    const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(sharedDrawSettings));
+    const presentCharacters = detectPresentCharacters(sceneSource.content, currentCharacterLibrary(sharedDrawSettings));
     let worldbookEntries = null;
 
     if (useWorldbook && sharedDrawSettings.worldbooks?.enabled && sharedDrawSettings.worldbooks.uploadedBooks?.length) {
@@ -4225,7 +4228,7 @@ export async function generateImagesFromText(options = {}) {
     let successCount = 0;
     const generationRecipe = createComfyGenerationRecipe({
         settings: comfySettings,
-        characterLibrary: characterLibraryFromSettings(sharedDrawSettings),
+        characterLibrary: currentCharacterLibrary(sharedDrawSettings),
         paramsOverride: options.paramsOverride || {},
         promptOverride: options.promptOverride || '',
         negativePromptOverride: options.negativePromptOverride || '',
@@ -4701,7 +4704,7 @@ async function runPreparedComfySlots(input) {
 
         const recipe = createComfyGenerationRecipe({
             settings,
-            characterLibrary: characterLibraryFromSettings(getSharedDrawSettings()),
+            characterLibrary: currentCharacterLibrary(getSharedDrawSettings()),
             paramsOverride: input.paramsOverride || {},
             promptOverride: input.promptOverride || '',
             negativePromptOverride: input.negativePromptOverride || '',
@@ -4779,7 +4782,7 @@ export async function generateAndInsertImages({
                 },
                 createGenerationRecipe: prepared => createComfyGenerationRecipe({
                     settings: comfySettings,
-                    characterLibrary: characterLibraryFromSettings(sharedSettingsSnapshot),
+                    characterLibrary: currentCharacterLibrary(sharedSettingsSnapshot),
                     paramsOverride,
                     promptOverride,
                     negativePromptOverride,

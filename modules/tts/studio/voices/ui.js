@@ -72,12 +72,16 @@ export function uiFor(root, ctx) {
         });
         return el('label', 'vc-toggle', node, text);
     }
-    async function preview(provider, binding, speaker, alias) {
+    async function preview(provider, binding, speaker, alias, language = binding?.language, spokenName = '') {
         if (!binding?.voiceId) throw new Error('请先选择音色。');
-        const text = speaker ? `你好，我是${speaker}${alias ? '，也可以叫我' + alias : ''}。` : '你好，今天的故事从这里开始。';
+        const intro = { ja: 'こんにちは。今日のお話を始めましょう。', ko: '안녕하세요. 오늘 이야기를 시작할게요.', en: 'Hello! Let’s begin today’s story.' };
+        const greeting = { ja: `こんにちは、${spokenName}です。`, ko: `안녕하세요, ${spokenName}입니다.`,
+            en: `Hello, I'm ${spokenName}.`, zh: `你好，我是${spokenName}。` };
+        const text = (spokenName && greeting[language]) || intro[language] ||
+            (speaker ? `你好，我是${speaker}${alias ? '，也可以叫我' + alias : ''}。` : '你好，今天的故事从这里开始。');
         const emotion = provider === 'fish' ? 'cheerful' : provider === 'gemini' ? '语调明亮，带着微笑' : 'happy';
         const context = provider === 'doubao' ? doubaoStyles[Math.floor(Math.random() * doubaoStyles.length)] : '';
-        await ctx.preview({ provider, ...binding, text, emotion, context });
+        await ctx.preview({ provider, ...binding, language, text, emotion, context });
     }
     return {
         document, el, box, hint, field, action, button, input, select, toggle, notify, preview, signal,

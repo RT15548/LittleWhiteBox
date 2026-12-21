@@ -3,6 +3,7 @@ import { normalizeEmotion } from '../providers/doubao/emotion.js';
 import { sha256 } from '../../../libs/js-sha256.mjs';
 import { createDrawImageSlotRegex } from '../../draw/shared/image-marker-syntax.js';
 import { isFishCue } from './fish-cues.js';
+import { languageOf, rankedName, referenceOf } from './voices/languages.js';
 
 export const digest = data => sha256(JSON.stringify(data));
 
@@ -27,8 +28,17 @@ export function speechSource(source) {
 // Fold that boundary only for identity, never in the text sent to the Agent.
 const sentenceBreak = /([。！？!?….][”’」』】）》〉〕\]})"'*_~～]*[ \t\u00a0]*)\r?\n/g;
 export const speechIdentity = source => speechSource(source).replace(sentenceBreak, '$1');
-export const sourceKey = ({ chatId, characterId, groupId, messageId, message }, text = speechIdentity(message.mes)) =>
-    digest([chatId, characterId, groupId, messageId, message.swipe_id ?? 0, message.send_date, text]);
+const messageKeys = new WeakMap();
+export const historyKey = ({ chatId, characterId, groupId }) => digest([chatId, characterId, groupId]);
+export function sourceKey({ chatId, characterId, groupId, messageId, message }, text) {
+    const ids = [chatId, characterId, groupId, messageId, message.swipe_id ?? 0, message.send_date];
+    if (text !== undefined) return digest([...ids, text]);
+    const old = messageKeys.get(message);
+    if (old?.raw === message.mes && ids.every((id, i) => id === old.ids[i])) return old.key;
+    const key = digest([...ids, speechIdentity(message.mes)]);
+    messageKeys.set(message, { raw: message.mes, ids, key });
+    return key;
+}
 // The two captures are also used by the host's inline badge renderer.
 export const directivePattern = () => /\[tts:\s*([^\]\r\n]*)\]|\(tts:\s*(id\s*=[^)\r\n]*)\)/gi;
 const wrapped = /<\/?vic\s*>/gi;
@@ -63,14 +73,17 @@ export function parseMarker(params, fish = false) {
     for (const match of params.matchAll(/(?:^|[;；])\s*(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;；]*))/g)) {
         values.set(match[1].toLowerCase(), (match[2] ?? match[3] ?? match[4]).trim());
     }
-    const ref = (values.get('id') || '').replace(/_(\d+)(?:th|st|nd|rd)$/i, '#$1');
     const engine = values.get('provider')?.toLowerCase();
-    const provider = fish ? 'fish' : (!engine || engine === 'volc' ? 'doubao' : engine);
+    const raw = values.get('id') || '';
+    const speaker = values.get('speaker') || '';
+    const rank = (!engine || engine === 'fish' || fish) && referenceOf(raw || speaker, false);
+    const provider = fish || rank ? 'fish' : (!engine || engine === 'volc' ? 'doubao' : engine);
+    const ref = rank ? rankedName(rank.query, rank.rank, rank.language) : raw;
     return {
         provider, explicit: true, ref,
-        speaker: values.get('speaker') || (ref.includes('#') ? ref.replace(/#\d+$/, '') : ''),
+        speaker: rank ? (raw && speaker) || rank.query : speaker,
         emotion: values.get('emotion') || '', context: values.get('context') || '',
-        language: values.get('language') || values.get('lang') || '',
+        language: rank?.language || languageOf(values.get('language') || values.get('lang')),
     };
 }
 
@@ -181,12 +194,12 @@ function quoteSpeaker(prefix, characters) {
     // Don't turn a narrative phrase or a pronoun into a paid directory lookup.
     if (!known && ((!labelled && !hasVerb) || /^(?:他|她|我|你|它|有人|对方|大家|he|she|they|we|you|I)$/i.test(speaker)
         || (hasVerb && /(?:看着|望着|对着|盯着|走到|转向)/.test(speaker))
-        || !/^[\p{L}\p{M}\d·・_ -]{1,24}$/u.test(speaker))) return { speaker: '', narration: prefix };
+        || !/^[\p{L}\p{M}\d·・_ -]{1,24}(?:#(?:[a-z]{2,3}_)?\d+)?$/iu.test(speaker))) return { speaker: '', narration: prefix };
     return { speaker, narration: hasVerb ? prefix : prefix.slice(0, label.index) };
 }
 
 const quotes = /“([^”]*)”|「([^」]*)」|『([^』]*)』|‘([^’]*)’|"([^"\r\n]*)"/;
-const labelled = /^[ \t]*\*{0,2}(?<name>[\p{L}][\p{L}\p{M}\d·・_ -]{0,23})\*{0,2}[ \t]*[：:](?!\*{0,2}[ \t]*(?:\/\/|\[(?:voice|语音)\s*:))\*{0,2}(?<body>[^\r\n“「『‘"]+)$/u;
+const labelled = /^[ \t]*\*{0,2}(?<name>[\p{L}][\p{L}\p{M}\d·・_ -]{0,23}(?:#(?:[a-z]{2,3}_)?\d+)?)\*{0,2}[ \t]*[：:](?!\*{0,2}[ \t]*(?:\/\/|\[(?:voice|语音)\s*:))\*{0,2}(?<body>[^\r\n“「『‘"]+)$/u;
 const bubbles = /\[(?:voice|语音)\s*:(?:(?<emotion>[^:\]\n]*):)?(?<speech>[^\]\n]+)\]/;
 const dialoguePattern = new RegExp([quotes, labelled, bubbles].map(re => re.source).join('|'), 'dgimu');
 
@@ -197,6 +210,11 @@ function dialogue(rows, text, characters, includeNarration, selected, beforeQuot
         const narrator = narrators.test(speaker);
         if (narrator && !includeNarration) return;
         const meta = narrator ? { narration: true } : { speaker };
+        const rank = referenceOf(speaker, false);
+        if (rank) Object.assign(meta, {
+            speaker: canonicalName(rank.query, characters), provider: 'fish', explicit: true,
+            ref: rankedName(rank.query, rank.rank, rank.language), language: rank.language || '',
+        });
         if (emotion?.trim()) meta.emotion = emotion.trim().toLowerCase();
         add(rows, text.slice(start, end), start, meta, cues);
     }
