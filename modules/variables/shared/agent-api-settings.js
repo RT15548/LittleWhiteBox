@@ -1,7 +1,7 @@
-import { agentApiRole } from '../../agent-core/api-roles.js';
 import { normalizeAgentConfig } from '../../agent-core/config.js';
 import { loadSharedAgentSettingsResult, onSharedAgentSettingsSaved, saveSharedAgentSettings } from '../../agent-core/settings-repository.js';
-import { createAgentSettingsPanel, pullModelsForProvider } from '../../agent-core/ui/settings-panel.js';
+import { pullServiceModels } from '../../agent-core/model-list.js';
+import { createAgentSettingsPanel } from '../../agent-core/ui/settings-panel.js';
 import { buildAgentSettingsPanelMarkup, syncAgentSettingsPanelFeedback } from '../../agent-core/ui/settings-markup.js';
 import { createSaveFeedback } from '../../agent-core/ui/save-feedback.js';
 import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
@@ -10,8 +10,7 @@ import settingsCss from './agent-api-settings.css?inline';
 
 const COPY = Object.freeze({ loading: '正在读取 API 配置…', retry: '重新读取' });
 
-/** @param {HTMLSelectElement} select The variable feature owns and saves this execution choice. */
-export function createVariableApiSettings(select) {
+export function createVariableApiSettings(executionScope) {
     const element = document.createElement('div');
     element.className = 'xb-variable-api-settings xb-agent-settings-surface';
     const style = document.createElement('style');
@@ -28,7 +27,7 @@ export function createVariableApiSettings(select) {
     const lifetime = new AbortController();
     const { signal } = lifetime;
     const source = Symbol('variable-api-settings');
-    const state = { config: null, configPage: agentApiRole(select.value), configDraft: null, configDirty: false,
+    const state = { config: null, configDraft: null, configDirty: false,
         configFormSyncPending: false, configSave: { status: 'idle' }, pullStateByProvider: {}, inlineToastText: '' };
     const feedback = createSaveFeedback(value => {
         state.configSave = value;
@@ -39,7 +38,7 @@ export function createVariableApiSettings(select) {
         state,
         render,
         showToast(message) { state.inlineToastText = message; render(); },
-        pullModels: config => pullModelsForProvider(config, { signal }),
+        pullModels: config => pullServiceModels(config, { signal }),
         async saveConfig({ requestId, payload }) {
             feedback.set({ status: 'saving', requestId });
             try {
@@ -77,10 +76,9 @@ export function createVariableApiSettings(select) {
         }
         status.textContent = '';
         state.config = normalizeAgentConfig(result.config);
-        state.configPage = agentApiRole(select.value);
         // eslint-disable-next-line no-unsanitized/property -- Static shared form renderer; settings are assigned through DOM properties.
         form.innerHTML = buildAgentSettingsPanelMarkup({
-            activePage: state.configPage, showRoleTabs: false, showAssistantPermissions: false, showWebSettings: false,
+            executionScope, showAssistantPermissions: false, showWebSettings: false,
         });
         panel.bindSettingsPanelEvents(form);
         state.configFormSyncPending = true;
@@ -90,10 +88,6 @@ export function createVariableApiSettings(select) {
     const unsubscribe = onSharedAgentSettingsSaved((config, sender) => {
         if (state.config && sender !== source) panel.acceptSavedConfig(config);
     });
-    select.addEventListener('change', () => {
-        if (state.config) panel.selectConfigPage(form, agentApiRole(select.value));
-        feedback.resetSuccess();
-    }, { signal });
     for (const event of ['input', 'change']) form.addEventListener(event, () => feedback.resetSuccess(), { signal });
     const open = () => observeBackgroundTask(load(), { source: import.meta.url, operation: 'load' });
     retry.addEventListener('click', open, { signal });

@@ -1,12 +1,7 @@
 import { normalizeWebSettings } from './web/settings.js';
-import { PROVIDER_OPTIONS } from './provider-resolution.js';
-import { AGENT_API_ROLES, agentApiRole } from './api-roles.js';
-import { applyPresetLibraryEdit } from './preset-library.js';
+import { MODEL_COPY, findModel } from './models.js';
 import { migrateAssistantPermission, upgradeAgentSettings } from './settings-migration.js';
-import {
-    AGENT_SETTINGS_CONFIG_VERSION,
-    normalizeAgentSettings,
-} from './config.js';
+import { normalizeAgentSettings, normalizeService } from './config.js';
 
 export const SHARED_AGENT_SETTINGS_KEY = 'settings';
 
@@ -43,44 +38,43 @@ export async function readSharedAgentSettings(options = {}) {
     return upgradeAgentSettings(saved || {});
 }
 
+function editService(current, { service, id, previous }) {
+    const before = current.services.find(item => item.id === id);
+    if (JSON.stringify(before ?? null) !== JSON.stringify(previous)) throw new Error(MODEL_COPY.stale);
+    if (!service) return current.services.filter(item => item.id !== id);
+    const next = normalizeService(service);
+    if (!next.name || !id || next.id !== id) throw new Error(MODEL_COPY.missingName);
+    const others = current.services.filter(item => item.id !== id);
+    if (others.some(item => item.name === next.name)) throw new Error('供应商名称已存在。');
+    const ids = new Set(others.flatMap(item => item.models.map(model => model.id)));
+    const names = new Set();
+    for (const model of next.models) {
+        if (!model.model || !model.id) throw new Error(MODEL_COPY.missingId);
+        if (ids.has(model.id) || names.has(model.model)) throw new Error('模型 ID 已存在。');
+        ids.add(model.id);
+        names.add(model.model);
+    }
+    return before ? current.services.map(item => item === before ? next : item) : [...others, next];
+}
+
 export function mergeSharedAgentSettings(current = {}, patch = {}, options = {}) {
-    const normalizeOptions = options.normalizeOptions || {};
-    const normalizedCurrent = normalizeAgentSettings(current || {}, normalizeOptions);
-    const requestedUpdatedAt = Number(options.now?.() ?? Date.now());
-    const updatedAt = Math.max(
-        Number.isFinite(requestedUpdatedAt) ? requestedUpdatedAt : 0,
-        Number(normalizedCurrent.updatedAt || 0) + 1,
-    );
-    if (patch.presetSelection) {
-        const { presetName, field, value } = patch.presetSelection;
-        if (presetName !== normalizedCurrent.currentPresetName) throw new Error('当前预设已改变，请重新选择。');
-        const preset = normalizedCurrent.presets[presetName];
-        const valid = field === 'model' ? preset.savedModels.includes(value)
-            : field === 'provider' && PROVIDER_OPTIONS.some(option => option.value === value);
-        if (!valid) throw new Error('该选项已不在当前预设中，请重新选择。');
-        return { ...normalizedCurrent, presets: { ...normalizedCurrent.presets, [presetName]: { ...preset, [field]: value } }, updatedAt };
+    const next = normalizeAgentSettings(current, options.normalizeOptions);
+    if (patch.serviceEdit) next.services = editService(next, patch.serviceEdit);
+    if (patch.selection) {
+        const { scope, modelId } = patch.selection;
+        if (!scope || (modelId !== null && !findModel(next, modelId))) throw new Error(MODEL_COPY.missing);
+        if (scope === 'main') {
+            if (!modelId) throw new Error(MODEL_COPY.missing);
+            next.mainModelId = modelId;
+        } else if (modelId === null) delete next.selections[scope];
+        else next.selections[scope] = modelId;
     }
-    const currentLibrary = patch.presetLibraryEdit
-        ? applyPresetLibraryEdit(normalizedCurrent, patch.presetLibraryEdit) : normalizedCurrent;
-    const next = normalizeAgentSettings({
-        ...currentLibrary,
-        logisticsPresetName: patch.logisticsPresetName ?? currentLibrary.logisticsPresetName,
-        compactionApi: patch.compactionApi ?? normalizedCurrent.compactionApi,
-        executionApis: patch.executionApi
-            ? { ...normalizedCurrent.executionApis, [patch.executionApi.scope]: agentApiRole(patch.executionApi.role) }
-            : normalizedCurrent.executionApis,
-        workspaceFileName: patch.workspaceFileName ?? normalizedCurrent.workspaceFileName,
-        ...normalizeWebSettings(patch, normalizedCurrent),
-        currentPresetName: patch.currentPresetName ?? currentLibrary.currentPresetName,
-        delegatePresetName: patch.delegatePresetName ?? currentLibrary.delegatePresetName,
-        presets: patch.presets ?? currentLibrary.presets,
-        updatedAt,
-        configVersion: AGENT_SETTINGS_CONFIG_VERSION,
-    }, normalizeOptions);
-    for (const { presetKey } of AGENT_API_ROLES) {
-        if (next[presetKey] && !Object.hasOwn(next.presets, next[presetKey])) throw new Error('所选预设已不存在，请重新选择。');
-    }
-    return next;
+    return normalizeAgentSettings({
+        ...next, ...normalizeWebSettings(patch, next),
+        workspaceFileName: patch.workspaceFileName ?? next.workspaceFileName,
+        compactionPercent: Object.hasOwn(patch, 'compactionPercent') ? patch.compactionPercent : next.compactionPercent,
+        updatedAt: Math.max(Number(options.now?.() ?? Date.now()), next.updatedAt + 1),
+    }, options.normalizeOptions);
 }
 
 export async function loadSharedAgentSettings(options = {}) {

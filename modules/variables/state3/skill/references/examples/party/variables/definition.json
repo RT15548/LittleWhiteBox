@@ -1,0 +1,399 @@
+{
+    "format": 1,
+    "name": "护符与队员",
+    "updates": [
+        "after"
+    ],
+    "schema": {
+        "type": "object",
+        "required": [
+            "hero",
+            "party"
+        ],
+        "additionalProperties": false,
+        "properties": {
+            "hero": {
+                "$ref": "#/$defs/person"
+            },
+            "party": {
+                "type": "object",
+                "additionalProperties": {
+                    "$ref": "#/$defs/person"
+                }
+            }
+        },
+        "$defs": {
+            "person": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "amulet",
+                    "baseHealth",
+                    "maxHealth",
+                    "health",
+                    "condition"
+                ],
+                "properties": {
+                    "amulet": {
+                        "type": "boolean"
+                    },
+                    "baseHealth": {
+                        "type": "number"
+                    },
+                    "maxHealth": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                    },
+                    "health": {
+                        "type": "number",
+                        "minimum": 0
+                    },
+                    "condition": {
+                        "type": "string"
+                    }
+                }
+            }
+        }
+    },
+    "initial": {
+        "hero": {
+            "amulet": true,
+            "health": 80
+        },
+        "party": {
+            "甲": {
+                "amulet": false,
+                "health": 35
+            }
+        }
+    },
+    "scopes": {
+        "player": {
+            "at": [
+                "hero"
+            ],
+            "use": "life"
+        },
+        "team": {
+            "each": [
+                "party"
+            ],
+            "use": "life"
+        }
+    },
+    "locals": {
+        "life": {
+            "init": [
+                {
+                    "path": [
+                        "health"
+                    ],
+                    "value": {
+                        "get": [
+                            "maxHealth"
+                        ]
+                    }
+                }
+            ],
+            "access": [
+                {
+                    "path": [
+                        "health"
+                    ],
+                    "direct": true,
+                    "description": "当前生命。",
+                    "update": "按剧情中的受伤或治疗修改。"
+                },
+                {
+                    "path": [
+                        "amulet"
+                    ],
+                    "direct": false,
+                    "description": "护符装备槽。"
+                },
+                {
+                    "path": [
+                        "maxHealth"
+                    ],
+                    "direct": false,
+                    "description": "生命上限。"
+                },
+                {
+                    "path": [
+                        "condition"
+                    ],
+                    "direct": false,
+                    "description": "当前伤势。"
+                }
+            ],
+            "rules": [
+                {
+                    "id": "base",
+                    "kind": "derive",
+                    "path": [
+                        "baseHealth"
+                    ],
+                    "value": {
+                        "literal": 60
+                    },
+                    "description": "基础生命上限。"
+                },
+                {
+                    "id": "limit",
+                    "kind": "derive",
+                    "path": [
+                        "maxHealth"
+                    ],
+                    "description": "佩戴护符提高上限。",
+                    "value": {
+                        "op": "add",
+                        "args": [
+                            {
+                                "get": [
+                                    "baseHealth"
+                                ]
+                            },
+                            {
+                                "op": "if",
+                                "args": [
+                                    {
+                                        "get": [
+                                            "amulet"
+                                        ]
+                                    },
+                                    {
+                                        "literal": 40
+                                    },
+                                    {
+                                        "literal": 0
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "cap",
+                    "kind": "correct",
+                    "path": [
+                        "health"
+                    ],
+                    "description": "超出上限时截断。",
+                    "value": {
+                        "op": "min",
+                        "args": [
+                            {
+                                "get": [
+                                    "health"
+                                ]
+                            },
+                            {
+                                "get": [
+                                    "maxHealth"
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
+                    "id": "injury",
+                    "kind": "derive",
+                    "path": [
+                        "condition"
+                    ],
+                    "description": "按最终生命判定伤势。",
+                    "value": {
+                        "op": "if",
+                        "args": [
+                            {
+                                "op": "eq",
+                                "args": [
+                                    {
+                                        "get": [
+                                            "health"
+                                        ]
+                                    },
+                                    {
+                                        "get": [
+                                            "maxHealth"
+                                        ]
+                                    }
+                                ]
+                            },
+                            {
+                                "literal": "完好"
+                            },
+                            {
+                                "literal": "受伤"
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    },
+    "access": [],
+    "rules": [],
+    "constraints": [],
+    "functions": {},
+    "actions": [
+        {
+            "id": "join",
+            "title": "入队",
+            "description": "按成员键新增一人，可指定当前生命。不得覆盖已有队员。",
+            "parameters": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "member"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1
+                    },
+                    "member": {
+                        "type": "object",
+                        "required": [
+                            "amulet"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "amulet": {
+                                "type": "boolean"
+                            },
+                            "health": {
+                                "type": "number",
+                                "minimum": 0
+                            }
+                        }
+                    }
+                }
+            },
+            "conversions": [],
+            "requires": {
+                "literal": true
+            },
+            "effects": [
+                {
+                    "create": {
+                        "in": "team",
+                        "key": {
+                            "param": [
+                                "id"
+                            ]
+                        }
+                    },
+                    "value": {
+                        "param": [
+                            "member"
+                        ]
+                    }
+                }
+            ]
+        },
+        {
+            "id": "unequip",
+            "title": "卸下护符",
+            "description": "已佩戴时卸下。",
+            "parameters": {
+                "type": "object",
+                "required": [
+                    "who"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "who": {
+                        "target": [
+                            "player",
+                            "team"
+                        ]
+                    }
+                }
+            },
+            "conversions": [],
+            "requires": {
+                "get": {
+                    "of": "who",
+                    "path": [
+                        "amulet"
+                    ]
+                }
+            },
+            "effects": [
+                {
+                    "path": {
+                        "of": "who",
+                        "path": [
+                            "amulet"
+                        ]
+                    },
+                    "value": {
+                        "literal": false
+                    }
+                }
+            ]
+        },
+        {
+            "id": "equip",
+            "title": "佩戴护符",
+            "description": "空槽时佩戴，不回血。",
+            "parameters": {
+                "type": "object",
+                "required": [
+                    "who"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                    "who": {
+                        "target": [
+                            "player",
+                            "team"
+                        ]
+                    }
+                }
+            },
+            "conversions": [],
+            "requires": {
+                "op": "not",
+                "args": [
+                    {
+                        "get": {
+                            "of": "who",
+                            "path": [
+                                "amulet"
+                            ]
+                        }
+                    }
+                ]
+            },
+            "effects": [
+                {
+                    "path": {
+                        "of": "who",
+                        "path": [
+                            "amulet"
+                        ]
+                    },
+                    "value": {
+                        "literal": true
+                    }
+                }
+            ]
+        }
+    ],
+    "views": {
+        "team": {
+            "paths": [
+                [
+                    "hero"
+                ],
+                [
+                    "party"
+                ]
+            ],
+            "description": "玩家与队员的生命及装备。"
+        }
+    }
+}

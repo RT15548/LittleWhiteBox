@@ -1,10 +1,5 @@
-import {
-    DEFAULT_PRESET_NAME,
-    normalizeAgentConfig,
-    normalizeMaxTokens,
-    normalizePresetName,
-} from './config.js';
-import { agentApiRole, rolePreset, rolePresetName, AGENT_API_COPY, executionApi } from './api-roles.js';
+import { normalizeAgentConfig, normalizeMaxTokens, normalizeModel } from './config.js';
+import { connectionFor, findModel, selectedModelId, MODEL_COPY } from './models.js';
 import { normalizeWebSettings } from './web/settings.js';
 import { normalizeModelListAuth, supportsModelListAuth } from './model-list-auth.js';
 import { VERTEX_PROVIDER, VERTEX_LABEL, vertexRuntimeFields } from './vertex-config.js';
@@ -70,20 +65,17 @@ export function getToolModeLabel(providerConfig = {}) {
 }
 
 export function resolveActiveProviderConfig(configValue = {}, options = {}) {
-    const config = normalizeAgentConfig(configValue || {});
-    const requested = normalizePresetName(options.presetName || config.currentPresetName || DEFAULT_PRESET_NAME);
-    const mainName = Object.hasOwn(config.presets, requested) ? requested : config.currentPresetName;
-    const role = agentApiRole(options.role);
-    const explicitPreset = role === 'main' && Boolean(options.presetName);
-    const name = explicitPreset ? mainName : rolePresetName(config, role);
-    const preset = explicitPreset ? config.presets[name] : rolePreset(config, role);
-    // The default projection is also used by existing editors to show an empty main model.
-    if (!preset || (options.role !== undefined && !preset.model.trim())) throw new Error(AGENT_API_COPY.missing(role));
-    return resolveAgentPreset(preset, config, name, options.timeoutMs);
+    const config = configValue?.services ? configValue : normalizeAgentConfig(configValue || {});
+    const id = options.modelId ?? selectedModelId(config, options.scope);
+    const entry = findModel(config, id);
+    if (!entry && !options.allowEmpty) throw new Error(MODEL_COPY.missing);
+    const preset = entry ? connectionFor(entry) : { ...normalizeModel(), provider: '', baseUrl: '' };
+    if (options.reasoning) preset.reasoning = options.reasoning;
+    return resolveAgentPreset(preset, config, entry?.service.name || '', options.timeoutMs);
 }
 
 export function resolveExecutionProviderConfig(config, scope, options = {}) {
-    return resolveActiveProviderConfig(config, { ...options, role: executionApi(config, scope) });
+    return resolveActiveProviderConfig(config, { ...options, scope });
 }
 
 export function resolveAgentPreset(providerConfig, settings, name, timeoutMs = AGENT_REQUEST_TIMEOUT_MS) {
@@ -102,9 +94,11 @@ export function resolveAgentPreset(providerConfig, settings, name, timeoutMs = A
         temperature: resolveTemperature(providerConfig),
         sendTemperature: shouldSendTemperature(providerConfig),
         maxTokens: normalizeMaxTokens(providerConfig.maxTokens),
+        contextWindow: providerConfig.contextWindow,
         timeoutMs: Number(timeoutMs) || AGENT_REQUEST_TIMEOUT_MS,
         toolMode: providerConfig.toolMode === NATIVE_SIMPLE && !isToolModeProvider(provider)
             ? 'native' : providerConfig.toolMode || 'native',
+        ...(provider === 'openai-responses' ? { responsesInstructionRole: providerConfig.responsesInstructionRole } : {}),
         reasoning: resolveRuntimeReasoning(context, providerConfig.reasoning),
         sampling: providerConfig.sampling,
     };

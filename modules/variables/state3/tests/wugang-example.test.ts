@@ -37,7 +37,7 @@ interface Docket {
     people: Record<string, { trust: number; testified: boolean; name: string }>;
     claims: Record<string, { speaker: string; text: string; stance: string }>;
     leads: Record<string, { opened: boolean; title: string }>;
-    verdict: { status: string; evidenceUsed: string[] };
+    verdict: { status: string; evidenceUsed: string[]; reason: string };
 }
 const docket = (state: Json) => (state as unknown as { docket: Docket }).docket;
 const start = async () => accepted(await initialize(compiled)).state;
@@ -270,7 +270,9 @@ test('the deadline cannot be bypassed by an accusation later in the same batch',
 });
 
 test('players can explicitly close without accusing, and every ending stops substantive actions', async () => {
-    const state = await run(await start(), [action('close_case', { reason: '现有证据不足，暂不指控。' })]);
+    const reason = '现有证据不足，暂不指控。';
+    const state = await run(await start(), [action('close_case', { reason })]);
+    assert.equal(docket(state).verdict.reason, reason);
     assert.equal(docket(state).verdict.status, 'no_accuse');
     assert.equal((await trial(state, [evidence('discover')])).ok, false);
     assert.equal((await trial(state, [action('close_case', { reason: '重复结案' })])).ok, false);

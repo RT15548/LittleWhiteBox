@@ -16,7 +16,7 @@ export function parseTavernTaskCandidatesGenerationResponse(value = ''): TavernT
 export function tavernTaskRequestErrorText(error: unknown): string {
     if (error instanceof DOMException && error.name === 'AbortError') {return '';}
     const message = error instanceof Error ? error.message : String(error || 'task_request_failed');
-    if (message === '请先配置分身模型。' || message.includes('分身模型')) {return '请先配置分身模型。';}
+    if (error instanceof Error && 'code' in error && error.code === 'tavern_model_required') {return error.message;}
     if (message.startsWith('task_board_revision_conflict')) {return '委托板已被更新，本次迟到结果没有覆盖新内容。';}
     if (message.startsWith('task_board_epoch_conflict')) {return '委托板已经换新，请重新打开后再操作。';}
     if (message.startsWith('task_revision_conflict') || message.startsWith('task_version_conflict')) {

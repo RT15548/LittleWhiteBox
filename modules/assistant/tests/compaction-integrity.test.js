@@ -30,14 +30,13 @@ function harness({ messages, summary = '', threshold = 2500, inputLimit = 5000, 
     const controller = createHistoryCompactionController({ createRequestRetry: () => createModelRequestRetry({ wait: async () => {} }), state, render() {}, persistSession() { saved.push(structuredClone(state)); return saveResult; }, showToast() {},
         getActiveProviderConfig: () => providerConfig, formatToolResultDisplay: format, buildTextWithAttachmentSummary: text => text,
         compactionThreshold: () => threshold, requestInputLimit: () => inputLimit,
-        buildContextMeterLabel: () => '',
         toProviderMessages: (messages, { historySummary = currentHistorySummary(state) } = {}) => [...(historySummary ? [{ role: 'system', content: historySummary }] : []), ...buildProviderMessagesFromHistory(messages)],
         updateContextStats(messages) { state.contextStats = { usedTokens: estimateConversationTokens({ messages, providerConfig }), budgetTokens: 256000 }; },
     });
     const adapter = { chat: async request => {
         requests.push(request); return respond(request, requests.length);
     } };
-    return { state, requests, saved, run: signal => controller.ensureContextBudget(adapter, signal) };
+    return { state, requests, saved, run: (signal, options) => controller.ensureContextBudget(adapter, signal, options) };
 }
 
 test('an archived delegation hands saved paths and unpaid recovery handles to the next model request', async () => {
@@ -71,7 +70,7 @@ test('an archived web page still identifies exactly where to resume the same fet
     const pages = createWebResults(() => 'archive-fixture');
     const first = pages.project({ ok: true, results: [{ text: 'x'.repeat(15000) + 'END-OF-SOURCE' }] });
     const { reference, nextOffset } = first.data;
-    const h = harness({ inputLimit: 15000, threshold: 2000, format: formatToolResultDisplay,
+    const h = harness({ inputLimit: 12000, threshold: 2000, format: formatToolResultDisplay,
         messages: [{ role: 'assistant', toolCalls: [{ id: 'fetch', name: TOOL_NAMES.WEB_FETCH, arguments: '{}' }] },
             { role: 'tool', toolName: TOOL_NAMES.WEB_FETCH, toolCallId: 'fetch', content: JSON.stringify(first) }],
         respond(request) {
@@ -131,6 +130,26 @@ for (const provider of ['anthropic', 'sillytavern-claude']) test(provider + ' re
     assert.deepEqual(recent[0].providerPayload.anthropicContent.slice(0, 2).map(b => b.type), ['redacted_thinking', 'thinking']);
 });
 
+// Lost work / paid failure: the unseen batch must fit the actual replay, including any mandatory thinking.
+for (const model of ['claude-sonnet-4-5', 'deepseek-v4-flash']) test(model + ' prices the unread batch as replayed after a checkpoint', async () => {
+    const unread = cycle('unread', 14000);
+    unread[0].providerPayload.anthropicContent[0].thinking = 't'.repeat(17000);
+    const h = harness({ model, messages: [...cycle('old', 12000), ...unread], inputLimit: 8000 });
+    const run = () => h.run(undefined, { unseenBatchSize: unread.length });
+    if (model === 'deepseek-v4-flash') {
+        await assert.rejects(run(), { code: 'assistant_context_over_budget' });
+        assert.equal(h.requests.length, 0);
+        assert.equal(h.saved.length, 0);
+        return;
+    }
+    const next = await run();
+    for (const messages of [next, h.saved.at(-1).messages]) {
+        assert.deepEqual(messages.filter(m => m.role === 'tool').map(m => m.content), unread.slice(1).map(m => m.content));
+        assert.deepEqual(messages.find(m => m.role === 'assistant').providerPayload.anthropicContent,
+            unread[0].providerPayload.anthropicContent.slice(1));
+    }
+});
+
 // A request full of signed thinking still needs a real checkpoint; the next legal request must retain the newest receipts.
 test('Claude can compact when all tool batches fit after removing old thinking but the original request cannot be sent', async () => {
     const groups = ['first', 'middle', 'latest'].map(id => cycle(id, 40));
@@ -170,6 +189,37 @@ test('even a latest batch larger than one request is summarized in pieces withou
     assert.deepEqual(result.map(m => m.role), ['system', 'user']);
     assert.ok(h.requests.length > 1);
     assert.equal(h.saved.length, 1);
+});
+
+// Even if the latest batch alone would fit below the trigger, it must not consume the next turn's headroom.
+test('a parallel batch above the raw cap is archived whole even below the trigger', async () => {
+    const latest = cycle('latest', 0);
+    latest[1].content = '甲'.repeat(2000);
+    latest[2].content = '乙'.repeat(2000);
+    const h = harness({ messages: [...cycle('older'), ...latest], threshold: 5000, inputLimit: 7000 });
+    const next = await h.run();
+    assert.ok(h.state.compactions.at(-1).after < 5000);
+    assert.deepEqual(next.map(m => m.role), ['system', 'user']);
+    const sources = h.requests.map(summarySource).join('');
+    for (const result of latest.slice(1)) assert.equal(sources.split(result.content[0]).length - 1, result.content.length);
+    const count = h.requests.length;
+    h.state.messages.push(...cycle('small', 100));
+    await h.run();
+    assert.equal(h.requests.length, count);
+});
+
+// Lost usage: invalidate the old input only on commit, never discard paid summary usage.
+test('a checkpoint only replaces the prior context measurement when it commits', async () => {
+    for (const ok of [true, false]) {
+        const h = harness({ saveResult: { ok, error: 'quota' },
+            respond: () => ({ ...summaryResult('memory'), usage: { input_tokens: 300 } }) });
+        h.state.modelUsage = { last: { inputTokens: 9000 }, total: { inputTokens: 9000 } };
+        if (ok) await h.run();
+        else await assert.rejects(h.run(), error => error.compactionReported === true);
+        assert.equal(h.saved.at(-1).modelUsage.last, undefined);
+        assert.equal(h.state.modelUsage.last?.inputTokens, ok ? undefined : 9000);
+        assert.equal(h.state.modelUsage.total.inputTokens, 9000 + h.requests.length * 300);
+    }
 });
 
 test('a failed checkpoint write restores tool evidence and the previous summary before reporting the failure', async () => {

@@ -47,7 +47,7 @@ const workspaceEditorTheme = EditorView.theme({
     '&': {
         height: '100%',
         backgroundColor: 'transparent',
-        color: '#3a352f',
+        color: 'var(--xb-assistant-text)',
         fontFamily: '"Cascadia Code", "Consolas", monospace',
         fontSize: '12px',
     },
@@ -66,19 +66,19 @@ const workspaceEditorTheme = EditorView.theme({
     '.cm-gutters': {
         backgroundColor: 'transparent',
         border: 'none',
-        color: '#9a9084',
+        color: 'var(--xb-assistant-text-muted)',
     },
     '.cm-activeLineGutter': {
-        backgroundColor: 'rgba(167, 95, 67, 0.08)',
+        backgroundColor: 'var(--xb-assistant-accent-soft)',
     },
     '.cm-activeLine': {
-        backgroundColor: 'rgba(167, 95, 67, 0.05)',
+        backgroundColor: 'var(--xb-assistant-surface-soft)',
     },
     '.cm-cursor': {
-        borderLeftColor: '#814733',
+        borderLeftColor: 'var(--xb-assistant-accent-strong)',
     },
     '.cm-selectionBackground, .cm-content ::selection': {
-        backgroundColor: 'rgba(196, 122, 88, 0.22)',
+        backgroundColor: 'var(--xb-assistant-border)',
     },
     '&.cm-focused': {
         outline: 'none',

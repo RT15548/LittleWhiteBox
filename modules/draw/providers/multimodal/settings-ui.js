@@ -160,7 +160,10 @@ function bindFrame(document, provider) {
             for (const key of paramKeys) field(key).value = params[key];
         },
     });
+    let sendMode;
+    const imageApi = bindImageApiFields({ document, provider, report, getSendMode: () => sendMode });
     const test = bindTestView({ document, provider, getSettings: getState, report,
+        hasUnsavedAuth: () => provider === 'gemini' && imageApi.read().authMode !== getState().authMode,
         isSaving: () => globalBusy > 0, onPreviewChange: () => promptEditor.refreshPreview() });
     async function whileSaving(operation) {
         globalBusy++;
@@ -176,8 +179,6 @@ function bindFrame(document, provider) {
     const apiDefaults = createDefaultSettings(provider);
     const apiFields = apiFieldsFor(provider);
     const sendButtons = [...document.querySelectorAll('[data-send-mode]')];
-    let sendMode;
-    const imageApi = bindImageApiFields({ document, provider, report, getSendMode: () => sendMode });
     let statusCheck;
     mountServerPluginGuide($('mm-backend-guide'), 'mm-backend');
     function setSendMode(next) {
@@ -209,6 +210,7 @@ function bindFrame(document, provider) {
         field('timeout').value = config.timeout / 1000;
         setSendMode(config.sendMode);
         imageApi.fill(config);
+        test.refreshSubmit();
     };
     const api = createApiPresetPage({
         presetOptions: { fields: apiFields, normalizeConfig: value => Object.fromEntries(apiFields.map(key => [key, value[key] ?? apiDefaults[key]])) },
@@ -383,10 +385,15 @@ function bindFrame(document, provider) {
             if (selected) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
         });
         document.querySelectorAll('[data-page]').forEach(node => node.classList.toggle('active', node.dataset.page === view));
+        if (view === 'test') test.refreshSubmit();
         if (view === 'llm') agentSurface = attachDrawAgentSettingsSurface({ surface: agentSurface, getRoot: () => $('mm-agent'), logPrefix: label });
         if (view === 'prompts') promptEditor.refreshPreview();
         if (view === 'gallery') observeBackgroundTask(sections.renderGalleryManagement(), { source: import.meta.url, operation: 'openGallery' });
     }
+    on('#mm-review-auth', 'click', () => {
+        switchView('api');
+        $('mm-api-save').focus();
+    });
     document.addEventListener('click', event => {
         const tab = event.target.closest('[data-tab]');
         if (tab) switchView(tab.dataset.tab);

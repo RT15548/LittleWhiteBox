@@ -10,6 +10,10 @@ export function clearLifecycleFailure(id) {
 }
 
 export function showLifecycleFailure(operation, error, retry) {
+    if (operation.checksOnly) {
+        if (!notices.has(operation.id)) showFailure(operation.id, COPY.checksPending(operation.from, operation.to), error, retry);
+        return;
+    }
     showFailure(operation.id, COPY.lifecyclePending(operation.from, operation.to), error, retry,
         operation.recordingFailed ? COPY.lifecycleRecordRetry : COPY.lifecycleRetry);
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bindDreamEventSource, captureDreamEventSource } from '../dream/event-source.js';
 import { captureDreamMessageSource } from '../dream/message-source.js';
-import { chooseDreamInscription, createDreamLettering, dreamSentenceCandidates } from '../dream/inscription.js';
+import { chooseDreamInscription, dreamPassage } from '../dream/inscription.js';
 import { isolateDreamCopy } from '../dream/native-copy.js';
 import { createDreamReceipt, DREAM_RECEIPT_KEY } from '../dream/save-proof.js';
 import { indexDream } from '../dream/projection.js';
@@ -30,49 +30,51 @@ function fixture() {
     return { old, card, A, B, E, reply, chat, view };
 }
 
-test('history counts a saved floor once, and can only read evidence known at that floor', async () => {
-    const { A, B, chat, reply, view } = fixture();
-    const event = `event:${A.id}`, message = `message:${B.id}`;
+test('one bubble per exact excerpt, across cards and floors, with no future fragments in history', async () => {
+    const { A, B, E, chat, reply, view } = fixture();
     let index = await view();
-    const facts = view => view.rows.map(({ id, count, marked }) => [id, count, marked]);
-    assert.deepEqual(facts(index.view(null, 0)), [[event, 2, false], [message, 1, false]]);
-    assert.deepEqual(facts(index.view(2, 0)), [[event, 1, true], [message, 1, true]]);
-    assert.deepEqual(facts(index.view(3, 0)), [[event, 2, true], [message, 1, false]]);
-    assert.deepEqual(facts(index.view(4, 0)), [[event, 2, false], [message, 1, false]]);
-    assert.deepEqual(index.detail(event, 2).parts.map(part => part.text), [original]);
-    assert.deepEqual(index.detail(event, 4).parts.map(part => part.text), [later, original]);
+    const facts = page => page.rows.map(({ caption, count, marked }) => [caption, count, marked]);
+    const [first, second] = index.view(null, 0).rows;
+    assert.notEqual(first.id, second.id);
+    assert.deepEqual(facts(index.view(null, 0)), [[original, 1, false], [later, 1, false]]);
+    assert.deepEqual(facts(index.view(2, 0)), [[original, 1, true]]);
+    assert.deepEqual(facts(index.view(3, 0)), [[original, 1, false], [later, 1, true]]);
+    assert.deepEqual(facts(index.view(4, 0)), [[original, 1, false], [later, 1, false]]);
+    assert.equal(index.detail(first.id, 4).text, original);
+    assert.equal(index.detail(second.id, 2), null);
+    assert.equal(index.detail(second.id, 4).text, later);
     assert.equal(index.history(1).recorded, false);
     assert.equal(index.history(4).recorded, true);
     assert.deepEqual(index.history(4).members, []);
+    assert.equal(index.latest, 3);
+    assert.equal(index.history(3).previous, 2);
+    assert.equal(index.history(2).next, 3);
     Object.assign(chat[2], { is_system: true, xb_summary_hidden: true });
     index = await view();
-    assert.deepEqual(facts(index.view(null, 0)), [[event, 2, false], [message, 1, false]]);
-    assert.equal(index.history(2).recorded, true);
-    const prior = chat[2];
-    chat[2] = reply([B]);
+    assert.equal(index.history(2).members.length, 1);
+    chat[2] = reply([E]);
     index = await view();
-    assert.deepEqual(facts(index.view(null, 0)), [[message, 1, false], [event, 1, false]]);
-    chat[2] = prior;
+    assert.deepEqual(facts(index.view(null, 0)), [[later, 2, false]]);
+    chat[2] = reply([{ ...A, evidence: [...A.evidence, ...E.evidence] }, B]);
     chat.splice(3, 1);
     index = await view();
-    assert.deepEqual(facts(index.view(null, 0)), [[event, 1, false], [message, 1, false]]);
+    assert.deepEqual(facts(index.view(null, 0)), [[original, 1, false], [later, 1, false]]);
 });
 
-test('the source version does not borrow a changed or replacement text at that floor', async () => {
-    const { A, B, old, chat, view } = fixture();
-    const id = `message:${B.id}`;
-    old.mes = '我说过了。';
+test('stale sources disappear without borrowing new text, other valid sources survive', async () => {
+    const { card, old, chat, view } = fixture();
     let index = await view();
-    assert.deepEqual(index.detail(id, 4).parts, [{ status: 'changed' }]);
-    chat[0] = { ...old, extra: {} };
+    const { id } = index.view(null, 0).rows[0];
+    old.mes = '我说过了。';
+    assert.equal(index.detail(id, 4), null);
     index = await view();
-    assert.deepEqual(index.detail(id, 4).parts, [{ status: 'removed' }]);
-    assert.equal(index.view(null, 0).rows[1].count, 1);
-    assert.ok(index.detail(`event:${A.id}`, 4).parts.every(part => !part.text));
-    const line = '旅人想说「请别走！」，却说不出口。';
-    assert.deepEqual(dreamSentenceCandidates(line), [line]);
-    assert.equal(chooseDreamInscription({ lines: dreamSentenceCandidates(line), title: '红山争吵' }, s => s.length <= 8), '红山争吵');
-    assert.equal(chooseDreamInscription({ lines: dreamSentenceCandidates(line) }, s => s.length <= 8), '');
+    assert.deepEqual(index.view(null, 0).rows.map(row => row.caption), [card.summary]);
+    chat[0] = { ...old, extra: {} };
+    card.summary = '被改过的总结。';
+    index = await view();
+    assert.deepEqual(index.view(null, 0).rows, []);
+    assert.equal(index.latest, null);
+    assert.deepEqual(index.history(2).members, []);
 });
 
 test('a native copy cannot own the original recall or impersonate a removed source after save and reload', async () => {
@@ -83,7 +85,7 @@ test('a native copy cannot own the original recall or impersonate a removed sour
     const chat = [source];
     const read = m => m.extra[DREAM_RECEIPT_KEY];
     const view = () => indexDream({ chat: structuredClone(chat), events: [], read, chunkAt, isCurrent: current });
-    const id = 'message:' + B.id;
+    const [{ id }] = (await view()).view(null, 0).rows;
     const cancel = isolateDreamCopy(chat, 0);
     cancel();
     assert.equal(Object.hasOwn(chat, 'splice'), false);
@@ -96,34 +98,58 @@ test('a native copy cannot own the original recall or impersonate a removed sour
     assert.equal(Object.hasOwn(chat, 'splice'), false);
     let detail = (await view()).detail(id, 1);
     assert.equal(detail.count, 1);
-    assert.equal(detail.parts[0].text, original);
+    assert.equal(detail.text, original);
     // A legacy file may already contain the same receipt twice.
     chat.push({ ...structuredClone(source), mes: '旧版留下的副本。' });
     detail = (await view()).detail(id, 2);
     assert.equal(detail.count, 1);
-    assert.equal(detail.parts[0].floor, 0);
+    assert.equal(detail.floor, 0);
     chat.pop();
     chat.splice(0, 1);
     assert.deepEqual((await view()).view(null, 0).rows, []);
 });
 
-test('membrane sentences retain their speaker and negation; two memories cannot claim the same line', () => {
+test('short passages keep the context of a quoted line and have a stable nonempty inscription', () => {
     const spoken = '她说：“绳子断了。”';
     const unspoken = '她本想说：“绳子断了。”';
-    assert.deepEqual(dreamSentenceCandidates('风停了。' + spoken), ['风停了。', spoken]);
-    assert.deepEqual(dreamSentenceCandidates(unspoken), [unspoken]);
-    const lettering = createDreamLettering(() => true);
-    const a = { lines: dreamSentenceCandidates('别忘了我。桥头落了雪。') };
-    const b = { lines: dreamSentenceCandidates('别忘了我。灯已经灭了。') };
-    lettering.remember('a', a);
-    lettering.remember('a', a);
-    assert.equal(lettering.choose(a), '别忘了我。');
-    lettering.remember('b', b);
-    assert.equal(lettering.choose(a), '桥头落了雪。');
-    assert.equal(lettering.choose(b), '灯已经灭了。');
-    lettering.reset();
-    lettering.remember('a', a);
-    assert.equal(lettering.choose(a), '别忘了我。');
+    assert.equal(dreamPassage('风停了。' + spoken).caption, spoken);
+    assert.equal(dreamPassage(unspoken).caption, unspoken);
+    assert.equal(dreamPassage('旅人想说「请别走！」，却说不出口。').text, '旅人想说「请别走！」，却说不出口。');
+    for (const value of ['嗯', '我在', '没有句号的对白', '别忘了我。', '海风'.repeat(20000), '🌙'.repeat(120), 'a'.repeat(12000)]) {
+        const passage = dreamPassage(value);
+        assert.ok(passage.text.length <= 120 && passage.text.isWellFormed());
+        const label = chooseDreamInscription(passage.caption, s => s.length <= 8);
+        assert.ok(label && label.length <= 8 && label.isWellFormed());
+        assert.ok(passage.text.includes(label.replace(/…$/u, '')));
+    }
+    assert.equal(dreamPassage('  ……  '), null);
+    const long = dreamPassage('那年的冬天。'.repeat(3000) + spoken + '\n他转身离开。' + '雨又下了。'.repeat(3000));
+    assert.equal(long.caption, spoken);
+    assert.equal(long.text, ['那年的冬天。', spoken, '他转身离开。'].join('\n'));
+});
+
+test('closing a quote does not detach its attribution or spend the reading budget on the preceding sentence', () => {
+    const previous = '风'.repeat(108) + '。';
+    for (const quote of ['“我喜欢你！”', '「我喜欢你！」', '『我喜欢你！』', '"我喜欢你!"']) {
+        const line = quote + '这句话她直到列车消失也没有说出口。';
+        assert.deepEqual(dreamPassage(previous + line), { caption: line, text: line });
+        assert.equal(dreamPassage(previous + line + '风停了。').text, line + '\n风停了。');
+        const exact = '风'.repeat(120 - line.length - 2) + '。';
+        assert.equal(dreamPassage(exact + line).text, exact + '\n' + line);
+        const label = chooseDreamInscription(line, value => value.length <= 16);
+        assert.equal(label, '…她直到列车消失也没有说出口。');
+    }
+    const attributed = '“别走！”那是她在梦里听见的声音。';
+    assert.deepEqual(dreamPassage(attributed), { caption: attributed, text: attributed });
+});
+
+test('a long quoted sentence keeps its qualification through both inscription limits', () => {
+    const line = '“我喜欢你！”这句话她直到最后一节车厢消失在铁轨尽头，直到站台上只剩她一个人，也没有说出口。';
+    const { caption, text } = dreamPassage(line);
+    assert.equal(text, line);
+    assert.ok(caption.length <= 32 && caption.endsWith('也没有说出口。'));
+    const label = chooseDreamInscription(caption, value => value.length <= 12);
+    assert.ok(label.length <= 12 && label.endsWith('也没有说出口。'));
 });
 
 test('confirmed saves invalidate only the open chat and update its reader without reopening the view', async () => {
@@ -134,14 +160,15 @@ test('confirmed saves invalidate only the open chat and update its reader withou
         send: data => sent.push(data), report: assert.fail, fullScreen: value => layout.push(value) });
     const request = (action, values) => bridge.request({ session: 1, identity: 'here', requestId: 1, action, ...values });
     await request('open');
+    const [{ id }] = sent.at(-1).result.rows;
     chat.push({ receipt: createDreamReceipt([A]) });
     bridge.changed('elsewhere');
     assert.equal(sent.length, 1);
     bridge.changed('here');
     assert.equal(sent.at(-1).type, 'DREAM_CHANGED');
-    await request('read', { id: 'event:' + A.id });
-    assert.equal(sent.at(-1).result.count, 3);
-    await request('read', { id: 'event:' + A.id, floor: 2 });
+    await request('read', { id });
+    assert.equal(sent.at(-1).result.count, 2);
+    await request('read', { id, floor: 2 });
     assert.equal(sent.at(-1).result.count, 1);
     assert.deepEqual(layout, [true]);
     bridge.close();
@@ -173,19 +200,27 @@ test('the view bridge drops an in-flight old-chat lookup and restores the archiv
     assert.deepEqual(layout, [true, false, true, false]);
 });
 
-test('a 30,000-floor overview can page through 3,000 memories without fetching chat prose', async () => {
-    const chat = Array.from({ length: 30000 }, (_, floor) => ({
-        receipt: floor < 3000 ? { sources: [{ kind: 'message', id: 'source-' + floor }] } : null,
+test('a 30,000-floor overview pages 3,000 verified inscriptions without fetching unreferenced prose', async () => {
+    const chat = Array.from({ length: 30000 }, () => ({
         get mes() { throw new Error('The overview must not read unreferenced prose'); },
     }));
+    const events = Array.from({ length: 3000 }, (_, floor) => {
+        const card = { id: 'original-' + floor, summary: '第' + floor + '段往事。' };
+        const ref = bindDreamEventSource(captureDreamEventSource(card), card, card);
+        chat[floor].receipt = { sources: [{ kind: 'event', ...ref }] };
+        return card;
+    });
     const index = await indexDream({
-        chat, events: [], read: msg => msg.receipt, chunkAt, isCurrent: current, yieldTurn: async () => {},
+        chat, events, read: msg => msg.receipt, chunkAt, isCurrent: current, yieldTurn: async () => {},
     });
     const ids = new Set();
     let offset = 0;
     do {
         const page = index.view(null, offset);
-        for (const row of page.rows) ids.add(row.id);
+        for (const row of page.rows) {
+            ids.add(row.id);
+            assert.ok(row.caption);
+        }
         offset = page.next;
     } while (offset !== null);
     assert.equal(ids.size, 3000);
@@ -207,22 +242,28 @@ test('a stale excerpt does not discard the event or attach a changed scene overv
     assert.deepEqual(sources[0].evidence, []);
     chat.push({ receipt: { sources } });
     const view = atoms => indexDream({ chat, events: [card], atoms, read: msg => msg.receipt, chunkAt, isCurrent: current });
-    assert.deepEqual((await view([atom])).detail(`event:${sources[0].id}`, 1).parts, [{ anchor: true, text: atom.semantic }]);
-    assert.deepEqual((await view([{ ...atom, semantic: '换掉的内容。' }])).detail(`event:${sources[0].id}`, 1).parts,
-        [{ anchor: true, status: 'changed' }]);
+    assert.deepEqual((await view([atom])).view(null, 0).rows.map(row => row.caption), [card.summary]);
+    card.title = '已修改';
+    assert.deepEqual((await view([atom])).view(null, 0).rows.map(row => row.caption), [atom.semantic]);
+    assert.deepEqual((await view([{ ...atom, semantic: '换掉的内容。' }])).view(null, 0).rows, []);
 });
 
-test('a single frequent memory exposes a bounded newest-first list even at 30,000 replies', async () => {
+test('30,000 recalls of one excerpt keep a single short body and verify it once for the overview', async () => {
     const long = '海风越过码头时他把围巾叠好放回了抽屉。天亮时他在渡口等了很久才看见第一班船。他一路跑到码头最尽头也没有再见到她。我会等你。';
     const message = { is_user: true, mes: long, extra: {} };
     const ref = captureDreamMessageSource(message, { index: 0, text: long }, chunkAt).bind();
     const chat = [message, ...Array.from({ length: 30_000 }, () => ({ receipt: { sources: [{ kind: 'message', ...ref }] } }))];
-    const index = await indexDream({ chat, events: [], read: msg => msg.receipt, chunkAt, isCurrent: current, yieldTurn: async () => {} });
-    const id = `message:${ref.id}`;
-    assert.equal(chooseDreamInscription(index.caption(id, index.last), s => s.length <= 8), '我会等你。');
-    assert.equal(index.detail(id, index.last).count, 30_000);
-    const page = index.recalls(id, index.last, 0);
-    assert.equal(page.floors[0], index.last);
-    assert.equal(index.recalls(id, index.last, page.next).floors[0], page.floors.at(-1) - 1);
-    assert.deepEqual(index.recalls(id, 2, 0), { floors: [2, 1], next: null, previous: null });
+    let reads = 0;
+    const index = await indexDream({ chat, events: [], read: msg => msg.receipt,
+        chunkAt: (...args) => { reads++; return chunkAt(...args); }, isCurrent: current, yieldTurn: async () => {} });
+    const [{ id, caption }] = index.view(null, 0).rows;
+    assert.equal(reads, 1);
+    assert.equal(caption, '我会等你。');
+    const detail = index.detail(id, index.last);
+    assert.equal(detail.count, 30_000);
+    assert.ok(detail.text.length <= 120 && detail.text.includes(caption));
+    assert.equal(Object.hasOwn(detail, 'parts'), false);
+    assert.equal(index.history(index.last).previous, index.last - 1);
+    assert.equal(index.history(1).next, 2);
+    assert.equal(index.detail(id, 2).count, 2);
 });

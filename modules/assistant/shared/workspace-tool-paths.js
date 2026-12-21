@@ -19,7 +19,7 @@ const TOOL_PATH_FIELDS = new Map([
 const RESULT_PATH_FIELDS = new Set(['path', 'publicPath', 'filePath', 'directoryPath', 'root', 'rootPath', 'searchPath', 'fromPath', 'toPath', 'taskPath', 'sourcePath', 'outputDir']);
 const RESULT_PATH_LISTS = new Set(['paths', 'suggestions', 'skippedPaths', 'conflictPaths']);
 const DIAGNOSTIC_FIELDS = new Set(['error', 'raw', 'message', 'suggestion', 'summary']);
-const RESULT_RECORDS = new Set(['items', 'files', 'results', 'changes', 'readErrors', 'validation', 'issue', 'images', 'tasks', 'assets', 'asset']);
+const RESULT_RECORDS = new Set(['items', 'files', 'results', 'changes', 'readErrors', 'warnings', 'validation', 'issue', 'images', 'tasks', 'assets', 'asset']);
 
 // Model/host boundary only. UI writes, repository snapshots and conflict
 // observations retain their stored paths and never enter this adapter.

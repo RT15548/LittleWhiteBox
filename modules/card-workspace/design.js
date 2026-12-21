@@ -2,10 +2,21 @@ import { getHostRequestHeaders } from '../../shared/host-request-headers.js';
 import { sha256 } from '../../libs/js-sha256.mjs';
 import { COPY } from './copy.js';
 
-// One design document per character card, stored with the SillyTavern user's
-// files: it follows the account across devices and is never part of a card export.
-// The card avatar filename identifies the card; rename and delete follow the host events.
-const fileName = avatar => `LittleWhiteBox_CardDesign_${sha256(avatar)}.md`;
+// The host has no file listing. The check directory stores names only;
+// editing one document never uploads another document's contents.
+function accountDocument(prefix, extension) {
+    const fileName = avatar => `LittleWhiteBox_${prefix}_${sha256(avatar)}.${extension}`;
+    return {
+        read: (avatar, signal) => readDocument(fileName(avatar), signal),
+        save: (avatar, content, signal) => writeDocument(fileName(avatar), content, signal),
+    };
+}
+
+export const designDocument = accountDocument('CardDesign', 'md');
+export const { read: readDesign, save: writeDesign } = designDocument;
+export const workDocument = accountDocument('CardWork', 'md');
+export const checksDirectory = accountDocument('CardWork', 'json');
+export const checkDocument = relative => accountDocument('CardCheck_' + sha256(relative), 'json');
 
 function encode(content) {
     const bytes = new TextEncoder().encode(content);
@@ -20,16 +31,15 @@ async function post(url, body, signal) {
     if (!response.ok) throw Object.assign(new Error(url === '/api/files/delete' ? COPY.designDeleteFailed : COPY.designWriteFailed), { status: response.status });
 }
 
-/** @returns {Promise<string | null>} null when the card has no design document. */
-export async function readDesign(avatar, signal) {
-    const response = await fetch(`/user/files/${fileName(avatar)}?v=${Date.now()}`, { headers: await getHostRequestHeaders(), signal, cache: 'no-store' });
+async function readDocument(name, signal) {
+    const response = await fetch(`/user/files/${name}?v=${Date.now()}`, { headers: await getHostRequestHeaders(), signal, cache: 'no-store' });
     if (response.status === 404) return null;
     if (!response.ok) throw Object.assign(new Error(COPY.designReadFailed), { status: response.status });
     return response.text();
 }
 
 // The server rejects empty uploads; an emptied document means the card has none.
-export async function writeDesign(avatar, content, signal) {
-    if (!content.trim()) return post('/api/files/delete', { path: `user/files/${fileName(avatar)}` }, signal);
-    return post('/api/files/upload', { name: fileName(avatar), data: encode(content) }, signal);
+async function writeDocument(name, content, signal) {
+    if (!content.trim()) return post('/api/files/delete', { path: `user/files/${name}` }, signal);
+    return post('/api/files/upload', { name, data: encode(content) }, signal);
 }

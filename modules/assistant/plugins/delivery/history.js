@@ -33,7 +33,7 @@ export function deliveryPreludeLengthAt(messages, start, end) {
 }
 
 /** Read only a completed tool result; an argument draft is not a delivered reply. */
-export function deliveredText(messages, index) {
+function successfulDelivery(messages, index) {
     const message = messages[index];
     if (!isSuccessfulReceipt(message, TOOL_DELIVER)) return undefined;
     // IDs may be reused in later batches. Only this batch can own the receipt.
@@ -43,5 +43,25 @@ export function deliveredText(messages, index) {
     const call = request?.role === 'assistant' && request.toolCalls?.find(item => item.id === message.toolCallId && item.name === TOOL_DELIVER);
     if (!call) return undefined;
     const body = parseRecord(call.arguments)?.body;
-    return typeof body === 'string' && body.trim() ? body : undefined;
+    if (typeof body === 'string' && body.trim()) return { body, owner, call };
+}
+
+export function deliveredText(messages, index) {
+    return successfulDelivery(messages, index)?.body;
+}
+
+// Give the summary writer the same answer as the reader. Other calls in
+// the batch, including unsuccessful deliveries, remain ordinary evidence.
+export function projectDeliveredAnswers(messages) {
+    const projected = messages.slice();
+    for (const [index, message] of messages.entries()) {
+        if (message.toolName !== TOOL_DELIVER) continue;
+        const delivery = successfulDelivery(messages, index);
+        if (!delivery) continue;
+        const { owner, call, body } = delivery;
+        const request = projected[owner];
+        projected[owner] = { ...request, toolCalls: request.toolCalls.filter(item => item !== call) };
+        projected[index] = { role: 'assistant', content: body };
+    }
+    return projected;
 }

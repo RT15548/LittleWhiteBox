@@ -19,7 +19,9 @@ import { prepareImageInput } from '../prepared-image-input.js';
 import { fixture } from './helpers/draw-journey.js';
 
 const require = createRequire(import.meta.url);
-const runtime = require('../../../../server-plugin/littlewhitebox-server/tests/runtime-fixture.js').bundle.drawRuntime;
+const { bundle } = require('../../../../server-plugin/littlewhitebox-server/tests/runtime-fixture.js');
+const runtime = bundle.drawRuntime;
+const backend = bundle.createRuntime();
 const { createEnvelopeValidator } = require('../../server/draw-runs/envelope.js');
 const validate = createEnvelopeValidator(runtime);
 const source = 'A character stands beside the sea.';
@@ -78,8 +80,10 @@ function envelopeFor(prepared, imageProvider = 'novelai') {
 
 test('background selection transfers only the selected manuscript to the model while its handoff anchors to the full floor', async () => {
     const original = '门开了。\n[image:existing]\n\n> 窗外的雪停了。\n\n不交给模型的后文。';
+    const selectionText = '门开了。\n\n窗外的骤雨停了。';
     const selected = prepareChatSceneSelection(original, {
-        selectionText: '门开了。\n\n窗外的雪停了。', expectedSourceText: original,
+        selectionText, expectedSourceText: original, displayText: `${selectionText}\n\n不交给模型的后文。`,
+        selectionStart: 0, selectionEnd: selectionText.length,
     }, []);
     const sourceHash = hashSceneSource(normalizeMessageSceneSourceText(original));
     for (const provider of ['sd-webui', 'comfyui', 'gemini', 'openai']) {
@@ -102,7 +106,8 @@ test('background selection transfers only the selected manuscript to the model w
         ] } }] };
         const tasks = await runtime.executePreparedScenePlanner(envelope, { agentCaller: async ({ task }) => {
             const materials = JSON.stringify([task.messages, task.tools]);
-            assert.ok(materials.includes('窗外的雪停了'));
+            assert.ok(materials.includes('窗外的骤雨停了'));
+            assert.ok(!materials.includes('窗外的雪停了'));
             assert.ok(!materials.includes('不交给模型的后文'));
             return { result };
         }, logger: () => {} });
@@ -118,6 +123,18 @@ test('background selection transfers only the selected manuscript to the model w
         assert.ok(placed.indexOf('窗外的雪停了。') < placed.indexOf('[image:selected]'));
         assert.ok(placed.indexOf('[image:selected]') < placed.indexOf('不交给模型的后文。'));
     }
+});
+
+// 后台聊天配图丢失鉴权选项会让中转站拒绝已完成场景分析的请求。
+test('background Gemini images carry the selected auth through the shipped runtime', async () => {
+    const settings = { ...createDefaultSettings('gemini'), apiKey: 'offline-key', authMode: 'bearer' };
+    const prepared = await preparedFor('openai-compatible', {}, naturalPlannerOptions('gemini', settings));
+    const envelope = createScenePlannerEnvelope({ runId: 'gemini-auth', imageProvider: 'gemini', prepared,
+        generationRecipe: createGenerationRecipe('gemini', settings) });
+    const accepted = validate(envelope).envelope;
+    assert.equal(runtime.compileDrawRunImages('gemini', [{ scene: source }], accepted.generationRecipe).context.authMode, 'bearer');
+    envelope.generationRecipe.authMode = 'unknown';
+    assert.throws(() => validate(envelope), { code: 'invalid_draw_run' });
 });
 
 test('background GPT Image floors keep the selected Responses calling model separate from the scene Agent', async () => {
@@ -280,7 +297,65 @@ test('NovelAI bonus drawing survives the built backend, the image request, and c
     assert.deepEqual(await h.api.getRecentEasterEggTitles({ chatId: h.ctx.chatId }), [preview.title]);
 });
 
-// Exercise real config resolution and planner preparation against the unchanged server validator.
+// Exercise the shipped validator and planner together. Each explicit role must override the model default.
+for (const imageProvider of ['novelai', 'sd-webui', 'comfyui', 'gemini', 'openai']) {
+    for (const [responsesInstructionRole, model, expectedRole] of [
+        ['auto', 'gpt-5', 'developer'], ['system', 'gpt-5', 'system'], ['developer', 'gpt-4.1', 'developer'],
+    ]) {
+        test(`${imageProvider}: signed background planner sends Responses role ${responsesInstructionRole}`, async t => {
+            const settings = ['gemini', 'openai'].includes(imageProvider)
+                ? { ...createDefaultSettings(imageProvider), apiKey: 'offline-key' } : null;
+            const generationRecipe = settings ? createGenerationRecipe(imageProvider, settings) : recipeFor(imageProvider);
+            if (imageProvider === 'comfyui') generationRecipe.params.model = 'fixture.safetensors';
+            const providerConfig = resolveActiveProviderConfig({
+                provider: 'openai-responses', model, responsesInstructionRole, baseUrl: 'https://model.invalid', apiKey: 'offline-key',
+            });
+            const prepared = await prepareScenePlannerInput({
+                ...(settings ? naturalPlannerOptions(imageProvider, settings) : { systemInstruction: 'Plan this scene.' }),
+                messageText: source, maxImages: 1, maxPlanImages: 1, maxCharactersPerImage: 1, executionTarget: 'server',
+                agentOptions: { providerConfig }, expansionOptions: { runtime: {} },
+            });
+            const { envelope } = backend.envelopeValidator(createScenePlannerEnvelope({
+                runId: 'responses-role', imageProvider, prepared, generationRecipe,
+            }));
+            assert.equal(envelope.agent.providerConfig.responsesInstructionRole, responsesInstructionRole);
+
+            const requests = [];
+            t.mock.method(globalThis, 'fetch', async (_url, init) => {
+                requests.push(JSON.parse(init.body));
+                return Response.json({ id: 'resp_1', status: 'completed', output: [{
+                    type: 'function_call', call_id: 'plan', name: 'submit_scene_plan', status: 'completed',
+                    arguments: JSON.stringify({ images: [{ insert_after: 1, scene: 'By the sea.', characters: [] }] }),
+                }] });
+            });
+            const tasks = await backend.runtime.executePreparedScenePlanner(envelope, { agentCore: backend.agentCore });
+            assert.equal(requests.length, 1);
+            assert.equal(requests[0].input[0].role, expectedRole);
+            assert.ok(requests[0].input[0].content.includes(prepared.planner.prompt.systemPrompt));
+            assert.equal(Object.hasOwn(requests[0], 'instructions'), false);
+            assert.equal(backend.runtime.compileDrawRunImages(imageProvider, tasks, envelope.generationRecipe).items.length, 1);
+        });
+    }
+}
+
+test('background Responses role is optional, strictly enumerated and exclusive to the Responses planner', async () => {
+    const input = envelopeFor(await preparedFor('openai-responses'));
+    delete input.agent.providerConfig.responsesInstructionRole;
+    assert.doesNotThrow(() => backend.envelopeValidator(input));
+    for (const role of ['user', '', 'SYSTEM', ' auto ', null, false, 0, ['system'], {}]) {
+        input.agent.providerConfig.responsesInstructionRole = role;
+        assert.throws(() => backend.envelopeValidator(input), {
+            code: 'invalid_draw_run', status: 400, message: 'agent.providerConfig.responsesInstructionRole is invalid',
+        });
+    }
+    const other = envelopeFor(await preparedFor('openai-compatible'));
+    other.agent.providerConfig.responsesInstructionRole = 'system';
+    assert.throws(() => backend.envelopeValidator(other), {
+        code: 'invalid_draw_run', status: 400, message: 'agent.providerConfig.responsesInstructionRole is not allowed',
+    });
+});
+
+// Exercise real config resolution and planner preparation against the server validator.
 // Hand-written provider configs previously missed new settings leaking into the Draw Run protocol.
 for (const imageProvider of ['novelai', 'sd-webui', 'comfyui']) {
     test(`${imageProvider}: every Agent route submits supported fields without changing model settings`, async t => {

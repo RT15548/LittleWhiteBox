@@ -7,7 +7,8 @@ import { DRAW_RUN_SUBMISSION_COPY } from './draw-capsule-copy.js';
 import { isDrawRunCancelledError } from './draw-run-production.js';
 import { DRAW_LAYERS } from './draw-visuals.js';
 import { SELECTION_IMAGE_LABEL } from './selection-image-control.js';
-import { MIN_SELECTION_LENGTH, SELECTION_CONTEXT_CHARS } from './selection-locate.js';
+import { MIN_SELECTION_LENGTH } from './selection-locate.js';
+import { snapshotDisplayedSelection } from './selection-display.js';
 
 const BUTTON_ID = 'xb-selection-image-btn';
 
@@ -62,15 +63,8 @@ function resolveSelectionTarget(selection) {
     const context = window.SillyTavern?.getContext?.();
     const message = context?.chat?.[mesid];
     if (!message || message.is_user || message.is_system) return null;
-    const before = document.createRange();
-    before.selectNodeContents(mesText);
-    before.setEnd(range.startContainer, range.startOffset);
-    const after = document.createRange();
-    after.selectNodeContents(mesText);
-    after.setStart(range.endContainer, range.endOffset);
-    return { mesid, text, range: range.cloneRange(), mesText, chatViewport: mesText.closest('#chat'), chat: context.chat, chatId: context.chatId, message, sourceText: message.mes,
-        swipeIndex: message.swipe_id ?? 0, contextBefore: before.toString().slice(-SELECTION_CONTEXT_CHARS),
-        contextAfter: after.toString().slice(0, SELECTION_CONTEXT_CHARS) };
+    return { mesid, text, range: range.cloneRange(), mesText, chatViewport: mesText.closest('#chat'),
+        chat: context.chat, chatId: context.chatId, message, sourceText: message.mes, swipeIndex: message.swipe_id ?? 0 };
 }
 
 function placeButton(target) {
@@ -144,9 +138,13 @@ async function triggerGeneration(target) {
         return;
     }
     try {
+        const snapshot = snapshotDisplayedSelection(target.mesText, target.range, target.text);
+        if (!snapshot) {
+            window.toastr?.warning(SCENE_SELECTION_COPY.displayChanged);
+            return;
+        }
         const result = await facade.generateSelectionImage({
-            messageId: target.mesid, selectionText: target.text, expectedSourceText: target.sourceText,
-            contextBefore: target.contextBefore, contextAfter: target.contextAfter,
+            messageId: target.mesid, expectedSourceText: target.sourceText, ...snapshot,
         });
         if (result?.status === 'accepted' || result?.status === 'uncertain') {
             window.toastr?.info(DRAW_RUN_SUBMISSION_COPY[result.status]);

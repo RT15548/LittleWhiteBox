@@ -2005,7 +2005,7 @@ export function useTavernSettingsController(options: TavernSettingsControllerOpt
             error: result.error || '',
         };
         apiSettingsPanelState.configSave = apiConfigSave.value;
-        apiConfigStatus.value = result.ok ? '' : `保存失败：${result.error || 'unknown_error'}`;
+        apiConfigStatus.value = result.ok ? apiSettingsPanel?.savedMessage || '' : `保存失败：${result.error || 'unknown_error'}`;
         const completedStatus = apiConfigSave.value.status;
         apiConfigSaveResetTimer = window.setTimeout(() => {
             if (apiConfigSave.value.requestId !== requestId || apiConfigSave.value.status !== completedStatus) {return;}
@@ -2036,9 +2036,6 @@ export function useTavernSettingsController(options: TavernSettingsControllerOpt
                     apiConfigStatus.value = String(message || '');
                 },
                 saveConfig: handleApiConfigSave,
-                getRuntimeSummaryText: ({ draft, roleLabel, providerLabel }: {
-                    draft: { model?: string }; roleLabel: string; providerLabel: string;
-                }) => `${roleLabel} · ${providerLabel} / ${draft.model || '未选择模型'}`,
             });
         }
         apiSettingsPanelState.configSave = apiConfigSave.value;
@@ -2047,10 +2044,7 @@ export function useTavernSettingsController(options: TavernSettingsControllerOpt
             configSave: apiConfigSave.value,
             inlineToastText: apiConfigStatus.value,
             showAssistantPermissions: false,
-            showDelegateSettings: true,
-            showLogisticsSettings: false,
-            activePage: String(apiSettingsPanelState.configPage || 'main'),
-            delegatePresetHint: '记忆整理会复用这里的分身 API；当前聊天仍使用主 API。',
+            scopes: ['tavern', 'tavernMaintenance'],
             isBusy: options.isRunning.value,
             configLoadError: agentConfigLoadError.value,
         });

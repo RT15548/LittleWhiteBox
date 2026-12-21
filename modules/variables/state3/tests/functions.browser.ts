@@ -38,13 +38,38 @@ export async function verifyBuiltFunctions(api: State3Api) {
             typeof setTimeout,typeof Math.random]`)));
         expect(Array.isArray(absent) && absent.length === 16 && absent.every(value => value === 'undefined'), 'K8: host capabilities unavailable');
         expect(output(await api.tryDefinition(bundle(`()=>Function('return typeof fetch')()`))) === 'undefined', 'K8: dynamic code stays in guest');
-        for (const [source, phase, errorName] of [['()=>1;', 'source', 'SyntaxError'],
-            ['()=>{throw new TypeError("broken inventory");}', 'execute', 'TypeError']]) {
-            const result = await api.tryDefinition(bundle(source));
-            expect(!result.ok && result.diagnostics[0].code === 'function_exception'
-                && result.diagnostics[0].phase === phase && result.diagnostics[0].errorName === errorName
-                && typeof result.diagnostics[0].guestStack === 'string', 'K8: Worker preserves guest error details');
-        }
+        const priorSyntax = dispatched;
+        const invalid = await api.tryDefinition(bundle('()=>1;'));
+        expect(!invalid.ok && invalid.diagnostics[0].code === 'function-syntax'
+            && invalid.diagnostics[0].path === 'variables/functions/compute.js' && invalid.diagnostics[0].column === 6
+            && dispatched === priorSyntax, 'K8: syntax errors point to the source before worker dispatch');
+        const shape = await api.tryDefinition(bundle('async () => true'));
+        expect(!shape.ok && shape.diagnostics[0].code === 'function-shape' && dispatched === priorSyntax,
+            'K8: invalid function kinds fail before dispatch');
+        const dormant = bundle('');
+        dormant.definition.rules = [];
+        const root = 'local/cards/fixture.png/';
+        const check = (source: string, signal?: AbortSignal) => api.checkDraft({ root, avatar: 'fixture.png', name: 'fixture', files: [
+            { path: root + 'variables/definition.json', content: JSON.stringify(dormant.definition) },
+            { path: root + 'variables/functions/compute.js', content: source },
+        ] }, [], { checkOnly: true, signal });
+        const incompatible = await check('() => { using item = null; return true; }');
+        expect(!incompatible.ok && incompatible.diagnostics[0].code === 'function-syntax'
+            && incompatible.diagnostics[0].engine === 'QuickJS' && incompatible.diagnostics[0].column === 15
+            && dispatched === priorSyntax + 1, 'K8: Worker catches dialect mismatch in an unused function');
+        const unused = '() => { throw new Error("dormant"); }';
+        const cancelCheck = new AbortController();
+        hook = () => cancelCheck.abort();
+        const stopped = await check(unused, cancelCheck.signal);
+        hook = undefined;
+        expect(!stopped.ok && stopped.diagnostics[0].code === 'cancelled', 'K8: preflight can be cancelled');
+        const priorRetry = dispatched;
+        expect((await check(unused)).ok && (await check(unused)).ok && dispatched === priorRetry + 1,
+            'K8: only validated sources are reused; checking never calls dormant functions');
+        const thrown = await api.tryDefinition(bundle('()=>{throw new TypeError("broken inventory");}'));
+        expect(!thrown.ok && thrown.diagnostics[0].code === 'function_exception'
+            && thrown.diagnostics[0].phase === 'execute' && thrown.diagnostics[0].errorName === 'TypeError'
+            && typeof thrown.diagnostics[0].guestStack === 'string', 'K8: Worker preserves guest error details');
         const loop = bundle('()=>{while(true){}}');
         const timeout = await api.tryDefinition(loop);
         expect(!timeout.ok && timeout.diagnostics[0].code === 'function_work_limit', 'K8: infinite loop bounded');

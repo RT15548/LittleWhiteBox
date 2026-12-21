@@ -1,5 +1,6 @@
 import { ACTIVITY_COPY as C } from './activity-copy.js';
-import { chromeIcon } from './chrome-icons.js';
+import { compactionPanelMarkup } from './compaction-panel.js';
+import { formatCacheUsage, formatTokenCount } from '../../../agent-core/ui/model-usage.js';
 
 export function contextMeterMarkup() {
     return `<details class="xb-assistant-context" id="xb-assistant-context">
@@ -11,30 +12,38 @@ export function contextMeterMarkup() {
         </summary>
         <section class="xb-assistant-context-popover" aria-labelledby="xb-assistant-context-title">
             <header><strong id="xb-assistant-context-title">${C.context}</strong>
-                <button id="xb-assistant-context-close" type="button" class="xb-assistant-chrome-button" aria-label="${C.closeContext}" title="${C.closeContext}">${chromeIcon('close')}</button>
+                <span id="xb-assistant-context-total"></span>
             </header>
-            <p class="xb-assistant-context-total" id="xb-assistant-context-total"></p>
             <p id="xb-assistant-context-policy"></p>
-            <p id="xb-assistant-context-summary" hidden>${C.contextSummarized}</p>
-            <p id="xb-assistant-context-phase" role="status" hidden></p>
+            <table class="xb-assistant-model-usage" aria-label="${C.cacheStats}" hidden>
+                <thead><tr><th scope="col">${C.cacheStats}</th><th scope="col">${C.cacheCounts}</th><th scope="col">${C.cacheRate}</th></tr></thead>
+                <tbody><tr><th scope="row">${C.sessionTotal}</th><td></td><td></td></tr></tbody>
+            </table>
+            ${compactionPanelMarkup()}
         </section>
     </details>`;
 }
 
-export function renderContextMeter(root, state, { summaryTriggerTokens, buildContextMeterLabel }) {
+export function renderContextMeter(root, state, { summaryTriggerTokens, reportedTokens }) {
     const meter = root.querySelector('#xb-assistant-context-meter');
-    const { usedTokens, budgetTokens, summaryActive } = state.contextStats;
-    const percent = Math.min(100, Math.max(0, usedTokens / budgetTokens * 100));
+    const { budgetTokens } = state.contextStats;
+    const usedTokens = reportedTokens ?? state.contextStats.usedTokens;
+    const percent = budgetTokens > 0 ? Math.min(100, Math.max(0, usedTokens / budgetTokens * 100)) : 100;
     meter.style.setProperty('--context-fill', `${percent}`);
-    meter.classList.toggle('is-warning', usedTokens >= summaryTriggerTokens);
-    const usage = C.contextUsage(buildContextMeterLabel());
+    meter.classList.toggle('is-warning', usedTokens >= budgetTokens || (summaryTriggerTokens !== null && usedTokens > summaryTriggerTokens));
+    const usage = C.contextUsage(formatTokenCount(usedTokens), formatTokenCount(budgetTokens), reportedTokens === undefined);
     meter.setAttribute('aria-label', `${C.context}：${usage}`);
     root.querySelector('#xb-assistant-context-total').textContent = usage;
-    root.querySelector('#xb-assistant-context-policy').textContent = C.contextPolicy(Math.round(summaryTriggerTokens / 1000));
-    root.querySelector('#xb-assistant-context-summary').hidden = !summaryActive;
-    const phase = root.querySelector('#xb-assistant-context-phase');
-    phase.textContent = state.isBusy ? state.progressLabel : '';
-    phase.hidden = !state.isBusy;
+    const table = root.querySelector('.xb-assistant-model-usage');
+    const cache = formatCacheUsage(state.modelUsage?.total);
+    table.hidden = !cache;
+    if (cache) {
+        const cells = table.tBodies[0].rows[0].cells;
+        cells[1].textContent = cache.counts;
+        cells[2].textContent = cache.rate;
+    }
+    root.querySelector('#xb-assistant-context-policy').textContent = summaryTriggerTokens === null
+        ? C.autoCompactionOff : C.contextPolicy(formatTokenCount(summaryTriggerTokens));
 }
 
 export function bindContextMeter(root) {
@@ -46,7 +55,6 @@ export function bindContextMeter(root) {
         if (focus) meter.focus();
     };
     details.addEventListener('toggle', () => meter.setAttribute('aria-expanded', String(details.open)));
-    root.querySelector('#xb-assistant-context-close').addEventListener('click', () => close(true));
     root.addEventListener('pointerdown', event => {
         if (details.open && !details.contains(event.target)) close();
     });

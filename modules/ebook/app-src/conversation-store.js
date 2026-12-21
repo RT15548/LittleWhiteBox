@@ -29,6 +29,7 @@ function serializeMessage(bookId, message = {}, order = 0) {
         bookId,
         order,
         role: message.role,
+        ...(message.turnUsage && { turnUsage: message.turnUsage }),
         content: String(message.content || ''),
         error: !!message.error,
         toolCallId: message.toolCallId ? String(message.toolCallId) : '',
@@ -54,6 +55,7 @@ function normalizeRestoredMessage(message = {}) {
     if (!isPersistableMessage(message)) return null;
     return {
         role: message.role,
+        ...(message.turnUsage && { turnUsage: message.turnUsage }),
         content: String(message.content || ''),
         error: !!message.error,
         toolCallId: message.toolCallId ? String(message.toolCallId) : undefined,
@@ -87,6 +89,7 @@ function resetConversationUiState(state) {
 
 function resetConversationState(state) {
     state.messages = [];
+    state.modelUsage = null;
     resetConversationUiState(state);
     state.historySummary = '';
     state.archivedTurnCount = 0;
@@ -103,6 +106,7 @@ export function createEbookConversationStore(options = {}) {
         return {
             bookId: id,
             messages,
+            modelUsage: state.modelUsage,
             updatedAt: Date.now(),
         };
     }
@@ -112,6 +116,7 @@ export function createEbookConversationStore(options = {}) {
         await db.transaction('rw', ebookSessionsTable, ebookMessagesTable, async () => {
             await ebookSessionsTable.put({
                 bookId: snapshot.bookId,
+                modelUsage: snapshot.modelUsage,
                 historySummary: '',
                 updatedAt: snapshot.updatedAt,
             });
@@ -156,6 +161,7 @@ export function createEbookConversationStore(options = {}) {
             const rows = await ebookMessagesTable.where('bookId').equals(id).toArray();
             rows.sort((left, right) => Number(left.order || 0) - Number(right.order || 0));
             state.messages = rows.map(normalizeRestoredMessage).filter(Boolean);
+            state.modelUsage = session.modelUsage ?? null;
             resetConversationUiState(state);
             state.historySummary = '';
             state.archivedTurnCount = 0;

@@ -1,4 +1,6 @@
 import { currentHistorySummary } from '../state/compaction-history.js';
+import { modelInputLimit } from '../../../agent-core/model-fields.js';
+import { recordModelUsage } from '../../../agent-core/runtime/prompt-cache-usage.js';
 import { buildTokenCounterPayload, estimateTokenCount, estimateConversationTokens } from '../../../agent-core/runtime/context-tokens.js';
 
 const textEncoder = new TextEncoder();
@@ -85,8 +87,26 @@ function logContextStats(reason, {
     console.info('[Assistant][ContextStats][TopEntries]', payloadSummary.topEntries);
 }
 
-export function formatContextCount(tokens) {
-    return `${Math.max(0, Math.round((Number(tokens) || 0) / 1000))}k`;
+// The last main input measures this history; cumulative usage survives edits and summaries.
+export function invalidateContextUsage(state) {
+    if (state.modelUsage?.last) state.modelUsage = { total: state.modelUsage.total };
+}
+
+export function recordMainUsage(state, run, usage) {
+    const prompt = recordModelUsage(state, run, usage);
+    if (prompt) {
+        const { modelId, provider, model } = run.providerConfig;
+        state.modelUsage.last = { ...state.modelUsage.last, modelId, provider, model };
+    }
+    return prompt;
+}
+
+export function reportedContextTokens(state, config) {
+    const last = state.modelUsage?.last;
+    // Legacy receipts without a complete model identity count toward session totals only.
+    if (!last?.modelId || last.modelId !== config.modelId || state.draftAttachments?.length) return undefined;
+    if (last.provider !== config.provider || last.model !== config.model) return undefined;
+    return last.inputTokens;
 }
 
 export function createContextStatsController(deps) {
@@ -101,12 +121,18 @@ export function createContextStatsController(deps) {
 
     // Estimated input one request can carry: the reply shares the window with it.
     function requestInputLimit(providerConfig = getActiveProviderConfig()) {
-        const reply = Number(providerConfig?.maxTokens) || 0;
-        return Math.floor(MAX_CONTEXT_TOKENS - reply);
+        return modelInputLimit({ contextWindow: providerConfig.contextWindow ?? MAX_CONTEXT_TOKENS, maxTokens: providerConfig.maxTokens });
     }
 
     function compactionThreshold() {
-        return Math.min(SUMMARY_TRIGGER_TOKENS, requestInputLimit());
+        const percent = state.config?.compactionPercent;
+        if (percent === 0) return null;
+        const preset = getActiveProviderConfig();
+        const size = preset.contextWindow ?? MAX_CONTEXT_TOKENS;
+        const trigger = percent == null
+            ? Math.floor(size * SUMMARY_TRIGGER_TOKENS / MAX_CONTEXT_TOKENS)
+            : Math.floor(size * percent / 100);
+        return Math.min(trigger, requestInputLimit(preset));
     }
 
     function resolveToolDefinitions(tools = null) {
@@ -117,10 +143,6 @@ export function createContextStatsController(deps) {
         return TOOL_DEFINITIONS;
     }
 
-    function buildContextMeterLabel(stats = state.contextStats) {
-        return `${formatContextCount(stats.usedTokens)}/${formatContextCount(stats.budgetTokens)}`;
-    }
-
     function updateContextStats(messages = [], tools = null) {
         const providerConfig = getActiveProviderConfig();
         const resolvedTools = resolveToolDefinitions(tools);
@@ -128,8 +150,9 @@ export function createContextStatsController(deps) {
         const estimatedTokens = estimateConversationTokens({ messages, tools: resolvedTools, providerConfig });
 
         state.contextStats = {
+            modelId: providerConfig.modelId,
             usedTokens: estimatedTokens,
-            budgetTokens: MAX_CONTEXT_TOKENS,
+            budgetTokens: requestInputLimit(providerConfig),
             summaryActive,
             source: 'estimated',
         };
@@ -144,7 +167,6 @@ export function createContextStatsController(deps) {
     }
 
     return {
-        buildContextMeterLabel,
         compactionThreshold,
         requestInputLimit,
         updateContextStats,

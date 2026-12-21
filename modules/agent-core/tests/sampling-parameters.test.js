@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { createServer } from 'node:http';
-import { normalizeAgentConfig, normalizeAgentPreset } from '../config.js';
+import { normalizeAgentConfig, normalizeModel } from '../config.js';
 import { resolveActiveProviderConfig } from '../provider-resolution.js';
 import { createAgentAdapter } from '../provider-config.js';
 import { buildSamplingParameters } from '../sampling.js';
@@ -96,7 +96,7 @@ test('Claude model restrictions do not change other provider protocols', () => {
 
 test('disabled values survive normalization and all routes omit them', () => {
     const disabled = Object.fromEntries(Object.entries(sampling).map(([key, entry]) => [key, { ...entry, enabled: false }]));
-    const config = normalizeAgentPreset({ sampling: disabled });
+    const config = normalizeModel({ sampling: disabled });
     assert.deepEqual(config.sampling.topP, { enabled: false, value: 0.83 });
     for (const provider of Object.keys(expected)) assert.deepEqual(buildSamplingParameters(provider, config.sampling), {});
 });
@@ -110,11 +110,11 @@ test('main, delegate and presets persist independent sampling', () => {
     };
     const config = normalizeAgentConfig(JSON.parse(JSON.stringify(raw)));
     assert.equal(resolveActiveProviderConfig(config).sampling.topP.value, 0.83);
-    assert.equal(resolveActiveProviderConfig(config, { role: 'delegate' }).sampling.topP.value, 0.61);
-    assert.equal(config.presets.A.sampling.topP.value, 0.42);
-    config.presets.Main.sampling.topP.value = 0.7;
-    assert.equal(config.presets.Delegate.sampling.topP.value, 0.61);
-    assert.equal(config.presets.A.sampling.topP.value, 0.42);
+    assert.equal(resolveActiveProviderConfig(config, { scope: 'assistantDelegate' }).sampling.topP.value, 0.61);
+    assert.equal(config.services[1].models[0].sampling.topP.value, 0.42);
+    config.services[0].models[0].sampling.topP.value = 0.7;
+    assert.equal(config.services[2].models[0].sampling.topP.value, 0.61);
+    assert.equal(config.services[1].models[0].sampling.topP.value, 0.42);
 });
 
 test('actual SDK and host-client requests use route-specific sampling', async t => {

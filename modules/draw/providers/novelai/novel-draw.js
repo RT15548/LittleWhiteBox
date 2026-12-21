@@ -40,7 +40,7 @@ import { DRAW_BACKEND_COPY, createDrawBackendStatusCopy } from '../../shared/dra
 import { createModuleEvents, event_types } from "../../../../core/event-manager.js";
 import { NovelDrawStorage } from "../../../../core/server-storage.js";
 import characterReferenceContract from './character-reference-contract.cjs';
-import { CHARACTER_REFERENCE_COPY, loadCharacterReference } from './character-reference-files.js';
+import { CHARACTER_REFERENCE_COPY, createV5FormData, loadCharacterReference } from './character-reference-files.js';
 import { holdNovelReferenceFiles } from './character-reference-lifecycle.js';
 import { saveCharacterReference } from '../../shared/character-reference-save.js';
 import { prepareNovelReferenceBackend } from './character-reference-backend.js';
@@ -1985,15 +1985,7 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal, retr
             return base64;
         }
 
-        const body = prepared.isV5 ? new FormData() : JSON.stringify(payload);
-        if (prepared.isV5) {
-            const multipart = characterReferenceContract.splitMultipartCharacterReference(payload);
-            for (const { name, base64 } of multipart.parts) {
-                const bytes = Uint8Array.from(atob(base64), value => value.charCodeAt(0));
-                body.append(name, new Blob([bytes], { type: 'image/png' }), 'blob');
-            }
-            body.append('request', new Blob([JSON.stringify(multipart.payload)], { type: 'application/json' }), 'blob');
-        }
+        const body = prepared.isV5 ? await createV5FormData(payload) : JSON.stringify(payload);
         attempt.submit(controller.signal);
         const response = await fetch(prepared.apiUrl, {
             method: 'POST',

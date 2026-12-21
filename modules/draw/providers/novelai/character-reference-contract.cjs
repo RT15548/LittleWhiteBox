@@ -3,6 +3,9 @@
 const FILE_PATTERN = /^lwb-novel-character-ref-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.png$/;
 const MAX_BYTES = 10 * 1024 * 1024;
 const READ_ERROR = '角色参考图读取失败，请更换图片';
+function referenceConversionError(cause) {
+    return Object.assign(new Error('角色参考图转换失败，请更换图片后重试', { cause }), { code: 'character_reference_unreadable' });
+}
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const PNG_END = [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
 
@@ -41,4 +44,4 @@ function splitMultipartCharacterReference(payload) {
     return { payload: { ...payload, parameters: { ...payload.parameters, director_reference_images_cached: cached } }, parts };
 }
 
-module.exports = { isCharacterReferenceFile, isCharacterReferencePng, MAX_BYTES, READ_ERROR, withCharacterReference, splitMultipartCharacterReference };
+module.exports = { isCharacterReferenceFile, isCharacterReferencePng, MAX_BYTES, READ_ERROR, withCharacterReference, splitMultipartCharacterReference, referenceConversionError };

@@ -1,5 +1,5 @@
 import { createAgentAdapter } from '../../agent-core/provider-config.js';
-import { pullModelsForProvider } from '../../agent-core/ui/settings-panel.js';
+import { pullServiceModels } from '../../agent-core/model-list.js';
 import { setHostChatCompletionsRequestHeadersProvider } from '../../../shared/host-llm/chat-completions/client.js';
 
 type UnknownRecord = Record<string, unknown>;
@@ -61,7 +61,7 @@ export async function pullXiaobaiOsAgentModels(
     providerConfig: UnknownRecord,
     options: { signal?: AbortSignal } = {},
 ): Promise<string[]> {
-    return await pullModelsForProvider(providerConfig, { signal: options.signal });
+    return await pullServiceModels(providerConfig, { signal: options.signal });
 }
 
 export async function testXiaobaiOsAgentConnection(

@@ -10,6 +10,7 @@ import { CARD_TOOL, CARD_ASSETS_TOOL, SET_CARD_AVATAR_ACTION } from '../../card-
 import { drawTools, DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, DRAW_COPY } from '../../draw/assistant/contract.js';
 import { READ_IMAGE, READ_IMAGE_TOOL, IMAGE_COPY, imageResultFiles } from '../shared/image-tools.js';
 import { COPY as CARD_COPY } from '../../card-workspace/copy.js';
+import { isPrivateCardPath } from '../../card-workspace/paths.js';
 import { LOOKUP_SCOPES, LOOKUP_SCOPE_PROJECT, LOOKUP_SCOPE_LOCAL } from '../shared/lookup-scope.js';
 import { INSPECT_PAGE, getInspectPageTool } from '../../live-page-inspection/tool-contract.ts';
 import { COPY as INSPECTION_COPY } from '../../live-page-inspection/contract.ts';
@@ -398,7 +399,7 @@ const BASE_TOOL_DEFINITIONS = [
                 'Run one clear, independent subtask in a separate assistant turn and wait for its result.',
                 'Returns the subtask status, its conclusion and summary, and recent tool outcomes. A failed run reports why and may have no conclusion even if it already ran tools.',
                 'Completed means the delegate returned a conclusion; check its findings and tool outcomes before treating the requested work as done.',
-                'Use after you can state the subtask scope and how its result should be merged back into the main answer.',
+                'Use for work where you need the findings rather than the full sources. The delegate’s working conversation stays separate.',
                 'The delegate only knows task/context/deliverable plus its system prompt; include needed paths, facts, constraints, current context, and plan details explicitly.',
                 'The delegate can use normal execution tools, but it does not manage plans and cannot delegate again.',
                 'Drawing results accompany its conclusion: images are saved workspace files; drawingFailures contain unresolved outcomes. A receiptId can be passed to SaveDrawImages to save an existing batch without generating again.',
@@ -409,7 +410,7 @@ const BASE_TOOL_DEFINITIONS = [
                 properties: {
                     task: { type: 'string', description: 'Concrete subtask goal. Include the exact question or work item.' },
                     context: { type: 'string', description: 'Optional necessary background, paths, facts, constraints, current context, plan details, or prior findings.' },
-                    deliverable: { type: 'string', description: 'Optional expected result shape, checks, or evidence to return.' },
+                    deliverable: { type: 'string', description: 'Optional. What you need to continue: the result, checks, evidence locations (path and line or entry), and any exact passages needed for the task.' },
                 },
                 required: ['task'],
                 additionalProperties: false,
@@ -604,6 +605,8 @@ export function describeToolCall(name, args = {}) {
             return INSPECTION_COPY.label;
         case TOOL_NAMES.CARD_FILES:
             if (args.action === SET_CARD_AVATAR_ACTION) return CARD_COPY.setAvatar;
+            if (args.action === 'save' && Array.isArray(args.paths) && args.paths.length
+                && args.paths.every(isPrivateCardPath)) return CARD_COPY.savePrivate;
             return args.action === 'save' ? CARD_COPY.save : CARD_COPY.open;
         case TOOL_NAMES.LS:
             return `查看目录 ${args.path || ''}${args.offset ? `:${args.offset}` : ''}`.trim();

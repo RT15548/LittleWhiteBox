@@ -1,5 +1,5 @@
 import { ACTIVITY_COPY as C } from './activity-copy.js';
-import { formatContextCount } from '../runtime/context-stats.js';
+import { formatTokenCount } from '../../../agent-core/ui/model-usage.js';
 
 export function compactionRow(index, record) {
     return {
@@ -10,7 +10,7 @@ export function compactionRow(index, record) {
             const row = document.createElement(complete && record.summary ? 'details' : 'div');
             row.className = 'xb-assistant-compaction';
             if (complete) {
-                const label = C.compacted(formatContextCount(record.before), formatContextCount(record.after));
+                const label = C.compacted(formatTokenCount(record.before), formatTokenCount(record.after));
                 if (!record.summary) row.textContent = label;
                 else {
                     const heading = document.createElement('summary');

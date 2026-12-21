@@ -1,20 +1,42 @@
 # 在外部制作变量 3.0 角色卡
 
-适用于在本地文件夹、Git、编辑器或外部 AI 工具中制作角色卡的人。流程是：创建或解包规则目录 → 编辑 → 离线检查和试算 → 打包进卡 → 导入酒馆。后续同步到正在使用的卡时，再通知页面重新读取规则。
+在编辑器里编写规则，用随插件发布的命令行工具离线试算，再把规则打包进 JSON 或 PNG 角色卡。离线试算和酒馆内的聊天、面板共用同一套结算引擎。
 
-规则随角色卡携带；聊天进度由酒馆保存。浏览器卡片工作区和外部目录各自持有编辑稿，保存或同步时需处理冲突。
+| 要做什么 | 命令 |
+| --- | --- |
+| 找出规则里的错误和疑点，检查每个开场 | [`check`](#离线检查与试算) |
+| 看这一批操作会发生什么，追查某个值怎么来的 | [`try`](#试算护符与队员) |
+| 把玩法要求写成能反复跑的场景，逐步核对结果和拒绝原因 | [`verify`](#按预期验证玩法) |
+| 将规则写入一张新卡，保留原卡 | [`pack`](#开始制作) |
+
+## 试算护符与队员
+
+安装 Node.js 18 或更新版本，在 LittleWhiteBox 目录运行下面这条命令。示例已经包含规则和操作，可以直接试算成员创建、装备联动和整批结算。
+
+```sh
+node dist/tools/state3.cjs try modules/variables/state3/skill/references/examples/party modules/variables/state3/skill/references/examples/party/story.json
+```
+
+在输出的 `state.party["林.秋"]` 里，`health` 是 60，`maxHealth` 是 100。在 `provenance` 里找这个人的 `health`，能看到生命从入队时的 100 降到 80，卸下护符后又降到 60。重新戴上只恢复上限。
+
+复制示例的 `story.json` 到自己的目录，把最后的 `equip` 改成 `unequip`，再将命令最后一个参数换成副本路径。重复卸下会返回 `action-precondition`，整批操作失败。[查看四步结算过程](variables-v3.md#新角色怎样加入现有规则)
 
 ## 开始制作
 
-安装 Node.js 18 或更新版本，在 LittleWhiteBox 目录执行：
+在 LittleWhiteBox 目录用 `init` 创建自己的项目。它从单人装备示例开始。
 
 ```sh
 node dist/tools/state3.cjs init my-card
 node dist/tools/state3.cjs check my-card
+```
+
+`init` 创建可运行的《护符与生命》示例及 `card.json`。在 `card.json` 中编写角色设定、开场和世界书，在 `variables/` 中编写规则。[按预期验证玩法](#按预期验证玩法)后，打包成能直接导入酒馆的角色卡：
+
+```sh
 node dist/tools/state3.cjs pack my-card my-card/card.json my-card-ready.json
 ```
 
-`init` 创建可运行的“护符与生命”示例及 `card.json`。在 `card.json` 中编写角色设定、开场和世界书，在 `variables/` 中编写规则。`my-card-ready.json` 可直接导入酒馆；玩家启用 3.0 后使用卡上规则，无须再导入一次规则包。
+玩家导入 `my-card-ready.json`，启用 3.0 后即可使用卡上规则，无须再导入一次规则包。
 
 处理现有卡：
 
@@ -38,7 +60,9 @@ node dist/tools/state3.cjs check updated.png
 node dist/tools/state3.cjs try my-card actions.json
 ```
 
-`check` 读取目录、卡文件或独立规则包，检查结构、引用、阶段权限、依赖关系，再计算共用开局及每条备选开局。`pack` 使用同样的检查，通过后才生成卡。
+`check` 读取目录、卡文件或独立规则包，检查结构、引用、阶段权限、依赖关系，再计算共用开局及每条备选开局。先看 `ok` 和 `diagnostics`，再看 `warnings`。即使开局成功，后续动作也可能有[确定错误、条件风险或写入冲突](variables-v3.md#看懂检查规则)。从 `origin` 找到定义位置，结合 `conditions` 和 `evidence` 核对出错条件与值的来源。
+
+`pack` 要求规则能够编译、各开局能成功初始化。打包前请单独运行 `check` 和 `verify`，确认静态提示和玩法结果。
 
 `actions.json` 是操作数组，例如对示例卡卸下护符：
 
@@ -58,6 +82,75 @@ node dist/tools/state3.cjs try my-card actions.json
 计算函数和 `calculate` 脚本在与页面相同的隔离计算环境中运行。工具、`prepare` 和 `committed` 脚本不在离线检查或试算中执行；需要网络、酒馆或真实随机源的流程，在隔离聊天中试玩验证。
 
 命令输出 JSON，成功退出码为 `0`，失败为 `1`。`--help` 显示用法。`schema` 输出当前 `format`、`cardExtension` 和 `definition` 的 JSON Schema，编辑器可直接使用；它来自插件的格式定义。规则语义和玩法字段见[变量 3.0](variables-v3.md#规则文件里分别写什么)。
+
+## 按预期验证玩法
+
+沿用[开始制作](#开始制作)中 `init my-card` 创建的单人示例《护符与生命》。开局已经戴着护符，生命为 80 / 100。我们要验证三件事：卸下时生命降到 60，重复卸下因空槽被拒绝，再戴上只恢复上限。
+
+把下面的内容保存为 `my-card/equipment.json`，与 `variables/` 目录并列：
+
+```json
+{
+  "cases": [{
+    "name": "卸下、重复卸下、重新戴上",
+    "steps": [
+      {
+        "stage": "after",
+        "input": [{ "action": "unequip", "params": {} }],
+        "expect": { "success": [
+          { "op": "eq", "args": [{ "get": ["hero", "amulet"] }, { "literal": false }] },
+          { "op": "eq", "args": [{ "get": ["hero", "maxHealth"] }, { "literal": 60 }] },
+          { "op": "eq", "args": [{ "get": ["hero", "health"] }, { "literal": 60 }] }
+        ] }
+      },
+      {
+        "stage": "after",
+        "input": [{ "action": "unequip", "params": {} }],
+        "expect": { "reject": [{
+          "code": "action-precondition", "operation": 0, "action": "unequip",
+          "condition": { "operator": "eq", "left": { "path": ["hero", "amulet"] }, "right": { "value": true } }
+        }] }
+      },
+      {
+        "stage": "after",
+        "input": [{ "action": "equip", "params": {} }],
+        "expect": { "success": [
+          { "op": "eq", "args": [{ "get": ["hero", "amulet"] }, { "literal": true }] },
+          { "op": "eq", "args": [{ "get": ["hero", "maxHealth"] }, { "literal": 100 }] },
+          { "op": "eq", "args": [{ "get": ["hero", "health"] }, { "before": ["hero", "health"] }] }
+        ] }
+      }
+    ]
+  }]
+}
+```
+
+```sh
+node dist/tools/state3.cjs verify my-card my-card/equipment.json
+```
+
+预期三个步骤的 `status` 都是 `pass`。第二步的 `result.ok` 为 `false`：引擎确实拒绝了重复卸下，拒绝原因也符合预期，所以验证通过。第三步从第一次卸下后的状态继续，检查确实戴上了护符、上限升回 100、当前生命保持不变。
+
+| 报告里的 `status` | 怎么处理 |
+| --- | --- |
+| `pass` | 本次列出的预期都符合。另看 `warnings`，其中可能有这条路线没走到的问题。 |
+| `mismatch` | 实际结果和预期不同。试把第一步预期的生命从 60 改成 59，查看 `cases[0].steps[0].checks` 里的比较值。 |
+| `incomplete` | 缺少判断依据或执行中断。恢复 60，把第一步预期里读取的 `health` 拼成 `heath`，可在 `checks` 里看到 `expectation-missing`。 |
+
+遇到不符或未完成的步骤，这条路线的后续步骤会标记 `skipped`。把例子改回原样再跑一次。打包后，用同一份场景核对要分享的成品卡：
+
+```sh
+node dist/tools/state3.cjs verify my-card-ready.json my-card/equipment.json
+```
+
+### 写自己的场景
+
+- **起点**：每个 `case` 独立开始。默认从第一个开场开始，可指定 `opening`（从 0 计数）或用完整的 `state` 接续一份进度。要验证玩家从开场就能走到这里，用前者。
+- **顺序**：一个步骤的 `input` 是一整批，任何一项失败都会整批退回。拆成两步时，第二步被拒绝会保留第一步的成果。每一步都要写 `stage`（`before` 或 `after`）；依赖准备脚本时，在该步用 `prepared` 给出模拟数据。
+- **预期**：每步在 `success` 和 `reject` 中选一种。`success` 中的判断都要为真，`get` 读这一步结束时的值，`before` 读这一步开始时的值。验证删除可用 `{ "path": ["hero", "note"], "exists": false }`。`reject` 列出预期的拒绝原因，`operation` 是批内从 0 开始的序号。
+- **复验**：在顶层加 `"details": true` 可查看每一步的完整结算结果。报告的 `version` 标识所验的规则包。场景只作为验证输入，放在 `variables/` 外，打包时不会写进卡里。
+
+离线验证直接提交指定操作。要看更新模型能否从自然对话选对动作，请在酒馆里[用实际的更新模型试玩](variables-v3.md#存入角色卡试一轮真实对话)。
 
 ## 对外格式契约
 

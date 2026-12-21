@@ -22,7 +22,7 @@ function fixture(options = {}) {
     const remote = new Map([['A.png', 'saved']]), notices = new Map();
     const read = async avatar => remote.get(avatar) ?? null;
     const write = async (avatar, content) => { if (content.trim()) remote.set(avatar, content); else remote.delete(avatar); };
-    const dependencies = { read, write, readName: async avatar => avatar.replace('.png', ''), failed: (op, error, retry) => notices.set(op.id, { op, error, retry }),
+    const dependencies = { documents: [{ read, save: write }], readName: async avatar => avatar.replace('.png', ''), failed: (op, error, retry) => notices.set(op.id, { op, error, retry }),
         recovered: id => notices.delete(id), ...options };
     if (options.storage) {
         const { read, write } = options.storage;
@@ -37,7 +37,8 @@ function fixture(options = {}) {
             return result;
         } };
     }
-    return { remote, notices, read, write, dependencies, lifecycle: createCardLifecycle(dependencies) };
+    const withWrite = write => createCardLifecycle({ ...dependencies, documents: [{ read, save: write }] });
+    return { remote, notices, read, write, dependencies, withWrite, lifecycle: createCardLifecycle(dependencies) };
 }
 
 // Acceptance contracts (all cost lost drafts or incorrect deletion):
@@ -69,6 +70,28 @@ test('save, chained rename and delete serialize, moving the latest workspace dra
         assert.deepEqual((await readFiles()).map(file => file.path), ['local/notes.md']);
         assert.equal(await metaTable.count(), 0);
     } finally { await db.delete(); }
+});
+
+// A conflicting work file cannot strand the design under a new owner; deletion
+// must retire both copies (private material exposed on a later same-name card).
+test('rename checks all private destinations before copying and delete retires both', async () => {
+    const design = new Map([['A', 'intent']]), work = new Map([['A', 'notes'], ['B', 'other']]);
+    const documents = [design, work].map(files => ({
+        read: async avatar => files.get(avatar) ?? null,
+        save: async (avatar, value) => value ? files.set(avatar, value) : files.delete(avatar),
+    }));
+    let records = [];
+    const { lifecycle } = fixture({ documents, changeDirectory: async () => {},
+        storage: { read: async () => records, write: async value => { records = value; } } });
+    await assert.rejects(lifecycle.rename('A', 'B'));
+    assert.deepEqual([...design], [['A', 'intent']]);
+    assert.equal(work.get('B'), 'other');
+    work.delete('B');
+    await lifecycle.restore();
+    assert.deepEqual([...design], [['B', 'intent']]);
+    assert.deepEqual([...work], [['B', 'notes']]);
+    await lifecycle.delete('B');
+    assert.equal(design.size + work.size, 0);
 });
 
 // Accepted host events must survive a reload even while waiting behind a save;
@@ -169,10 +192,10 @@ test('deleting during a rename upload cannot resurrect the design or working cop
     await db.delete(); await db.open();
     try {
         const started = deferred(), release = deferred(), f = fixture();
-        const lifecycle = createCardLifecycle({ ...f.dependencies, write: async (avatar, content) => {
+        const lifecycle = f.withWrite(async (avatar, content) => {
             if (avatar === 'B.png' && content) { started.resolve(); await release.promise; }
             await f.write(avatar, content);
-        } });
+        });
         await storeFiles([{ path: pathFor('A.png'), content: 'saved' }]);
         const rename = lifecycle.rename('A.png', 'B.png');
         await started.promise;
@@ -188,7 +211,7 @@ test('failed rename and following delete recover across reload while unrelated c
     await db.delete(); await db.open();
     try {
         const f = fixture();
-        const failing = createCardLifecycle({ ...f.dependencies, write: async () => { throw new Error('HTTP 500'); } });
+        const failing = f.withWrite(async () => { throw new Error('HTTP 500'); });
         await storeFiles([{ path: pathFor('A.png'), content: 'saved' }]);
         await edit('A.png', 'unsaved draft');
         await assert.rejects(failing.rename('A.png', 'B.png'));
@@ -211,10 +234,10 @@ test('partial rename retry preserves the moved draft and refuses a different des
     try {
         const f = fixture();
         let fail = true;
-        const lifecycle = createCardLifecycle({ ...f.dependencies, write: async (avatar, content) => {
+        const lifecycle = f.withWrite(async (avatar, content) => {
             if (avatar === 'A.png' && !content && fail) throw new Error('HTTP 500');
             await f.write(avatar, content);
-        } });
+        });
         await storeFiles([{ path: pathFor('A.png'), content: 'saved' }]);
         await edit('A.png', 'draft');
         await assert.rejects(lifecycle.rename('A.png', 'B.png'));
@@ -265,10 +288,10 @@ test('journal appends during an older upload survive its completion and recover 
         if (value.length === 2) recorded.resolve();
     } };
     const f = fixture({ storage, changeDirectory: async () => {}, changed: async () => {} });
-    const lifecycle = createCardLifecycle({ ...f.dependencies, write: async (avatar, content) => {
+    const lifecycle = f.withWrite(async (avatar, content) => {
         if (avatar === 'B.png' && content) { uploading.resolve(); await release.promise; }
         await f.write(avatar, content);
-    } });
+    });
     const first = lifecycle.rename('A.png', 'B.png');
     await uploading.promise;
     const second = lifecycle.rename('B.png', 'C.png');
@@ -284,10 +307,10 @@ test('journal appends during an older upload survive its completion and recover 
 test('another page restores and deletes behind a live rename without blocking unrelated cards', async () => {
     await db.delete(); await db.open();
     const uploading = deferred(), release = deferred(), f = fixture();
-    const left = createCardLifecycle({ ...f.dependencies, write: async (avatar, content) => {
+    const left = f.withWrite(async (avatar, content) => {
         if (avatar === 'B.png' && content) { uploading.resolve(); await release.promise; }
         await f.write(avatar, content);
-    } });
+    });
     try {
         await storeFiles([{ path: pathFor('A.png'), content: 'saved' }]);
         const rename = left.rename('A.png', 'B.png');

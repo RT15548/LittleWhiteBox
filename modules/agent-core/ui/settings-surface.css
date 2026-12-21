@@ -247,7 +247,6 @@
 }
 
 .xb-agent-settings-surface .xb-assistant-inline-status,
-.xb-agent-settings-surface .xb-assistant-runtime,
 .xb-agent-settings-surface .xb-assistant-toast-inline {
     min-height: 18px;
     color: var(--text-secondary);
@@ -267,13 +266,6 @@
 .xb-agent-settings-surface .xb-assistant-save-button.is-error,
 .xb-agent-settings-surface .xb-assistant-inline-status.is-error {
     color: var(--danger);
-}
-
-.xb-agent-settings-surface .xb-assistant-runtime {
-    padding: 11px 12px;
-    background: var(--bg-input);
-    border: 1px solid var(--border);
-    border-radius: 8px;
 }
 
 .xb-agent-settings-surface .xb-assistant-toast-inline:empty {

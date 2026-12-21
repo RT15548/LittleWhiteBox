@@ -1,7 +1,6 @@
 import { ScenePlannerError } from './scene-plan-contract.js';
 import { normalizeAgentConfig } from '../../agent-core/config.js';
 import { DRAW_AGENT_SCOPE } from './agent-execution.js';
-import { executionApi } from '../../agent-core/api-roles.js';
 import {
     isSillyTavernProvider,
     resolveActiveProviderConfig,
@@ -72,35 +71,13 @@ async function readAgentSettings(overrides = {}) {
     }
 }
 
-function assertCurrentPreset(rawSettings, normalizedSettings) {
-    if (!rawSettings || typeof rawSettings !== 'object' || Array.isArray(rawSettings)) return;
-    const requestedName = String(rawSettings.currentPresetName || '').trim();
-    const rawPresets = rawSettings.presets;
-    const hasRequestedPreset = rawPresets
-        && typeof rawPresets === 'object'
-        && !Array.isArray(rawPresets)
-        && Object.prototype.hasOwnProperty.call(rawPresets, requestedName);
-    if (requestedName && !hasRequestedPreset) {
-        throw new ScenePlannerError(
-            `共享 Agent 当前主预设「${requestedName}」不存在。`,
-            'AGENT_PRESET_INVALID',
-        );
-    }
-    const normalizedName = String(normalizedSettings?.currentPresetName || '').trim();
-    if (!normalizedName || !normalizedSettings?.presets?.[normalizedName]) {
-        throw new ScenePlannerError('共享 Agent 当前主预设无法解析。', 'AGENT_PRESET_INVALID');
-    }
-}
-
 function resolveDrawProviderConfig(rawSettings, timeout) {
     let settings;
     let providerConfig;
     try {
         settings = normalizeAgentConfig(rawSettings || {});
-        const role = executionApi(settings, DRAW_AGENT_SCOPE);
-        if (role === 'main') assertCurrentPreset(rawSettings, settings);
         providerConfig = resolveActiveProviderConfig(settings, {
-            role,
+            scope: DRAW_AGENT_SCOPE,
             timeoutMs: normalizeScenePlannerTimeout(timeout),
         });
         providerConfig = {
@@ -122,7 +99,7 @@ function resolveDrawProviderConfig(rawSettings, timeout) {
 
     if (!String(providerConfig.model || '').trim()) {
         throw new ScenePlannerError(
-            `共享主预设「${providerConfig.currentPresetName || settings.currentPresetName}」尚未选择模型。`,
+            `场景 Agent 尚未选择模型。`,
             'MODEL_MISSING',
         );
     }

@@ -1,5 +1,3 @@
-import { normalizeWebSettings } from '../agent-core/web/settings.js';
-import { isAgentApiRole, rolePreset } from '../agent-core/api-roles.js';
 import { TOOL_RESULT_PAGE_CHARS } from '../agent-core/runtime/tool-result-pages.js';
 import { tryParseJson } from '../../shared/common/json-candidate.js';
 import { getRequestHeaders } from "../../../../../../script.js";
@@ -20,7 +18,7 @@ import { TOOL_NAMES } from "./app-src/tooling.js";
 import { BUILTIN_SKILLS, skillCatalogLine } from './shared/skill-tools.js';
 import { CARD_SKILL, FRONTEND_SKILL, cardSkillContent, frontendSkillContent } from '../card-workspace/assistant-contract.js';
 import { hasLiteralCardSegments, readableCardWorkspacePath, readableCardWorkspaceRelativePath } from '../card-workspace/paths.js';
-import { replacesSameCardItem } from '../card-workspace/files.js';
+import { cardMoveOriginal } from '../card-workspace/files.js';
 import { STATE3_SKILL, state3SkillContent, cardWorkspaceRequest } from '../variables/state3/skill/contract.js';
 import { STATE2_SKILL, state2SkillContent } from '../variables/state2/skill/contract.js';
 import { LIVE_PAGE_SKILL, livePageSkillContent } from '../live-page-inspection/tool-contract.ts';
@@ -56,7 +54,6 @@ import {
     normalizeLookupScope,
 } from "./shared/lookup-scope.js";
 import {
-    AGENT_SETTINGS_CONFIG_VERSION,
     normalizeAssistantSettings,
 } from "../agent-core/config.js";
 import {
@@ -129,7 +126,6 @@ const MAX_READ_RANGE_LINES = 2000;
 const READ_STREAM_HEAD_EXTRA_LINES = 8;
 const READ_STREAM_HEAD_EXTRA_CHARS = MAX_READ_LINE_CHARS * 2;
 const MAX_PATH_SUGGESTIONS = 3;
-const CONFIG_VERSION = AGENT_SETTINGS_CONFIG_VERSION;
 
 let hostWindow = null;
 let manifestCache = null;
@@ -272,21 +268,9 @@ function getAssistantSettings() {
 
 function buildRuntimeConfig() {
     const settings = getAssistantSettings();
-    const currentPreset = rolePreset(settings);
     return {
-        ...currentPreset,
-        configVersion: CONFIG_VERSION,
-        updatedAt: Number(settings.updatedAt) || 0,
-        provider: currentPreset.provider || 'openai-compatible',
+        ...settings,
         workspaceFileName: settings.workspaceFileName || DEFAULT_WORKSPACE_FILE,
-        currentPresetName: settings.currentPresetName,
-        compactionApi: settings.compactionApi,
-        executionApis: settings.executionApis,
-        logisticsPresetName: settings.logisticsPresetName,
-        delegatePresetName: settings.delegatePresetName,
-        presetNames: Object.keys(settings.presets || {}),
-        presets: settings.presets || {},
-        ...normalizeWebSettings(settings),
         toolInfo: {
             readableSources: ['littlewhitebox', 'sillytavern-public', 'session-local-source'],
             writableSources: ['session-local-source'],
@@ -412,12 +396,12 @@ function removeLocalSourcePath(localSources, publicPath) {
 }
 
 function moveLocalSourceFile(localSources, fromPath, toPath, options = {}) {
-    return kernelMoveLocalSourceFile(localSources, fromPath, toPath, options);
+    return kernelMoveLocalSourceFile(localSources, fromPath, toPath, { ...options, moveOriginal: cardMoveOriginal });
 }
 
 function moveLocalSourcePath(localSources, fromPath, toPath, options = {}) {
     try {
-        return kernelMoveLocalSourcePath(localSources, fromPath, toPath, options);
+        return kernelMoveLocalSourcePath(localSources, fromPath, toPath, { ...options, moveOriginal: cardMoveOriginal });
     } catch (error) {
         if (String(error?.message || '') === 'local_path_not_found') {
             throw new Error('local_file_not_found');
@@ -520,7 +504,7 @@ function buildDocumentedJsApiNamespace(manifest = {}, signal) {
     };
 
     return Object.freeze({
-        state3: state3JsApiNamespace(globalThis.LWB_StateV3),
+        state3: state3JsApiNamespace(globalThis.LWB_StateV3, signal),
         get workspace() { return workspace ??= getAssistantHostWindow().getIframe().contentWindow[WORKSPACE_SCRIPT_SURFACE](signal); },
         javascript: Object.freeze({ check: checkJavaScriptSyntax }),
         cardFiles: Object.freeze({ testRegex: (documentText, sample) => runRegexScript(itemDocumentValue('regex', documentText), sample) }),
@@ -1753,7 +1737,7 @@ async function moveLocalFile(args = {}, options = {}) {
     }
 
     const overwrite = !!args.overwrite;
-    const move = moveLocalSourcePath(options.localSources, rawFromPath, rawToPath, { overwrite, keepDestinationOriginal: replacesSameCardItem });
+    const move = moveLocalSourcePath(options.localSources, rawFromPath, rawToPath, { overwrite });
     ensureNotAborted(options.signal);
     if (!move.noOp) {
         options.onLocalSourcesUpdated?.(move.nextSources);
@@ -3239,20 +3223,36 @@ export async function syncAssistantWorkspaceDirectory(fromPath, toPath) {
     });
 }
 
-/** @param {{ variables?: boolean, version?: string, path?: string, message?: string, context?: string, reveal?: boolean }} [options] */
-export async function openCardWorkspace({ variables = false, version, path, message, context, reveal = false } = {}) {
+/**
+ * @param {{ variables?: boolean, version?: string, path?: string, message?: string, context?: string, reveal?: boolean,
+ * assertWorkspace?: (card: {root:string, avatar:string, name:string}, files: ReturnType<typeof kernelGetLocalSourceFiles>) => void }} [options]
+ */
+export async function openCardWorkspace({ variables = false, version, path, message, context, reveal = false, assertWorkspace } = {}) {
     if (!window.xiaobaixAssistant) await initAssistant();
     const card = await executeToolCall(TOOL_NAMES.CARD_FILES, { action: 'open' });
     if (card.warnings?.length) toastr.warning(card.warnings.map(item => item.message).join('\n'), '', { escapeHtml: true });
     const request = cardWorkspaceRequest(card, { variables, version, variablesMode: extensionsModule.extension_settings?.LittleWhiteBox?.variablesMode });
     if (path?.startsWith(card.root)) request.selectedFilePath = path;
     if (message) request.draftMessage = message;
-    setAssistantEditorContext({ source: 'card-files', note: `角色卡：${card.name}。工作区：${readableCardWorkspacePath(card.root)}。ReadSkill id: ${request.skillId}\nSelected file: ${readableCardWorkspacePath(request.selectedFilePath)}${context ? `\n${context}` : ''}` });
+    const note = [
+        `角色卡：${card.name}。工作区：${readableCardWorkspacePath(card.root)}。ReadSkill id: ${request.skillId}`,
+        `Selected file: ${readableCardWorkspacePath(request.selectedFilePath)}`,
+        request.designPath && `Card design: ${readableCardWorkspacePath(request.designPath)}`,
+        request.workPath && `Work notes: ${readableCardWorkspacePath(request.workPath)}`,
+        request.checksPath && `Saved trials: ${readableCardWorkspacePath(request.checksPath)}`,
+        ...((card.warnings ?? []).map(({ path, message }) => `${readableCardWorkspacePath(path)}: ${message}`)),
+        context,
+    ].filter(Boolean).join('\n');
     const workspace = await workspaceRepository.readWorkspace();
+    assertWorkspace?.(card, kernelGetLocalSourceFiles(workspace.localSources));
     await workspaceRepository.saveWorkspaceUiState({ ...workspace, isWorkspaceOpen: reveal || shouldAutoRevealWorkspace(), workspacePanelMode: 'workspace',
         selectedFilePath: request.selectedFilePath,
         fileSearchQuery: '', showModifiedOnly: false });
-    pendingCardWorkspace = { path: request.selectedFilePath, reveal, localSources: workspace.localSources };
+    // Guard the exact files handed off, including edits made while saving the UI selection.
+    const { localSources } = assertWorkspace ? await workspaceRepository.readWorkspace() : workspace;
+    assertWorkspace?.(card, kernelGetLocalSourceFiles(localSources));
+    setAssistantEditorContext({ source: 'card-files', note });
+    pendingCardWorkspace = { path: request.selectedFilePath, reveal, localSources };
     openAssistant({ draftMessage: request.draftMessage });
     revealCardWorkspace();
     return card;
@@ -3332,8 +3332,8 @@ function revealAssistantSettings() {
     return true;
 }
 
-export function openAssistantSettings(role) {
-    pendingOpenSettingsReveal = isAgentApiRole(role) ? { role } : {};
+export function openAssistantSettings() {
+    pendingOpenSettingsReveal = {};
     openAssistant();
     if (assistantFrameReady) {
         revealAssistantSettings();
@@ -3454,12 +3454,6 @@ async function handleIframeMessage(event) {
                     },
                 });
             }
-            break;
-        }
-        case 'xb-assistant:save-compaction-api': {
-            const result = await persistAssistantSettings({ compactionApi: payload.role });
-            postToIframe(iframe, { type: 'xb-assistant:compaction-api-saved',
-                payload: { requestId: payload.requestId, ok: result.ok } });
             break;
         }
         case 'xb-assistant:set-permission': {

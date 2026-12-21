@@ -141,7 +141,7 @@ class StreamingGeneration {
     }
 
 
-        async callAPI(generateData, abortSignal, stream = true) {
+        buildRequest(generateData, stream) {
             const messages = Array.isArray(generateData) ? generateData :
                 (generateData?.prompt || generateData?.messages || generateData);   
             const baseOptions = (!Array.isArray(generateData) && generateData?.apiOptions) ? generateData.apiOptions : {};
@@ -288,9 +288,19 @@ class StreamingGeneration {
             }
             
             
+            return ChatCompletionService.createRequestData(body);
+        }
+
+        async prepareHostRequest(messages, apiOptions, stream) {
+            const prepared = await this._emitPromptReady(messages.filter(m => m.content?.trim()));
+            return this.buildRequest({ messages: prepared, apiOptions }, stream);
+        }
+
+        async callAPI(generateData, abortSignal, stream = true) {
+            const payload = this.buildRequest(generateData, stream);
+            const { model, chat_completion_source: api } = payload;
             const logSendRequestError = (err, streamMode) => {
                 if (err?.name !== 'AbortError') {
-                    const safeApiUrl = String(cmdApiUrl || reverseProxy || oai_settings?.custom_url || '').trim();
                     const status = this._extractHttpStatus(err);
                     const isRateLimit = status === 429;
                     try { xbLog.error('streamingGeneration', 'sendRequest failed', {
@@ -299,14 +309,13 @@ class StreamingGeneration {
                             status,
                             isRateLimit,
                             stream: !!streamMode,
-                            api: String(opts.api || ''),
+                            api,
                             model,
-                            msgCount,
-                            apiurl: safeApiUrl,
+                            msgCount: payload.messages?.length,
                         }); } catch (error) { console.warn({ source: import.meta.url, operation: 'callAPI' }, error); }
                     console.error('[xbgen:callAPI] sendRequest failed:', err);
                     if (status) {
-                        console.error(`[xbgen:callAPI] HTTP status=${status} stream=${!!streamMode} api=${String(opts.api || '')} model=${model}`);
+                        console.error(`[xbgen:callAPI] HTTP status=${status} stream=${!!streamMode} api=${api} model=${model}`);
                     }
                     if (isRateLimit) {
                         console.error('[xbgen:callAPI] Rate limited (429). Check provider RPM/TPM and concurrent requests.');
@@ -315,8 +324,6 @@ class StreamingGeneration {
             };
 
             if (stream) {
-                const payload = ChatCompletionService.createRequestData(body);
-                
                 let streamFactory;
                 try {
                     streamFactory = await ChatCompletionService.sendRequest(payload, false, abortSignal);
@@ -383,7 +390,6 @@ class StreamingGeneration {
                     }
                 })();
             } else {
-                const payload = ChatCompletionService.createRequestData(body);
                 let extracted;
                 try {
                     extracted = await ChatCompletionService.sendRequest(payload, false, abortSignal);

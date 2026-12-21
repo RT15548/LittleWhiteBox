@@ -4,7 +4,29 @@ pre:has(+ .xiaobaix-iframe) {
 }
 
 /* 扩展设置：布局随酒馆面板宽度，颜色随当前主题。 */
-.littlewhitebox { --lwb-line: var(--SmartThemeBorderColor); --lwb-inset: clamp(6px, 3%, 16px); min-width: 0; }
+.littlewhitebox {
+    --lwb-inset: clamp(8px, 3.5%, 16px);
+    --lwb-line: color-mix(in srgb, currentColor 11%, transparent);
+    min-width: 0;
+}
+#extensions_settings .littlewhitebox > .inline-drawer-header { transition-property: filter; }
+/* 酒馆的 slideToggle 在收起结束后才隐藏内容，箭头则在收起前就已翻转。 */
+.littlewhitebox:has(> #lwb-settings-body[style*="display: block"]) {
+    /* 用文字明度控制墨色浓淡，浅色主题少压暗，保留酒馆底色。 */
+    background-color: var(--black30a);
+    background-color: hsl(from currentColor 217 65 4 / calc(l / 200));
+    outline: 1px solid color-mix(in srgb, currentColor 19%, transparent);
+    outline-offset: -1px;
+    border-radius: 10px;
+    margin-bottom: 5px;
+
+    & > .inline-drawer-header {
+        margin-bottom: 0;
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+        border-color: transparent;
+    }
+}
 .littlewhitebox [hidden] { display: none !important; }
 .littlewhitebox :is(button, summary, select, label:has(input[type="checkbox"])) { cursor: pointer; }
 .littlewhitebox button { font: inherit; color: inherit; }
@@ -43,17 +65,34 @@ pre:has(+ .xiaobaix-iframe) {
 .lwb-end, #xiaobaix_xposition_btn { margin-inline-start: auto; }
 .littlewhitebox .lwb-link, .lwb-foot a { padding: 3px 4px; min-height: 36px; font-size: .88em; text-decoration: none; gap: 5px; white-space: nowrap; }
 .littlewhitebox :is(.lwb-link,.lwb-foot a):hover { text-decoration: underline; }
-.lwb-apps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; padding: 8px 0 3px; }
+.lwb-app { width: 100%; margin: 0; padding: 0; background: transparent; border: 0; text-align: start; }
+.lwb-app .lwb-end { font-size: .88em; opacity: .8; white-space: nowrap; }
+.lwb-app:enabled:hover .lwb-end { text-decoration: underline; }
 .littlewhitebox .menu_button { width: auto; margin: 0; }
-.lwb-apps .menu_button { min-height: 40px; padding: 3px; white-space: nowrap; }
 .lwb-master-row, .lwb-foot { padding: 2px var(--lwb-inset); }
-.lwb-foot { font-size: .9em; }
-.lwb-group, .lwb-foot { border-top: 1px solid var(--lwb-line); }
+.lwb-master-row { border-bottom: 1px solid var(--lwb-line); }
+.lwb-foot { justify-content: space-between; font-size: .9em; border-top: 1px solid var(--lwb-line); }
+.lwb-group[open] { background-color: rgb(58 78 100 / 12%); }
+.lwb-group + .lwb-group::before {
+    content: "";
+    display: block;
+    border-top: 1px solid var(--lwb-line);
+}
+.lwb-group:not([open]) + .lwb-group:not([open])::before { margin-inline: var(--lwb-inset); }
 .lwb-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 45px; padding: 5px var(--lwb-inset); font-weight: 600; list-style: none; }
 .lwb-group > summary::-webkit-details-marker { display: none; }
-.lwb-group > summary::after { content: ""; width: .45em; height: .45em; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-right: 3px; opacity: .75; }
-.lwb-group[open] > summary { background: var(--black30a); box-shadow: inset 2px 0 currentColor; }
-.lwb-group[open] > summary::after { transform: rotate(45deg); }
+.lwb-group > summary::after, .lwb-row .lwb-link::after, button.lwb-app::after {
+    content: "";
+    flex: none;
+    width: .45em;
+    height: .45em;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+    margin-right: 3px;
+    opacity: .75;
+}
+.lwb-group[open] > summary::after { transform: rotate(45deg); opacity: 1; }
 .lwb-body { padding: 2px var(--lwb-inset) 8px calc(var(--lwb-inset) + 4px); min-width: 0; }
 .lwb-row, .lwb-body .littlewhitebox-setting-row { gap: 7px; min-height: 41px; flex-wrap: nowrap; }
 .lwb-row + .lwb-row, .lwb-body .littlewhitebox-setting-row { border-top: 1px solid color-mix(in srgb, var(--lwb-line) 55%, transparent); }
@@ -62,11 +101,9 @@ pre:has(+ .xiaobaix-iframe) {
 .lwb-row .text_pole { width: auto; min-width: 0; margin: 0; flex: 0 1 auto; min-height: 31px; }
 .lwb-row input[type="number"] { width: 4em; }
 .lwb-row .lwb-end { margin-inline-start: auto; }
-.lwb-row .lwb-link::after { content: "›"; }
 .lwb-body:not(:has(#xiaobaix_template_enabled:checked:enabled)) :is(#open_template_editor,#template_character_status),
 .lwb-body:not(:has(#xiaobaix_ena_planner_enabled:checked:enabled)) #xiaobaix_ena_planner_open_settings { display: none; }
 .lwb-note { margin: 4px 0 8px; font-size: .85em; opacity: .8; overflow-wrap: anywhere; }
-.lwb-foot { justify-content: space-between; }
 .lwb-foot a { display: inline-flex; align-items: center; color: inherit; }
 .lwb-task-work { min-width: 0; margin: 0; padding: 0; border: 0; }
 .lwb-task-work:disabled, .littlewhitebox button:disabled { opacity: .55; }
@@ -402,12 +439,12 @@ body.immersive-mode .flex-container.flex1.alignitemscenter {
     user-select: none;
 }
 
-.1completion_prompt_manager_popup_entry_form:has([data-pm-prompt="lwb_story_outline"]) #completion_prompt_manager_popup_entry_form_prompt {
+.completion_prompt_manager_popup_entry_form:has([data-pm-prompt="lwb_story_outline"]) #completion_prompt_manager_popup_entry_form_prompt {
     display: none !important;
 }
 
 /* 显示"内容来自外部"的提示 */
-.1completion_prompt_manager_popup_entry_form:has([data-pm-prompt="lwb_story_outline"]) .completion_prompt_manager_popup_entry_form_control:has(#completion_prompt_manager_popup_entry_form_prompt)::after {
+.completion_prompt_manager_popup_entry_form:has([data-pm-prompt="lwb_story_outline"]) .completion_prompt_manager_popup_entry_form_control:has(#completion_prompt_manager_popup_entry_form_prompt)::after {
     content: "此提示词的内容来自「LittleWhiteBox」，请在小白板中修改哦！";
     display: block;
     padding: 12px;

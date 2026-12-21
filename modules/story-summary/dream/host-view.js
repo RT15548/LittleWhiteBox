@@ -39,27 +39,23 @@ export function createDreamHostView({ getContext, getIdentity, getMemory, read, 
             if (!index || active !== state || getIdentity(getContext()) !== identity) return;
             const floor = data.floor == null ? null : data.floor;
             if (action === 'refresh') {
-                const at = floor == null || index.last < 0 ? null : Math.min(floor, index.last);
-                return reply({ ...index.view(at, 0), last: index.last, floor: at,
+                const at = floor == null || index.latest == null ? null : Math.min(floor, index.latest);
+                return reply({ ...index.view(at, 0), last: index.last, latest: index.latest, floor: at,
                     history: at == null ? null : index.history(at),
                     detail: data.id ? index.detail(data.id, at ?? index.last) : null });
             }
             if (floor != null && (!Number.isInteger(floor) || floor < 0 || floor > index.last)) return reply(null);
-            if (action === 'open') return reply({ ...index.view(null, 0), last: index.last });
+            if (action === 'open') return reply({ ...index.view(null, 0), last: index.last, latest: index.latest });
             if (action === 'view') {
                 const offset = Number.isInteger(data.offset) ? Math.max(0, data.offset) : 0;
-                return reply({ ...index.view(floor, offset), last: index.last });
+                return reply({ ...index.view(floor, offset), last: index.last, latest: index.latest });
             }
-            if (action === 'read') return reply(index.detail(data.id, floor ?? index.last));
-            if (action === 'recalls') {
-                const offset = Number.isSafeInteger(data.offset) && data.offset >= 0 ? data.offset : 0;
-                return reply(index.recalls(data.id, floor ?? index.last, offset));
+            if (action === 'read') {
+                const detail = index.detail(data.id, floor ?? index.last);
+                if (!detail) state.index = null;
+                return reply(detail);
             }
             if (action === 'history') return reply(index.history(floor));
-            if (action === 'captions') {
-                const ids = Array.isArray(data.ids) ? data.ids.slice(0, 16) : [];
-                return reply(ids.map(id => [id, index.caption(id, floor ?? index.last)]));
-            }
             return reply(null, true);
         } catch (error) {
             report(error);

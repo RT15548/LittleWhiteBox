@@ -106,7 +106,20 @@ test('installation uses the native update protocol and reports a pulled revision
     });
 });
 
-test('installation preserves native update failures for the plugin UI', async () => {
+// 安装已落盘但响应丢失时，重试必须让新版生效；版本未变化时不能打断聊天。
+test('an up-to-date retry requests reload only when the installed revision changed since detection', async () => {
+    const initial = 'a'.repeat(40);
+    for (const [shortCommitHash, expected] of [
+        ['bbbbbbb', PLUGIN_UPDATE_STATUS.UPDATED],
+        [initial.slice(0, 7), PLUGIN_UPDATE_STATUS.CURRENT],
+        [undefined, PLUGIN_UPDATE_STATUS.CURRENT],
+    ]) {
+        const service = createService(async () => jsonResponse({ isUpToDate: true, shortCommitHash }), 'local');
+        assert.equal((await service.install(initial)).status, expected);
+    }
+});
+
+test('installation preserves native update failures for diagnostics', async () => {
     const service = createService(
         async () => jsonResponse(null, { status: 403, text: 'Forbidden' }),
         'global',

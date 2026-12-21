@@ -4,6 +4,7 @@ import {
     resolveResultToolCalls,
 } from './protocol.js';
 import { parseToolCallArguments } from './tool-arguments.js';
+import { chatWithUsage } from './prompt-cache-usage.js';
 
 const RESULT_SUMMARY_LIMIT = 420;
 const TRACE_SUMMARY_LIMIT = 240;
@@ -17,10 +18,6 @@ function normalizeText(value = '', limit = 4000) {
 function normalizeInlineText(value = '', limit = 400) {
     const text = String(value || '').replace(/\s+/g, ' ').trim();
     return text.length > limit ? text.slice(0, limit) : text;
-}
-
-function escapeRegExp(text = '') {
-    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function safeJsonStringify(value) {
@@ -62,33 +59,17 @@ export function filterDelegateToolDefinitions(toolDefinitions = [], toolNames = 
         .filter((definition) => !isDelegateBlockedToolName(getToolName(definition), toolNames));
 }
 
-function stripPromptSubsection(prompt = '', heading = '') {
-    const escapedHeading = escapeRegExp(heading);
-    const pattern = new RegExp(`(^|\\n)## ${escapedHeading}\\n[\\s\\S]*?(?=\\n## |\\n# |$)`, 'g');
-    return String(prompt || '')
-        .replace(pattern, '$1')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-}
-
-function buildDelegateBasePrompt(basePrompt = '') {
-    let prompt = normalizeText(basePrompt, 80000);
-    ['Using Plans', 'Using Delegates'].forEach((heading) => {
-        prompt = stripPromptSubsection(prompt, heading);
-    });
-    return prompt;
-}
-
 function buildDelegateSystemPrompt(basePrompt = '') {
     return [
-        buildDelegateBasePrompt(basePrompt),
+        normalizeText(basePrompt, 80000),
         [
             '# 子任务执行规则',
             ' - 只处理 [Task] 里的子任务；[Context] 和 [Expected deliverable] 是主助手显式交给你的背景和边界。',
             ' - 不默认知道主对话或主助手未写出的推理。',
             ' - 需要查证或改动时使用可用工具；不要和用户闲聊。',
             ' - 不创建或更新计划，也不再委派其他子任务。',
-            ' - 最终回复给主助手，写清结论、依据、改动、风险和未解决点。',
+            ' - 按 [Expected deliverable] 交付结果。调查或审阅先回答 [Task]，再给出可复核的依据位置（路径、行号或条目），需要原文时只摘录相关片段。',
+            ' - 主助手收到你的报告和近期工具执行摘要，看不到完整调查过程。有改动时写明改动和验证结果；有风险或未解决点时说明其影响。',
             ' - 信息不足时说明缺口，不编造。',
         ].join('\n'),
     ].filter(Boolean).join('\n\n');
@@ -276,7 +257,7 @@ export function createDelegateRunner(deps = {}) {
                     });
                 }
                 try {
-                    result = await adapter.chat(preparedTask, retry?.transport);
+                    result = await chatWithUsage(adapter, preparedTask, parentRun.onDelegateUsage, retry?.transport);
                 } catch (error) {
                     if (await retry?.wait(error, parentRun?.controller?.signal)) {
                         previousRequestSignature = '';

@@ -1,3 +1,5 @@
+export function gitChanges(root: string): string[];
+
 export function collectWorkspaceFiles(
     root: string,
     extensions: ReadonlySet<string>,

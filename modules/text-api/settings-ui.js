@@ -8,7 +8,9 @@ import { getModelListAuthOptions, normalizeModelListAuth, supportsModelListAuth 
 import { createPreset, resolvePreset, HOST_BINDING, HOST_PROVIDER, MIN_REQUEST_TIMEOUT_SEC, MAX_REQUEST_TIMEOUT_SEC, normalizeRequestTimeoutSec } from './model.js';
 import { TEXT_API_COPY as COPY, deletionMessage } from './copy.js';
 import { VERTEX_PROVIDER, normalizeVertexConfig } from '../agent-core/vertex-config.js';
-import { buildVertexSettingsMarkup, bindVertexSettings, readVertexSettings, syncVertexSettings } from '../agent-core/ui/vertex-settings.js';
+import {
+    buildVertexSettingsMarkup, bindVertexSettings, readVertexSettings, syncVertexSettings, guardVertexImport, clearSavedVertexImport,
+} from '../agent-core/ui/vertex-settings.js';
 
 export function mountTextApiSettings(root, { feature, namespace }) {
     const doc = root.ownerDocument;
@@ -124,7 +126,7 @@ export function mountTextApiSettings(root, { feature, namespace }) {
         }
     }
     async function save() {
-        if (busy) return;
+        if (busy || guardVertexImport(fields)) return;
         busy = true;
         const stamp = revision;
         fields.querySelector('.text-api-presets').disabled = true;
@@ -135,6 +137,7 @@ export function mountTextApiSettings(root, { feature, namespace }) {
             settings = await request('mutate', { mutation });
             // Keep the live draft and its input bindings, including edits made
             // while the submitted snapshot was being saved.
+            if (stamp === revision) clearSavedVertexImport(fields);
             feedback(stamp === revision ? COPY.saved : '');
             saveFeedback.set({ status: stamp === revision ? 'success' : 'idle' });
         } catch (error) {
@@ -146,6 +149,7 @@ export function mountTextApiSettings(root, { feature, namespace }) {
         }
     }
     async function add() {
+        if (guardVertexImport(fields)) return;
         const name = win.prompt(COPY.name, draft ? `${draft.name} 副本` : COPY.title);
         if (!name?.trim()) return;
         await mutate({ type: 'add', id: createIdentifier(), afterId: selected, name, preset: draft || createPreset('', '') });
@@ -224,11 +228,12 @@ export function mountTextApiSettings(root, { feature, namespace }) {
                 section.innerHTML = buildVertexSettingsMarkup();
                 fields.append(section);
                 syncVertexSettings(section, draft.provider, draft.vertex);
-                bindVertexSettings(section, () => {
-                    const before = draft.vertex.authMode;
-                    draft.vertex = readVertexSettings(section, draft.vertex); revision++;
-                    if (before !== draft.vertex.authMode) render();
-                }, message => feedback(message, true));
+                const markEdited = () => { revision++; feedback(''); };
+                bindVertexSettings(section, key => {
+                    draft.vertex = readVertexSettings(section, draft.vertex);
+                    markEdited();
+                    if (key === 'authMode') render();
+                }, { onImportStart: markEdited });
             }
             if (!vertex || draft.vertex.authMode !== 'service-account') {
                 const key = input('apiKey', 'password'); const keyRow = element('div', null, 'text-api-inline');

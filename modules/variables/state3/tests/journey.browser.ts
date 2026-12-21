@@ -319,12 +319,12 @@ export async function verifyNativeChat(api: State3Api) {
     // eslint-disable-next-line no-unsanitized/method -- Fixed official host URL.
     const openai = await import(/* @vite-ignore */ openaiUrl) as { oai_settings: { stream_openai: boolean; openai_max_context: number } };
     const oldStream = openai.oai_settings.stream_openai, oldBudget = openai.oai_settings.openai_max_context, connection = host.online_status;
-    const session = await agent.openSession({ api: 'main' });
+    const session = await agent.openSession();
     const updates: AgentChatInput[] = [], responses: AgentChatResult[] = [];
     let rpMessages: AgentChatInput['messages'] = [], rp: AgentChatResult | undefined, forwarded = false;
     const before = accepted(await api.inspect()).state, previous = api.lastResult();
     try {
-        api.saveSettings({ ...settings, auto: true, source: 'main' });
+        api.saveSettings({ ...settings, auto: true });
         openai.oai_settings.stream_openai = false; openai.oai_settings.openai_max_context = 32768;
         host.setOnlineStatus('acceptance-agent-transport');
         window.xiaobaixAgent = { ...agent, async openSession(options) {

@@ -1411,35 +1411,43 @@ test('OpenAI Responses strips SDK parsed projections before storing and replayin
     });
 });
 
-test('OpenAI Responses performs only one empty-response fallback and records both requests', async () => {
-    const adapter = new OpenAIResponsesAdapter({
-        apiKey: 'test-key',
-        baseUrl: 'https://responses-relay.example/v1',
-        model: 'gpt-5.6',
-    });
+test('OpenAI Responses selects the leading role from the model and preset, not the effort or endpoint', () => {
+    for (const [model, responsesInstructionRole, role] of [
+        ['gpt-5.6', 'auto', 'developer'], ['openai/gpt-6.3-astra', undefined, 'developer'], ['vendor/O4-mini', 'auto', 'developer'],
+        ['gpt-4.1-mini', 'auto', 'system'], ['gpt-4o', undefined, 'system'], ['unknown', undefined, 'system'],
+        ['gpt-5.6', 'system', 'system'], ['alias', 'developer', 'developer'], ['alias', 'user', 'system'],
+    ]) {
+        const adapter = new OpenAIResponsesAdapter({ apiKey: 'test-key', model, responsesInstructionRole });
+        for (const mode of ['inherit', 'off', 'on']) {
+            const task = { systemPrompt: 'rules', reasoning: { mode }, messages: [
+                { role: 'system', content: ' rules ' }, { role: 'user', content: 'hello' },
+                { role: 'system', content: 'other' }, { role: 'system', content: 'other' }, { role: 'assistant', content: 'hi' },
+            ] };
+            const body = adapter.buildRequestBody(task);
+            assert.equal(Object.hasOwn(body, 'instructions'), false);
+            assert.deepEqual(body.input, [{ role, content: 'rules\n\nother' },
+                { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }, { role: 'assistant', content: 'hi' }]);
+            assert.deepEqual(adapter.inspectRequest(task).request.body.input, body.input);
+            assert.equal(task.messages[0].role, 'system');
+        }
+        assert.deepEqual(adapter.buildRequestBody({ systemPrompt: '  ', messages: [{ role: 'system', content: '' }] }).input, []);
+    }
+});
+
+test('OpenAI Responses records one request on an empty completion without a format retry', async () => {
+    const adapter = new OpenAIResponsesAdapter({ apiKey: 'test-key', baseUrl: 'https://responses-relay.example/v1', model: 'gpt-5.6' });
     const bodies = [];
-    adapter.client.responses.create = async (body) => {
+    adapter.client.responses.create = async body => {
         bodies.push(body);
-        return bodies.length === 1
-            ? { model: 'gpt-5.6', status: 'completed', output: [] }
-            : { model: 'gpt-5.6', status: 'completed', output: [], output_text: '' };
+        return { model: 'gpt-5.6', status: 'completed', output: [] };
     };
-
-    const result = await adapter.chat({
-        systemPrompt: 'system rules',
-        messages: [{ role: 'user', content: 'hello' }],
-    });
-
-    assert.equal(bodies.length, 2);
-    assert.equal(bodies[0].instructions, 'system rules');
-    assert.equal(Object.hasOwn(bodies[1], 'instructions'), true);
-    assert.equal(bodies[1].instructions, undefined);
-    assert.equal(result.requestInspection.requestCount, 2);
-    assert.equal(result.requestInspection.fallbackCount, 1);
-    assert.deepEqual(
-        result.requestInspection.requests.map(request => request.reason),
-        ['initial', 'empty_response'],
-    );
+    const result = await adapter.chat({ systemPrompt: 'system rules', messages: [{ role: 'user', content: 'hello' }] });
+    assert.equal(bodies.length, 1);
+    assert.equal(Object.hasOwn(bodies[0], 'instructions'), false);
+    assert.deepEqual(bodies[0].input[0], { role: 'developer', content: 'system rules' });
+    assert.equal(result.requestInspection.requestCount, 1);
+    assert.equal(result.requestInspection.fallbackCount, 0);
+    assert.deepEqual(result.requestInspection.requests.map(request => request.reason), ['initial']);
 });
 
 test('OpenAI Responses preserves complete tools from abnormal endings but still rejects failed or cancelled requests', async () => {
@@ -1470,29 +1478,23 @@ test('OpenAI Responses preserves complete tools from abnormal endings but still 
     }
 });
 
-test('OpenAI Responses performs at most one compatibility-error fallback', async () => {
-    const adapter = new OpenAIResponsesAdapter({
-        apiKey: 'test-key',
-        baseUrl: 'https://responses-relay.example/v1',
-        model: 'gpt-5.6',
-    });
+test('OpenAI Responses surfaces format errors with the actual request and no automatic resend', async () => {
+    const adapter = new OpenAIResponsesAdapter({ apiKey: 'test-key', baseUrl: 'https://responses-relay.example/v1', model: 'gpt-5.6' });
     let requestCount = 0;
     adapter.client.responses.create = async () => {
         requestCount += 1;
         throw new Error('unsupported instructions');
     };
-
     await assert.rejects(() => adapter.chat({
         systemPrompt: 'system rules',
         messages: [{ role: 'user', content: 'hello' }],
     }), (error) => {
-        assert.equal(requestCount, 2);
-        assert.equal(error.requestInspection.requestCount, 2);
-        assert.equal(error.requestInspection.fallbackCount, 1);
-        assert.deepEqual(
-            error.requestInspection.requests.map(request => request.reason),
-            ['initial', 'legacy_system_error'],
-        );
+        assert.equal(requestCount, 1);
+        assert.equal(error.message, 'unsupported instructions');
+        assert.equal(error.requestInspection.requestCount, 1);
+        assert.equal(error.requestInspection.fallbackCount, 0);
+        assert.deepEqual(error.requestInspection.requests.map(request => request.reason), ['initial']);
+        assert.deepEqual(error.requestInspection.request.body.input[0], { role: 'developer', content: 'system rules' });
         return true;
     });
 });

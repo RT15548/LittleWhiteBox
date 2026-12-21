@@ -2,6 +2,7 @@ import { element, disclosure } from './ui-elements.js';
 import { reportMarkdown } from './report-markdown.js';
 import { MEMORY_CHAT_COPY as copy, memoryChatErrorText } from './chat-copy.js';
 import { PLAN_STATUS } from '../../agent-core/runtime/plan-contract.js';
+import { formatTurnUsage } from '../../agent-core/ui/model-usage.js';
 
 /** Only the changed turn is updated; streamed text is not reparsed as markdown. */
 export function createMemoryChatTurn(turn) {
@@ -33,7 +34,8 @@ export function createMemoryChatTurn(turn) {
     const toolList = element('ol', 'memory-chat-tools');
     const toolHint = element('small', 'memory-chat-tools-hint');
     process.append(checklist, toolList, toolHint);
-    reply.append(replyLabel, previous, progress, process, answer, saved, error);
+    const usage = element('small', 'memory-chat-turn-usage');
+    reply.append(replyLabel, previous, progress, process, answer, saved, error, usage);
     root.append(question, reply);
     const toolNodes = [];
     let previousAnswer, previousVersion, previousText = '', streaming = false, revision;
@@ -77,6 +79,8 @@ export function createMemoryChatTurn(turn) {
             answer.classList.toggle('is-streaming', busy);
         }
         answer.hidden = !text;
+        usage.textContent = busy ? '' : formatTurnUsage(next.turnUsage);
+        usage.hidden = !usage.textContent;
         previousText = next.previousAnswer || '';
         previous.hidden = !previousText;
         showPrevious();

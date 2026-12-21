@@ -8,6 +8,7 @@ import { IMAGE_ERRORS } from '../shared/image-tools.js';
 import { DRAW_COPY } from '../../draw/assistant/contract.js';
 import { createDrawingRecovery } from '../../draw/assistant/recovery.js';
 import { createAssistantRuntime } from './runtime.js';
+import { invalidateContextUsage, reportedContextTokens } from './runtime/context-stats.js';
 import { isModelRefusal } from './runtime/model-retry.js';
 import { settleAssistantRunFailure } from './runtime/run-failure.js';
 import { mergeThoughtBlocks } from '../../agent-core/runtime/protocol.js';
@@ -25,6 +26,7 @@ import { hostToolErrorFacts } from '../shared/host-tool-error.js';
 import { normalizeMemoryFiles } from './memory/memory-files.js';
 import {
     normalizeAssistantConfig,
+    DEFAULT_CONTEXT_WINDOW,
 } from '../../agent-core/config.js';
 import { describeModelRequestFailure } from './runtime/model-request-error.js';
 import {
@@ -41,7 +43,7 @@ import { workspaceRepository } from '../shared/workspace-repository.js';
 import { createWorkspaceScriptFiles } from './workspace/script-files.js';
 import { closeAssistantWorkspace } from './workspace/workspace-lifecycle.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
-import { bindComposerActions, confirmCardReload } from './ui/composer.js';
+import { bindComposerActions, composerBusy, confirmCardReload } from './ui/composer.js';
 import { bindModelPicker } from './ui/model-picker.js';
 import { resolveActiveProviderConfig } from '../../agent-core/provider-resolution.js';
 import { confirmInDialog } from './ui/confirm-dialog.js';
@@ -51,6 +53,7 @@ import { openHtmlPreview, clickHtmlPreview } from './workspace/html-preview.js';
 import { ASSISTANT_NARROW_QUERY, isAssistantMobileDevice, shouldAutoRevealWorkspace } from '../shared/window-layout.js';
 import { isLocalSourceFileModified } from '../shared/local-workspace-kernel.js';
 import { locateFile } from '../../card-workspace/files.js';
+import { isPrivateFile } from '../../card-workspace/project-paths.js';
 import { COPY as CARD_COPY } from '../../card-workspace/copy.js';
 import { createAttachmentsManager } from './attachments.js';
 import { applySidebarLayout, applyWorkspaceLayout, renderAppChrome, resolveWorkspaceWidth } from './ui/app-chrome.js';
@@ -61,7 +64,7 @@ import { bindDeliveryPanel } from '../plugins/delivery/panel.js';
 import { deliverySettingsForRun, loadDeliverySettings, saveDeliverySettings } from '../plugins/delivery/settings.js';
 import { deliveredText } from '../plugins/delivery/history.js';
 import { bindApiPopover } from './ui/api-entry.js';
-import { isAgentApiRole, rolePreset } from '../../agent-core/api-roles.js';
+import { findModel, MODEL_COPY } from '../../agent-core/models.js';
 import { bindContextMeter, renderContextMeter } from './ui/context-meter.js';
 import { buildAppMarkup as buildAssistantAppMarkup } from './ui/app-shell.js';
 import { createChatUi } from './ui/chat-ui.js';
@@ -97,7 +100,7 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 const SOURCE = 'xb-assistant-app';
 const ROOT_ID = 'xb-assistant-root';
 const REQUEST_TIMEOUT_MS = 180000;
-const MAX_CONTEXT_TOKENS = 256000;
+const MAX_CONTEXT_TOKENS = DEFAULT_CONTEXT_WINDOW;
 const SUMMARY_TRIGGER_TOKENS = 228000;
 const MAX_IMAGE_ATTACHMENTS = 3;
 const MAX_IMAGE_FILE_BYTES = 4 * 1024 * 1024;
@@ -294,14 +297,15 @@ function persistSession(appendedMessage) {
 }
 
 async function saveHistoryEdit(next) {
-    const { messages, compactions, archivedSkillIds } = state;
+    const { messages, compactions, archivedSkillIds, modelUsage } = state;
     Object.assign(state, next);
+    invalidateContextUsage(state);
     let saved;
     try {
         saved = await persistSession();
         return saved;
     } finally {
-        if (!saved?.ok) Object.assign(state, { messages, compactions, archivedSkillIds });
+        if (!saved?.ok) Object.assign(state, { messages, compactions, archivedSkillIds, modelUsage });
     }
 }
 
@@ -610,7 +614,11 @@ async function editCardFiles(path = '') {
         if (!await flushPendingWorkspaceChanges()) return;
         const result = await requestHostTool(TOOL_NAMES.CARD_FILES, path ? { action: 'save', paths: [path] } : { action: 'open' });
         if (path) {
-            showToast(result.ok ? (result.results.some(item => item.hasUnsavedEdits) ? CARD_COPY.savedLater : CARD_COPY.saved)
+            const later = result.results.some(item => item.hasUnsavedEdits);
+            const saved = isPrivateFile(locateFile(path))
+                ? (later ? CARD_COPY.savedPrivateLater : CARD_COPY.savedPrivate)
+                : (later ? CARD_COPY.savedLater : CARD_COPY.saved);
+            showToast(result.ok ? saved
                 : result.results.filter(item => !item.saved).map(item => item.error).join('\n'));
             const moved = result.results.find(item => item.saved && item.fromPath === path);
             if (moved) focusWorkspacePanelTarget(moved.path);
@@ -727,7 +735,7 @@ function renderWorkspacePanel(containers, options = {}) {
                     { action: 'state3-check', label: CARD_COPY.checkRules, callback: path => openVariableWorkbench(path, 'rules') },
                     { action: 'state3-test', label: CARD_COPY.testRules, callback: path => openVariableWorkbench(path, 'test') },
                 ] : []),
-                { action: 'save-file', label: CARD_COPY.save, primary: true,
+                { action: 'save-file', label: isPrivateFile(target) ? CARD_COPY.savePrivate : CARD_COPY.save, primary: true,
                     callback: path => observeBackgroundTask(editCardFiles(path), { source: import.meta.url, operation: 'saveCardFile' }) },
             ];
         },
@@ -1064,14 +1072,6 @@ function describeError(error, fallback) {
     return fallback ?? raw;
 }
 
-let compactionChoice;
-const getCompactionApi = () => state.config?.compactionApi ?? 'main';
-
-function chooseCompactionApi(role) {
-    compactionChoice = { role, requestId: createRequestId('compaction-api') };
-    post('xb-assistant:save-compaction-api', compactionChoice);
-}
-
 const settingsPanel = createSettingsPanel({
     state,
     render,
@@ -1082,9 +1082,6 @@ const settingsPanel = createSettingsPanel({
         beginConfigSave(requestId);
         post('xb-assistant:save-config', { ...payload, requestId });
     },
-    getRuntimeSummaryText: ({ roleLabel, providerLabel }) => state.runtime
-        ? `${roleLabel} · ${providerLabel} · 已索引 ${state.runtime.indexedFileCount || 0} 个前端源码文件`
-        : providerLabel,
 });
 
 const {
@@ -1092,8 +1089,18 @@ const {
     bindSettingsPanelEvents,
 } = settingsPanel;
 
+let conversationReasoning;
+function currentReasoning(config) {
+    if (conversationReasoning && (conversationReasoning.session !== state.assistantSessionId || conversationReasoning.id !== config?.mainModelId)) {
+        conversationReasoning = undefined;
+    }
+    return conversationReasoning?.value;
+}
 function getActiveProviderConfig(options = {}) {
-    return resolveActiveProviderConfig(settingsPanel.getSavedConfig(), options);
+    const config = settingsPanel.getSavedConfig();
+    if (options.scope) return resolveActiveProviderConfig(config, options);
+    return { ...resolveActiveProviderConfig(config, { allowEmpty: true, reasoning: currentReasoning(config) }),
+        modelId: config?.mainModelId };
 }
 
 function isRuntimeImageEnabled(options = {}) {
@@ -1103,9 +1110,10 @@ function isRuntimeImageEnabled(options = {}) {
 // The sidebar row reflects saved settings, not an unsaved form draft.
 function getApiSummary() {
     const config = settingsPanel.getSavedConfig();
-    const presetName = config.currentPresetName;
-    const { model, provider, savedModels } = rolePreset(config);
-    return { presetName, model, provider, models: savedModels };
+    const entry = findModel(config, config?.mainModelId);
+    return { config, presetName: entry?.service.name || MODEL_COPY.main, provider: entry?.service.provider,
+        model: entry?.model.model || '', displayName: entry?.model.displayName,
+        maxTokens: entry?.model.maxTokens, reasoning: currentReasoning(config) ?? entry?.model.reasoning };
 }
 
 function getEnabledToolDefinitions(options = {}) {
@@ -1148,6 +1156,7 @@ const {
 } = chatUi;
 
 function createAdapter(providerConfig = getActiveProviderConfig()) {
+    if (!providerConfig.model) throw new Error(MODEL_COPY.missing);
     return createAgentAdapter(providerConfig);
 }
 
@@ -1198,8 +1207,8 @@ const runtime = createAssistantRuntime({
     createAdapter,
     getToolDefinitions: getEnabledToolDefinitions,
     getActiveProviderConfig,
-    getDelegateProviderConfig: () => getActiveProviderConfig({ role: 'delegate' }),
-    getCompactionProviderConfig: () => resolveCompactionProviderConfig(settingsPanel.getSavedConfig(), getCompactionApi()),
+    getDelegateProviderConfig: () => getActiveProviderConfig({ scope: 'assistantDelegate' }),
+    getCompactionProviderConfig: () => resolveCompactionProviderConfig(settingsPanel.getSavedConfig()),
     getSystemPrompt: getInjectedSystemPrompt,
     isImageInputEnabled: isRuntimeImageEnabled,
     bindImageInput: settingsPanel.bindImageInput,
@@ -1215,7 +1224,6 @@ const runtime = createAssistantRuntime({
 
 const {
     resetCompactionState,
-    buildContextMeterLabel,
     compactionThreshold,
     updateDisplayContextStats,
     pushMessage,
@@ -1303,31 +1311,35 @@ const sendWorkflow = createSendWorkflow({
     state, normalizeAttachments,
     freezeHandoff: () => captureHandoff(state),
     commit: ({ content, attachments, handoff }) => commitUserTurn({ state, pushMessage, post, content, attachments, handoff }),
-    prepareRun: () => {
-        const run = createAssistantRun({ activate: false });
-        resumeChatFollowing();
-        resetMessageWindow(state);
-        return run;
-    },
+    prepareRun: createAssistantRun,
     executeRun: executeAssistantRun,
     cancelRun: cancelActiveRun,
     render, describeError,
     reportFailure: error => showToast(MESSAGE_ACTION_COPY.saveFailed(error)),
 });
 
-function createAssistantRun({ activate = true } = {}) {
-    const run = {
+function createAssistantRun() {
+    const providerConfig = getActiveProviderConfig();
+    if (!providerConfig.model) {
+        showToast(MODEL_COPY.missing);
+        openApiPopover();
+        return;
+    }
+    // The history write can outlive a model change in another settings page.
+    resumeChatFollowing();
+    resetMessageWindow(state);
+    return {
         id: createRequestId('run'),
         controller: new AbortController(),
         toolRequestIds: new Set(),
         workspaceBaseline: captureRunWorkspaceBaseline(),
         deliverySettings: deliverySettingsForRun(showToast),
+        providerConfig,
+        imagePolicy: settingsPanel.bindImageInput({ role: 'main' }),
         lastLightBrakeKey: '',
         toolErrorStreakKey: '',
         toolErrorStreakCount: 0,
     };
-    if (activate) state.activeRun = run;
-    return run;
 }
 
 async function executeAssistantRun(run) {
@@ -1371,19 +1383,24 @@ function buildSanitizedHtmlFragment(html) {
 
 function renderCurrentContextMeter(root = document.getElementById(ROOT_ID)) {
     if (!root?.firstChild) return;
-    renderContextMeter(root, state, { summaryTriggerTokens: compactionThreshold(), buildContextMeterLabel });
+    renderContextMeter(root, state, {
+        summaryTriggerTokens: compactionThreshold(),
+        reportedTokens: !state.activeRun && root.querySelector('#xb-assistant-input').value.trim()
+            ? undefined : reportedContextTokens(state, state.activeRun?.providerConfig ?? getActiveProviderConfig()),
+    });
 }
 
 function runContextStatsUpdateForRender() {
     contextStatsRenderTimer = null;
     lastContextStatsRenderAt = Date.now();
-    updateDisplayContextStats(deliveryPanel?.savedSettings);
+    updateDisplayContextStats(deliveryPanel?.savedSettings, document.getElementById('xb-assistant-input').value.trim());
     renderCurrentContextMeter();
 }
 
 function scheduleContextStatsUpdateForRender() {
     const elapsed = Date.now() - lastContextStatsRenderAt;
-    if (elapsed >= CONTEXT_STATS_RENDER_THROTTLE_MS) {
+    const modelId = state.activeRun?.providerConfig?.modelId ?? state.config?.mainModelId;
+    if (state.contextStats.modelId !== modelId || elapsed >= CONTEXT_STATS_RENDER_THROTTLE_MS) {
         if (contextStatsRenderTimer) {
             clearTimeout(contextStatsRenderTimer);
             contextStatsRenderTimer = null;
@@ -1511,12 +1528,15 @@ function bindEvents(root) {
         read: getApiSummary,
         disabled: () => state.isBusy || state.isPreparingRun || state.isClosingAssistant || state.isClearingConversation,
         saving: () => state.configSave.status === 'saving',
-        choose: settingsPanel.saveModelSelection,
+        choose: settingsPanel.choose,
+        manage: () => openApiPopover(),
+        setReasoning(value) {
+            conversationReasoning = { value, session: state.assistantSessionId, id: state.config.mainModelId };
+            render();
+        },
     });
     bindContextMeter(root);
     bindBackup(root, { run: runBackup, showToast });
-    bindComposerActions(root, { state, confirm: confirmAction, loadCard: () => executeComposerAction('card'),
-        compact: () => executeComposerAction('compact'), changePermission: changeComposerPermission });
     const input = root.querySelector('#xb-assistant-input');
     const imageInput = root.querySelector('#xb-assistant-image-input');
     const localFileInput = root.querySelector('#xb-assistant-local-file-input');
@@ -1530,6 +1550,8 @@ function bindEvents(root) {
         state.composeMenuOpen = false;
         render();
     };
+    bindComposerActions(root, { state, confirm: confirmAction, loadCard: () => executeComposerAction('card'),
+        compact: () => executeComposerAction('compact'), changePermission: changeComposerPermission, closeMenu: closeComposeMenu });
     let workspaceResizeActive = false;
     let workspaceResizeStartX = 0;
     let workspaceResizeStartWidth = 0;
@@ -1590,17 +1612,11 @@ function bindEvents(root) {
 
     const bindPage = bindSettingsMenu(root);
     const openApi = bindApiPopover(root, bindPage);
-    openApiPopover = role => {
-        openApi();
-        if (!isAgentApiRole(role)) return;
-        const tab = root.querySelector(`#xb-assistant-config-tab-${role}`);
-        tab.click();
-        tab.focus();
-    };
+    openApiPopover = () => { openApi(); settingsPanel.manage(); };
     deliveryPanel = bindDeliveryPanel(root, { load: loadDeliverySettings, save: saveDeliverySettings,
         getProviderConfig: getActiveProviderConfig, bindPopover: bindPage, onSaved: scheduleContextStatsUpdateForRender });
-    compactionPanel = bindCompactionPanel(root, { bindPage, getConfig: () => state.config, getChoice: getCompactionApi, choose: chooseCompactionApi,
-        openApi: openApiPopover });
+    compactionPanel = bindCompactionPanel(root, { getConfig: () => state.config, choose: settingsPanel.choose,
+        openApi: openApiPopover, disabled: () => composerBusy(state) });
 
     root.querySelector('#xb-assistant-workspace-backdrop')?.addEventListener('click', () => {
         closeWorkspace();
@@ -1741,6 +1757,7 @@ function bindEvents(root) {
                 ...message,
                 content: nextContent,
             };
+            invalidateContextUsage(state);
             state.editingMessageIndex = -1;
             const saved = await persistSession();
             showToast(saved.ok ? MESSAGE_ACTION_COPY.updated : MESSAGE_ACTION_COPY.saveFailed(saved.error));
@@ -1772,35 +1789,15 @@ function bindEvents(root) {
         }
 
         if (action === 'reroll') {
-            if (state.isBusy || state.isPreparingRun || state.configSave.status === 'saving') return;
             const turnUserIndex = getRerollUserIndex(state.messages, messageIndex);
             if (turnUserIndex < 0) {
                 showToast(MESSAGE_ACTION_COPY.noUserInput);
                 return;
             }
-            state.isPreparingRun = true;
-            try {
-                const run = createAssistantRun();
+            return handleSend(() => sendWorkflow.reroll(() => {
                 state.pendingApproval = null;
-                state.editingMessageIndex = -1;
-                const saved = await saveHistoryEdit(rewindUserTurn(state, turnUserIndex, true));
-                if (!saved.ok) {
-                    state.activeRun = null;
-                    showToast(MESSAGE_ACTION_COPY.saveFailed(saved.error));
-                    render();
-                    return;
-                }
-                render();
-
-                state.isPreparingRun = false;
-                await executeAssistantRun(run);
-            } catch (error) {
-                state.activeRun = null;
-                showToast(MESSAGE_ACTION_COPY.saveFailed(describeError(error)));
-            } finally {
-                state.isPreparingRun = false;
-                render();
-            }
+                return saveHistoryEdit(rewindUserTurn(state, turnUserIndex, true));
+            }));
         }
     };
 
@@ -1915,6 +1912,7 @@ function bindEvents(root) {
     });
 
     input.addEventListener('input', resizeComposer);
+    input.addEventListener('input', scheduleContextStatsUpdateForRender);
     selectionDocument.addEventListener('selectionchange', () => updateSelectionFromDom(state, selectionDocument.getSelection?.(), workspacePanel));
 
     root.querySelector('#xb-assistant-form').addEventListener('keydown', (event) => {
@@ -2013,21 +2011,7 @@ window.addEventListener('message', (event) => {
     }
 
     if (data.type === 'xb-assistant:open-settings') {
-        openApiPopover?.(data.payload?.role);
-        return;
-    }
-
-    if (data.type === 'xb-assistant:compaction-api-saved') {
-        if (!compactionChoice || data.payload?.requestId !== compactionChoice.requestId) return;
-        if (data.payload.ok) {
-            state.config.compactionApi = compactionChoice.role;
-            compactionChoice = undefined;
-            compactionPanel?.refresh();
-        } else {
-            compactionChoice = undefined;
-            compactionPanel?.refresh();
-            showToast(ACTIVITY_COPY.compactionApiSaveFailed);
-        }
+        openApiPopover?.();
         return;
     }
 
@@ -2037,7 +2021,7 @@ window.addEventListener('message', (event) => {
             applyConfig(data.payload?.config || {});
         }
         completeConfigSave(data.payload?.requestId || '', { ok: true });
-        showToast('配置已保存');
+        showToast(settingsPanel.savedMessage);
         return;
     }
 

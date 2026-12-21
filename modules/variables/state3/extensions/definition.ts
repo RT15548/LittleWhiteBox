@@ -1,6 +1,6 @@
-import { parse } from 'acorn';
+import { parse, type AnyNode } from 'acorn';
 import type { Bundle, Expression, ScriptPhase, UpdateStage } from '../types.js';
-import { parseScriptBody } from '../../../../shared/common/script-syntax.js';
+import { childNodes, parseScriptBody } from '../../../../shared/common/script-syntax.js';
 import { reject } from '../engine/diagnostics.js';
 import { SCRIPT_DIRECTORY, SCRIPT_PHASES, TOOL_DIRECTORY } from '../definition/format.js';
 import { HANDOFF } from '../../updater/handoff.js';
@@ -11,6 +11,27 @@ export const extensionPath = (kind: 'tool' | ScriptPhase, name: string = kind) =
 export const activeTools = (bundle: Bundle, stage: UpdateStage) => Object.entries(bundle.definition.extensions?.tools || {})
     .filter(([, tool]) => tool.enabled && tool.stages.includes(stage));
 export const activeScript = (bundle: Bundle, phase: ScriptPhase) => bundle.definition.extensions?.scripts?.[phase]?.enabled === true;
+
+// Only consulted when a rejected batch changes. Host JS is opaque: bind a
+// referenced input as a whole, including aliases, rather than guessing which
+// fields still determine a previously fetched quote. Property names aren't reads.
+export function preparationDependsOn(source: string, inputChanged: boolean, toolsChanged: boolean) {
+    function reads(node: AnyNode, parent?: AnyNode): boolean {
+        if (node.type === 'Identifier') {
+            if (parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) {return false;}
+            if (parent?.type === 'Property' && parent.key === node && !parent.computed && !parent.shorthand) {return false;}
+            if (node.name === 'arguments' || node.name === 'eval') {return true;}
+            if (node.name === 'input') {return inputChanged;}
+            if (toolsChanged && node.name === 'run') {
+                return parent?.type !== 'MemberExpression' || parent.computed
+                    || parent.property.type !== 'Identifier' || parent.property.name === 'tools';
+            }
+            return false;
+        }
+        return childNodes(node).some(child => reads(child, node));
+    }
+    return reads(parseScriptBody(source).body);
+}
 
 export function checkExtensions(bundle: Bundle) {
     const { extensions } = bundle.definition;

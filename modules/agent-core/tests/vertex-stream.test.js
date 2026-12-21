@@ -177,7 +177,7 @@ test('relay URL, credentials, flags and opaque model discovery survive main/dele
     const restored = normalizeAgentConfig(JSON.parse(JSON.stringify(saved)));
     assert.equal(resolveActiveProviderConfig(restored).baseUrl, relay.baseUrl);
     assert.equal(resolveActiveProviderConfig(restored).vertex.streamFunctionCallArguments, false);
-    assert.equal(resolveActiveProviderConfig(restored, { role: 'delegate' }).baseUrl, 'https://delegate.invalid');
+    assert.equal(resolveActiveProviderConfig(restored, { scope: 'assistantDelegate' }).baseUrl, 'https://delegate.invalid');
     const text = resolveConnection(createPreset('x', 'x', { ...config, prefixMode: 'custom', customPrefix: '/gateway' }));
     assert.equal(text.resolvedBaseUrl, relay.baseUrl + '/gateway');
     t.mock.method(globalThis, 'fetch', async (url, options) => {

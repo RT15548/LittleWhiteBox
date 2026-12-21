@@ -16,6 +16,7 @@ function createUpstreamError(result) {
 }
 
 async function execute({ owner, context, item, signal }) {
+    const deadline = item.timeout === undefined ? undefined : performance.now() + item.timeout;
     const { key, insecure, retryDelayMs } = context;
     const { transport, url, characterReferenceFile } = item.request;
     let { payload } = item.request;
@@ -25,7 +26,7 @@ async function execute({ owner, context, item, signal }) {
         payload = references.withCharacterReference(payload, bytes, createIdentifier(webcrypto));
     }
     const result = transport === 'msgpack-stream'
-        ? await generateV5ImageBuffer({ url, key, payload, insecure, signal, retryDelayMs })
+        ? await generateV5ImageBuffer({ url, key, payload, insecure, signal, retryDelayMs, deadline })
         : await generateImageBuffer({ url, key, payload, insecure, signal, retryDelayMs });
     if (!result.ok) throw createUpstreamError(result);
     return {

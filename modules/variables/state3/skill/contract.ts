@@ -1,10 +1,11 @@
 import { DEFINITION_FILE } from '../definition/format.js';
 import { CARD_SKILL } from '../../../card-workspace/assistant-contract.js';
+import { DESIGN_FILE, WORK_FILE, CHECKS_DIR, isWorkPath } from '../../../card-workspace/project-paths.js';
 import { STATE2_SKILL } from '../../state2/skill/contract.js';
 
 export const STATE3_SKILL = Object.freeze({
     id: 'builtin-state3', title: '变量3.0规则制作',
-    summary: 'Author variable 3.0 definitions and pure functions, execute isolated checks, and save the complete rule bundle through CardFiles.',
+    summary: 'Design and write variable 3.0 rules, functions, tools and scripts. Verify gameplay against the author’s requirements in isolated trials and save the rule bundle through CardFiles.',
     path: 'modules/variables/state3/skill/SKILL.md',
     tools: CARD_SKILL.tools,
 });
@@ -18,6 +19,10 @@ export function cardWorkspaceRequest(card: { files: { path: string }[]; root: st
     const paths = card.files.map(file => file.path);
     return {
         state3,
+        designPath: state3 || !variables ? paths.find(path => path === card.root + DESIGN_FILE) : undefined,
+        workPath: paths.find(path => path === card.root + WORK_FILE),
+        checksPath: state3 && paths.some(path => path.startsWith(card.root + CHECKS_DIR + '/') && isWorkPath(path.slice(card.root.length)))
+            ? card.root + CHECKS_DIR + '/' : undefined,
         selectedFilePath: state3
             ? paths.find(path => path === card.root + DEFINITION_FILE) || `${card.root}card.json`
             : paths.find(path => variables && path.includes('/tasks/') && path.endsWith('.md')) || `${card.root}card.json`,

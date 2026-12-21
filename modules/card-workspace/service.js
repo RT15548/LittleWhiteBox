@@ -1,13 +1,15 @@
 import { currentCard, linkedBooks, readCharacter, readBook, readTarget, refreshVariableFiles, saveFile } from './host.js';
 import { readFiles, storeFiles, observePaths, observeCardReload, storeItemReceipt } from './workspace.js';
-import { cardFiles, locateFile, rootFor, DESIGN_FILE } from './files.js';
+import { cardFiles, locateFile, rootFor, projectNotes } from './files.js';
+import { isCheckPath, isPrivateFile } from './project-paths.js';
+import { readProjectNotes } from './work-files.js';
 import { COPY } from './copy.js';
 import { ITEM_KINDS, resolveItemTarget, parseItemDocument } from './item-document.js';
 import { cardFileDirectory } from './display.js';
-import { readDesign } from './design.js';
 import { cardLifecycle } from './lifecycle.js';
 import { CardSaveConflict, equalText } from './comparison.js';
-import { variableFileGroup, variableGroupChanged } from '../variables/state3/definition/card-files.js';
+import { resumeVariableFiles, variableFileGroup, variableGroupChanged } from '../variables/state3/definition/card-files.js';
+import { CARD_EXTENSION } from '../variables/state3/definition/format.js';
 import { flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile } from '../assistant/shared/local-workspace-kernel.js';
 import { workspaceRepository } from '../assistant/shared/workspace-repository.js';
 import { createCardAssetActions } from './asset-actions.js';
@@ -36,45 +38,51 @@ export async function runCardFiles(args, options = {}) {
     }
     if (args.action === 'open') {
         const selected = currentCard();
-        return cardLifecycle.run([selected.avatar], () => openFiles(selected, options.signal));
+        return cardLifecycle.run([selected.avatar], pending => openFiles(selected, options.signal, pending.get(selected.avatar)));
     }
     if (!['save', 'refresh'].includes(args.action)) throw new Error(COPY.unsupported);
     const paths = selectedPaths(args.paths), avatars = paths.map(path => locateFile(path)?.avatar).filter(Boolean);
-    return cardLifecycle.run(avatars, () => args.action === 'save' ? saveFiles(paths, options, args.overwritePaths) : refreshFiles(paths, options.signal));
+    return cardLifecycle.run(avatars, pending => args.action === 'save'
+        ? saveFiles(paths, options, pending, args.overwritePaths) : refreshFiles(paths, options.signal, pending));
 }
 
-async function openFiles(selected, signal) {
+async function openFiles(selected, signal, pendingChecks) {
     const avatar = selected.avatar, root = rootFor(avatar);
-    const { observed, entry, deleted } = await observeCardReload(root, root + DESIGN_FILE);
-    if (observed.find(item => item.scope === 'tree').expected.files?.length || deleted.length) {
-        return reuseFiles(selected, root, signal, entry, deleted);
+    const { observed, deleted } = await observeCardReload(root);
+    const present = observed.find(item => item.scope === 'tree').expected.files ?? [];
+    if (present.length || deleted.length) {
+        return reuseFiles(selected, root, signal, observed, present, deleted, pendingChecks);
     }
-    const { name, files } = await readCardWorkspaceFiles(avatar, signal);
-    await storeOpenedFiles(files, { observed, scopeRoot: root });
-    return openResult({ avatar, name: name ?? selected.name }, root, files, false);
+    const { name, files, warnings } = await readCardWorkspaceFiles(avatar, signal, pendingChecks);
+    await storeOpenedFiles(files, { observed, scopeRoot: root, signal });
+    return openResult({ avatar, name: name ?? selected.name }, root, files, false, warnings);
 }
 
-async function readCardWorkspaceFiles(avatar, signal) {
+const available = (path, unavailable) => !unavailable.some(key => key.endsWith('/') ? path.startsWith(key) : path === key);
+
+async function readCardWorkspaceFiles(avatar, signal, pendingChecks) {
     const card = await readCharacter(avatar, signal), books = [], bookNames = linkedBooks(card);
     for (const name of bookNames) {
         const book = await readBook(name, signal);
         if (book) books.push([name, book]);
     }
-    return { name: card.data.name, bookNames, files: cardFiles(avatar, card.data, books, await readDesign(avatar, signal) ?? '') };
+    const { design, work, warnings, unavailable } = await readProjectNotes(avatar, rootFor(avatar), signal, pendingChecks);
+    const files = cardFiles(avatar, card.data, books, design, work).filter(file => available(file.path, unavailable));
+    return { name: card.data.name, bookNames, files, warnings, unavailable };
 }
 
 // A button reload previews one exact replacement. The ordinary tool open still
 // reuses workspace drafts. The preview never writes to the card or workspace.
 export async function prepareCardReload(signal) {
     const selected = currentCard(), root = rootFor(selected.avatar);
-    return cardLifecycle.run([selected.avatar], async () => {
+    return cardLifecycle.run([selected.avatar], async pending => {
         const { observed, deleted } = await observeCardReload(root);
         const tree = observed.find(item => item.scope === 'tree').expected;
         const present = tree.files ?? [];
-        const { name, files, bookNames } = await readCardWorkspaceFiles(selected.avatar, signal);
+        const { name, files, bookNames, warnings, unavailable } = await readCardWorkspaceFiles(selected.avatar, signal, pending.get(selected.avatar));
         signal?.throwIfAborted();
         const incoming = new Map(files.map(file => [file.path, file]));
-        const managed = present.filter(file => file.kind !== 'image' && locateFile(file.path));
+        const managed = present.filter(file => file.kind !== 'image' && locateFile(file.path) && available(file.path, unavailable));
         const replacedDrafts = managed.filter(file => (file.originalContent === null || isLocalSourceFileModified(file))
             && incoming.get(file.path)?.content !== file.content);
         const presentPaths = new Set(present.map(file => file.path));
@@ -89,19 +97,19 @@ export async function prepareCardReload(signal) {
         const linked = new Set(bookNames.map(book => booksRoot + encodeURIComponent(book)));
         const obsoleteBooks = (tree.directories || []).filter(path => path.startsWith(booksRoot)
             && !path.slice(booksRoot.length).includes('/') && !linked.has(path));
-        return { selected: { avatar: selected.avatar, name: name ?? selected.name }, root, observed, files,
-            removePaths: managed.filter(file => !incoming.has(file.path)).map(file => file.path),
+        const removePaths = [...managed.map(file => file.path), ...deleted].filter(path => !incoming.has(path) && available(path, unavailable));
+        return { selected: { avatar: selected.avatar, name: name ?? selected.name }, root, observed, files, warnings, removePaths,
             obsoleteBooks, loaded: present.length > 0 || deleted.length > 0, drafts: cardFileDirectory([...replacedDrafts, ...restored]) };
     });
 }
 
 export async function applyCardReload(plan, signal) {
-    const { selected, root, observed, files, removePaths, obsoleteBooks } = plan;
+    const { selected, root, observed, files, removePaths, obsoleteBooks, warnings } = plan;
     return cardLifecycle.run([selected.avatar], async () => {
         if (currentCard().avatar !== selected.avatar) throw new Error(COPY.changedCard);
-        const localSources = await storeOpenedFiles(files, { observed, scopeRoot: root, removePaths, obsoleteBooks, signal });
+        const localSources = await storeOpenedFiles(files, { observed, scopeRoot: root, removePaths, obsoleteBooks, partial: true, signal });
         const present = flattenLocalSourceFiles(localSources).filter(file => file.path.startsWith(root));
-        return openResult(selected, root, present, false);
+        return openResult(selected, root, present, false, warnings);
     });
 }
 
@@ -112,21 +120,35 @@ async function storeOpenedFiles(files, options) {
     }
 }
 
-// A clean design follows server updates; a draft keeps its original baseline.
-async function reuseFiles(selected, root, signal, observed, deleted) {
-    const path = root + DESIGN_FILE;
-    const warnings = [];
-    const file = observed.find(item => item.path === path)?.expected?.file;
-    const content = await readDesign(selected.avatar, signal) ?? '';
-    if (file && !equalText(file.content, file.originalContent)) {
-        if (equalText(content, file.content)) {
-            await storeOpenedFiles([{ path, content }], { observed, baselineOnly: true });
-        } else if (!equalText(content, file.originalContent ?? '')) {
-            warnings.push({ path, message: COPY.designDraftConflict });
+// Read rules and account files against the same observed workspace, then
+// publish the clean changes in one transaction. Other card drafts stay put.
+async function reuseFiles(selected, root, signal, observed, existing, deleted, pendingChecks) {
+    const [card, { design, work, warnings, unavailable }] = await Promise.all([
+        readCharacter(selected.avatar, signal), readProjectNotes(selected.avatar, root, signal, pendingChecks),
+    ]);
+    const { updates, removePaths, conflict } = resumeVariableFiles(root, existing, deleted, card.data.extensions?.[CARD_EXTENSION]);
+    if (conflict) warnings.push({ path: conflict, message: COPY.rulesDraftConflict });
+    const incoming = new Map(projectNotes(root, design, work).map(file => [file.path, file.content]));
+    const local = new Map(existing.filter(file => isPrivateFile(locateFile(file.path))).map(file => [file.path, file]));
+    for (const path of new Set([...incoming.keys(), ...local.keys()])) {
+        if (!available(path, unavailable)) continue;
+        const file = local.get(path), content = incoming.get(path) ?? '';
+        if (file?.originalRelativePath) {
+            const original = root + file.originalRelativePath;
+            if (incoming.has(path) || (available(original, unavailable) && !equalText(incoming.get(original), file.originalContent))) {
+                warnings.push({ path, message: COPY.checkMoveConflict });
+            }
+        } else if (file && !equalText(file.content, file.originalContent) && !equalText(file.content, content)) {
+            if (!equalText(content, file.originalContent ?? '')) warnings.push({ path, message: COPY.designDraftConflict });
+        } else if (!incoming.has(path)) {
+            removePaths.push(path);
+        } else if (!deleted.includes(path) && (!file || file.originalContent !== content)) {
+            updates.push({ path, content });
         }
-    } else if (file || !deleted.includes(path)) {
-        await storeOpenedFiles([{ path, content }], { observed });
     }
+    if (updates.length || removePaths.length) await storeOpenedFiles(updates, {
+        observed, scopeRoot: root, removePaths, partial: true, signal,
+    });
     const present = (await readFiles()).filter(file => file.path.startsWith(root));
     return openResult(selected, root, present, true, warnings);
 }
@@ -136,16 +158,24 @@ function selectedPaths(paths) {
     return [...new Set(paths)];
 }
 
-async function refreshFiles(paths, signal) {
+function assertAvailable(target, pending) {
+    if (isCheckPath(target.relative) && pending.has(target.avatar)) throw pending.get(target.avatar);
+}
+
+async function refreshFiles(paths, signal, pending) {
     const requested = selectedPaths(paths), observed = await observePaths(requested), files = [], roots = new Set();
     const current = await readFiles();
     for (const path of requested) {
         let target = locateFile(path);
         if (!target) throw new Error(COPY.unsupported);
+        assertAvailable(target, pending);
+        const file = current.find(item => item.path === path);
         if (ITEM_KINDS[target.kind]) {
-            const file = current.find(item => item.path === path);
             if (!file) throw new Error(COPY.missing);
             target = { ...target, id: parseItemDocument(target.kind, file.originalContent ?? file.content).id };
+        } else if (file?.originalRelativePath) {
+            // Refresh the saved text, keeping the new workspace name pending.
+            target = { ...target, relative: file.originalRelativePath };
         }
         if (target.kind === 'variables') {
             if (roots.has(target.root)) continue;
@@ -154,14 +184,14 @@ async function refreshFiles(paths, signal) {
             continue;
         }
         const content = await readTarget(target, signal);
-        if (content === null) throw new Error(`${COPY.missing}: ${path}`);
+        if (content === null) throw new Error(`${isCheckPath(target.relative) ? COPY.checkOriginalMissing : COPY.missing}: ${path}`);
         files.push({ path, content });
     }
     if (files.length) await storeFiles(files, { observed });
     return { paths: requested, refreshed: true };
 }
 
-async function saveFiles(paths, { signal, onWorkspaceObserved }, overwritePaths = []) {
+async function saveFiles(paths, { signal, onWorkspaceObserved }, pending, overwritePaths = []) {
     if (!Array.isArray(overwritePaths) || overwritePaths.some(path => !paths.includes(path))) throw new Error(COPY.overwriteSelection);
     const overwrite = new Set(overwritePaths);
     const files = await readFiles(), groups = new Map(), results = [];
@@ -190,6 +220,7 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, overwritePaths 
         try {
             signal?.throwIfAborted();
             const [first, ...companions] = entries;
+            assertAvailable(first.target, pending);
             if (ITEM_KINDS[first.target.kind]) {
                 const peers = files.filter(file => {
                     const target = locateFile(file.path);
@@ -207,6 +238,7 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, overwritePaths 
                 continue;
             }
             const receipts = entries.map((item, index) => ({ path: item.file.path, content: result.contents?.[index] ?? result.content,
+                ...(item.file.originalRelativePath ? { fromPath: item.target.root + item.file.originalRelativePath } : {}),
                 ...(result.originalGroupHash && item.target.settings ? { originalGroupHash: result.originalGroupHash } : {}) }));
             const latest = flattenLocalSourceFiles(await storeFiles(receipts, { baselineOnly: true,
                 ...(first.target.kind === 'variables' ? { savedGroupScope: first.target.root + 'variables/' } : {}) }));
@@ -215,7 +247,7 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, overwritePaths 
                 const submitted = entries[index].file, stored = latest.find(file => file.path === item.path);
                 const sameDraft = stored?.content === submitted.content;
                 if (sameDraft) recordSave?.(submitted, stored);
-                results.push({ path: item.path, saved: true, unchanged: result.unchanged === true,
+                results.push({ path: item.path, ...(item.fromPath ? { fromPath: item.fromPath } : {}), saved: true, unchanged: result.unchanged === true,
                     ...(result.missingActivationConfig ? { missingActivationConfig: true } : {}),
                     hasUnsavedEdits: groupChanged || !sameDraft });
             });

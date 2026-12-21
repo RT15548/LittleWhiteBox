@@ -1,24 +1,21 @@
 import { DREAM_EVENT_SOURCE_KEY, readDreamEventSource } from './event-source.js';
 import { dreamMessageSourceIds, readDreamMessageExcerpt } from './message-source.js';
-import { dreamSentenceCandidates } from './inscription.js';
+import { dreamPassage } from './inscription.js';
 import { readDreamAnchorSource } from './anchor-source.js';
 
-const RECALL_PAGE_SIZE = 32;
-const keyOf = source => `${source.kind}:${source.id}`;
-const excerptKey = source => `${source.id}:${source.digest}:${source.index}:${source.excerptDigest}`;
 const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0));
-const countAt = (entries, floor) => {
-    let lo = 0, hi = entries.length;
+function countAt(floors, floor) {
+    let lo = 0, hi = floors.length;
     while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (entries[mid][0] <= floor) lo = mid + 1;
+        if (floors[mid] <= floor) lo = mid + 1;
         else hi = mid;
     }
     return lo;
-};
+}
 
 export async function indexDream({ chat, events, atoms = [], read, chunkAt, isCurrent, yieldTurn = nextTurn }) {
-    const messages = new Map(), records = new Map(), memories = new Map();
+    const messages = new Map(), receipts = new Map(), memories = new Map();
     const anchors = new Map(atoms.map(atom => [atom.atomId, atom]));
     const cards = new Map();
     for (const card of events) {
@@ -40,122 +37,105 @@ export async function indexDream({ chat, events, atoms = [], read, chunkAt, isCu
         if (!Array.isArray(receipt?.sources)) continue;
         if (receipt.writeId && writes.has(receipt.writeId)) continue;
         if (receipt.writeId) writes.add(receipt.writeId);
-        const byId = new Map();
-        for (const source of receipt.sources) {
-            if (!source?.id || (source.kind !== 'event' && source.kind !== 'message')) continue;
-            const id = keyOf(source);
-            if (!byId.has(id)) byId.set(id, []);
-            byId.get(id).push(source);
-        }
-        records.set(floor, byId);
-        for (const [id, sources] of byId) {
-            if (!memories.has(id)) memories.set(id, []);
-            memories.get(id).push([floor, sources]);
-        }
+        receipts.set(floor, receipt.sources);
     }
 
-    const captions = new Map();
-    function excerpt(source) {
-        const match = messages.get(source.id);
-        if (!match) return { status: 'removed' };
-        const [floor, message] = match;
-        const text = readDreamMessageExcerpt(message, source, chunkAt);
-        return text == null ? { status: 'changed' } : { text, author: message.name, floor };
-    }
-    function card(source) {
-        const found = cards.get(source.id);
-        const value = readDreamEventSource(found, source);
-        return value ? { title: value.title, text: value.summary } : { status: found ? 'changed' : 'removed' };
-    }
-    function detail(id, floor, preview = false) {
-        const entries = memories.get(id);
-        const count = entries ? countAt(entries, floor) : 0;
-        if (!count) return null;
-        const kind = entries[0][1][0].kind;
-        const parts = new Map(), seen = new Set(), lines = new Set();
-        const versions = new Set();
-        let event;
-        for (let i = count - 1; i >= 0; i--) {
-            for (const source of entries[i][1]) {
-                if (kind === 'event' && !event?.title && !event?.text && !versions.has(source.digest)) {
-                    versions.add(source.digest);
-                    event = card(source);
-                }
-                const evidence = kind === 'event' ? source.evidence : [source];
-                for (const ref of Array.isArray(evidence) ? evidence : []) {
-                    if (!ref?.id) continue;
-                    const key = excerptKey(ref);
-                    if (seen.has(key)) continue;
-                    seen.add(key);
-                    const part = excerpt(ref);
-                    if (!preview) parts.set(key, part);
-                    if (preview && part.text) {
-                        for (const sentence of dreamSentenceCandidates(part.text)) lines.add(sentence);
-                    }
-                    if (preview && seen.size >= 12) break;
-                }
-                if (!preview && kind === 'event' && Array.isArray(source.anchors)) {
-                    for (const ref of source.anchors) {
-                        if (typeof ref !== 'object' || !ref?.digest) continue;
-                        const key = `anchor:${ref.id}:${ref.digest}`;
-                        if (!parts.has(key)) parts.set(key, readDreamAnchorSource(anchors.get(ref.id), ref));
-                    }
-                }
-                if (preview && seen.size >= 12) break;
+    // A receipt can refer to the same chunk directly and through several cards.
+    // Validate it once for the overview, keeping only the short inscription.
+    const rejected = new Set();
+    function include(ids, id, resolve) {
+        if (rejected.has(id)) return false;
+        if (!memories.has(id)) {
+            const passage = resolve();
+            if (!passage) {
+                rejected.add(id);
+                return false;
             }
-            if (preview && seen.size >= 12) break;
+            memories.set(id, { caption: passage.caption, resolve, floors: [] });
         }
-        const caption = { lines: [...lines], title: event?.title };
-        return preview ? caption : { id, kind, event, parts: [...parts.values()], count };
+        ids.add(id);
+        return true;
     }
-    function caption(id, floor) {
-        const entries = memories.get(id);
-        const count = entries ? countAt(entries, floor) : 0;
-        if (!count) return null;
-        const latest = entries[count - 1][0];
-        const cached = captions.get(id);
-        if (cached?.latest === latest) return cached.value;
-        const value = detail(id, floor, true);
-        if (captions.size >= 256) captions.delete(captions.keys().next().value);
-        captions.set(id, { latest, value });
-        return value;
+    function includeExcerpt(ids, ref) {
+        if (!ref?.id || !ref.digest || !ref.excerptDigest || !Number.isSafeInteger(ref.index) || ref.index < 0) return false;
+        const id = `message:${ref.id}:${ref.digest}:${ref.index}:${ref.excerptDigest}`;
+        return include(ids, id, () => {
+            const match = messages.get(ref.id);
+            if (!match) return null;
+            const [floor, message] = match;
+            const passage = dreamPassage(readDreamMessageExcerpt(message, ref, chunkAt));
+            return passage && { ...passage, author: message.name, floor };
+        });
+    }
+    function includeEvent(ids, source) {
+        let found = false;
+        for (const ref of Array.isArray(source.evidence) ? source.evidence : []) {
+            if (includeExcerpt(ids, ref)) found = true;
+        }
+        if (found) return;
+        // A summary or scene can stand alone when there was no usable dialogue.
+        // Never attach the rest of the evidence to a bubble as extra pages.
+        if (source.digest && include(ids, `event:${source.id}:${source.digest}`, () => {
+            const card = readDreamEventSource(cards.get(source.id), source);
+            return dreamPassage(card?.summary) ?? dreamPassage(card?.title);
+        })) return;
+        for (const ref of Array.isArray(source.anchors) ? source.anchors : []) {
+            if (ref?.id && ref.digest && include(ids, `anchor:${ref.id}:${ref.digest}`,
+                () => dreamPassage(readDreamAnchorSource(anchors.get(ref.id), ref).text))) return;
+        }
     }
 
+    const records = new Map(), remembered = [];
+    let work = 0;
+    for (const [floor, sources] of receipts) {
+        const ids = new Set();
+        for (const source of sources) {
+            if (!source?.id) continue;
+            if (source.kind === 'message') includeExcerpt(ids, source);
+            if (source.kind === 'event') includeEvent(ids, source);
+            if (++work % 256 === 0) {
+                await yieldTurn();
+                if (!isCurrent()) return null;
+            }
+        }
+        if (ids.size) remembered.push(floor);
+        records.set(floor, ids);
+        for (const id of ids) memories.get(id).floors.push(floor);
+    }
     const ordered = [...memories.keys()];
-    const highlights = floor => records.get(floor);
     return {
         last,
-        detail,
-        caption,
-        recalls(id, floor, offset) {
-            const entries = memories.get(id);
-            const count = entries ? countAt(entries, floor) : 0;
-            const end = Math.max(0, count - offset);
-            const start = Math.max(0, end - RECALL_PAGE_SIZE);
-            return { floors: entries?.slice(start, end).reverse().map(entry => entry[0]) ?? [],
-                next: start > 0 ? offset + RECALL_PAGE_SIZE : null,
-                previous: offset > 0 ? Math.max(0, offset - RECALL_PAGE_SIZE) : null };
+        latest: remembered.at(-1) ?? null,
+        detail(id, floor) {
+            const memory = memories.get(id);
+            const count = memory && countAt(memory.floors, floor);
+            if (!count) return null;
+            const passage = memory.resolve();
+            return passage && { id, ...passage, count };
         },
         view(floor, offset) {
-            const active = floor == null ? null : highlights(floor);
+            const active = records.get(floor);
             const until = floor ?? last;
             const next = Math.min(ordered.length, offset + 400);
             const rows = [];
             for (let i = offset; i < next; i++) {
-                const id = ordered[i], count = countAt(memories.get(id), until);
-                // Insertion order is the first recall floor. All subsequent rows are also in the future.
+                const id = ordered[i], memory = memories.get(id);
+                const count = countAt(memory.floors, until);
+                // Insertion order follows first recall, so all later rows are in the future too.
                 if (!count) return { rows, next: null };
-                rows.push({ id, count, slot: i, marked: active?.has(id) === true, caption: i < 16 ? caption(id, until) : null });
+                rows.push({ id, count, slot: i, marked: active?.has(id) === true, caption: memory.caption });
             }
             return { rows, next: next < ordered.length ? next : null };
         },
         history(floor) {
             if (!Number.isInteger(floor) || floor < 0 || floor > last) return null;
-            const active = highlights(floor);
+            const active = records.get(floor);
             return {
                 floor,
                 recorded: !!active,
-                members: active ? [...active.keys()].map(id => ({ id, caption: caption(id, floor) })) : [],
+                previous: remembered[countAt(remembered, floor - 1) - 1] ?? null,
+                next: remembered[countAt(remembered, floor)] ?? null,
+                members: active ? [...active].map(id => ({ id, caption: memories.get(id).caption })) : [],
                 excerpt: String(chat[floor]?.mes ?? '').trim().slice(0, 220),
             };
         },

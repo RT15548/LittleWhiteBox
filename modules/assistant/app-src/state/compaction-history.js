@@ -1,15 +1,23 @@
 import { taskPlanSnapshot } from './task-plan.js';
+import { activeDrawingHandoffs } from './drawing-handoffs.js';
 
 // Session-owned checkpoints. Only the most recent successful checkpoint is model context.
 const isSuccessfulCheckpoint = record => typeof record.summary === 'string';
 
-export function checkpointText(record) {
+export function checkpointText(record, retained) {
     if (!record?.summary) return '';
-    return [record.summary, ...(record.drawingHandoffs || []).map(handoff => JSON.stringify(handoff))].join('\n');
+    const handoffs = activeDrawingHandoffs(record.drawingHandoffs, retained);
+    return [record.summary, ...handoffs.map(({ images, drawingFailures }) => JSON.stringify({ images, drawingFailures }))].join('\n');
+}
+
+// Handoffs are in archive order. The boundary references the prefix, not another copy of the receipts.
+export function turnStartCheckpoint(record) {
+    const { summary, drawingHandoffCount } = record.turnStart;
+    return { summary, ...(drawingHandoffCount ? { drawingHandoffs: record.drawingHandoffs.slice(0, drawingHandoffCount) } : {}) };
 }
 
 export function currentHistorySummary(state) {
-    return checkpointText(currentCheckpoint(state));
+    return checkpointText(currentCheckpoint(state), state.messages);
 }
 
 export function currentCheckpoint(state) {
@@ -33,22 +41,31 @@ export function rewindUserTurn(state, userIndex, keepUser) {
     const records = state.compactions || [];
     const compactions = records.slice(0, epoch);
     const messages = state.messages.slice(0, userIndex + Number(keepUser));
-    let prior, archivedSkillIds = state.archivedSkillIds;
+    // A new task stops pinning the preceding task's receipts, but undo must restore them.
+    let inherited = currentCheckpoint({ compactions })?.drawingHandoffs ?? [];
+    let prior, steps, archivedSkillIds = state.archivedSkillIds;
     for (const record of records.slice(epoch)) {
         if (record.turnStart) {
             if (typeof record.turnStart.summary === 'string') {
-                prior = { summary: record.turnStart.summary, steps: record.turnStart.planSteps ?? [] };
+                prior = turnStartCheckpoint(record);
+                steps = record.turnStart.planSteps ?? [];
             }
             archivedSkillIds = record.turnStart.archivedSkillIds;
+            // A later checkpoint may still archive more history before this user.
+            if (record.turnStart.prefixOnly) continue;
             break;
         }
         if (isSuccessfulCheckpoint(record)) {
-            prior = { summary: checkpointText(record), steps: record.plan?.steps ?? [] };
+            // A previous rewind already merged the entire boundary.
+            inherited = [];
+            prior = record;
+            steps = record.plan?.steps ?? [];
         }
     }
     if (prior) {
-        const plan = taskPlanSnapshot(prior.steps, messages);
-        compactions.push({ summary: prior.summary, ...(plan ? { plan } : {}) });
+        const drawingHandoffs = [...inherited, ...prior.drawingHandoffs ?? []];
+        const plan = taskPlanSnapshot(steps, messages);
+        compactions.push({ summary: prior.summary, ...(drawingHandoffs.length ? { drawingHandoffs } : {}), ...(plan ? { plan } : {}) });
     }
     return { messages, compactions, archivedSkillIds };
 }

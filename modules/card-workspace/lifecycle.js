@@ -1,5 +1,5 @@
 import { createLifecycleJournal, LIFECYCLE_JOURNAL_KEY } from './lifecycle-journal.js';
-import { readDesign, writeDesign } from './design.js';
+import { accountDocuments } from './work-files.js';
 import { changeCardDirectory } from './workspace.js';
 import { COPY } from './copy.js';
 import { showLifecycleFailure, showLifecycleRestoreFailure, clearLifecycleFailure } from './lifecycle-feedback.js';
@@ -10,7 +10,7 @@ import { observeBackgroundTask } from '../../shared/common/async-errors.js';
 const journal = createLifecycleJournal();
 let publishDirectoryChange = async (_from, _to) => {};
 
-export function createCardLifecycle({ storage = journal, read = readDesign, write = writeDesign,
+export function createCardLifecycle({ storage = journal, documents,
     readName = async avatar => (await (await import('./host.js')).readCharacter(avatar)).data.name,
     changeDirectory = changeCardDirectory, changed = (from, to) => publishDirectoryChange(from, to),
     failed = showLifecycleFailure, restoreFailed = showLifecycleRestoreFailure, recovered = clearLifecycleFailure } = {}) {
@@ -76,14 +76,21 @@ export function createCardLifecycle({ storage = journal, read = readDesign, writ
         return operations.filter(op => names.has(op.from) || names.has(op.to));
     }
 
-    async function apply(op) {
+    async function apply(op, owned) {
         if (op.to) {
-            const content = await read(op.from);
-            if (content !== null) {
-                const destination = await read(op.to);
+            // Check all destinations before copying. Keep the originals until
+            // all uploads and the workspace move have succeeded.
+            const pending = [];
+            for (const document of owned) {
+                const content = await document.read(op.from);
+                if (content === null) continue;
+                const destination = await document.read(op.to);
                 if (destination !== null && destination !== content) throw new Error(COPY.designMoveConflict);
-                if (destination === null) await write(op.to, content);
+                if (destination === null) pending.push({ document, content });
             }
+            for (const { document, content } of pending) await document.save(op.to, content);
+        }
+        if (op.to && !op.checksOnly) {
             // Move the current draft, including edits made while uploading.
             // Retrying after a completed move is a no-op, not an overwrite.
             await changeDirectory(op.from, op.to, async () => {
@@ -98,11 +105,23 @@ export function createCardLifecycle({ storage = journal, read = readDesign, writ
                 return avatar ? readName(avatar) : undefined;
             });
             await changed(op.from, op.to);
-            await write(op.from, '');
-        } else {
-            await write(op.from, '');
+        }
+        for (const document of owned) await document.save(op.from, '');
+        if (!op.to && !op.checksOnly) {
             await changeDirectory(op.from);
             await changed(op.from);
+        }
+    }
+
+    async function resumeOperation(op, blocked) {
+        try {
+            const { owned, pending } = documents ? { owned: documents } : await accountDocuments(op.from, op.checksOnly, blocked);
+            await apply(op, owned);
+            return pending;
+        } catch (error) {
+            // A later copy failure must not re-block the already moved card.
+            if (op.checksOnly) return error;
+            throw error;
         }
     }
 
@@ -114,9 +133,21 @@ export function createCardLifecycle({ storage = journal, read = readDesign, writ
             throw error;
         }
         const operations = related(current.filter(op => ids.has(op.id)), avatars);
+        const pendingChecks = new Map();
         for (const op of operations) {
             try {
-                await apply(op);
+                const pending = await resumeOperation(op, pendingChecks.get(op.from));
+                if (pending) {
+                    // Only the unfinished part survives a restart. Replaying the
+                    // workspace move could pick up a new card under the old name.
+                    const remaining = { ...op, checksOnly: true };
+                    if (!op.checksOnly) await accessJournal(() => storage.update(records =>
+                        records.map(item => item.id === op.id ? remaining : item)));
+                    pendingChecks.set(op.from, pending);
+                    if (op.to) pendingChecks.set(op.to, pending);
+                    failed(remaining, pending, () => run(avatars, () => {}));
+                    continue;
+                }
                 await accessJournal(() => storage.update(operations => operations.filter(item => item.id !== op.id)));
                 recovered(op.id);
             } catch (error) {
@@ -124,6 +155,7 @@ export function createCardLifecycle({ storage = journal, read = readDesign, writ
                 throw new Error(COPY.lifecyclePending(op.from, op.to), { cause: error });
             }
         }
+        return pendingChecks;
     }
 
     function record(from, to) {
@@ -142,8 +174,8 @@ export function createCardLifecycle({ storage = journal, read = readDesign, writ
 
     function run(avatars, work) {
         return schedule([...pendingRecords], snapshot => [{ avatars, snapshot, work: async () => {
-            await recover(avatars, snapshot);
-            return work();
+            const pendingChecks = await recover(avatars, snapshot);
+            return work(pendingChecks);
         } }], error => restoreFailed(error, restore)).then(([result]) => result);
     }
 

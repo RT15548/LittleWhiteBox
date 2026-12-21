@@ -73,7 +73,7 @@ const activeCount = computed(() => countActiveTavernSessionContract(props.draftC
         <p class="tavern-contract-preamble">
           在故事里，定义你的代理人被允许做什么。
           每一条封印的授权赋予一项特定权限。
-          别忘记添加可执行工具的分身模型。
+          别忘记添加可执行工具的后台维护模型。
         </p>
 
         <section

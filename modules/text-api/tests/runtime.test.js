@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createPreset } from '../model.js';
+import { requestPreparedText } from '../host-response.js';
 import { generateText, listTextModels, testTextConnection, resolveConnection, connectionError } from '../runtime.js';
 import { createAgentAdapter } from '../../agent-core/provider-config.js';
 import { DEFAULT_MAX_TOKENS } from '../../agent-core/config.js';
@@ -9,6 +10,26 @@ import { createHostChatCompletionsClient, setHostChatCompletionsRequestHeadersPr
 
 const messages = [{ role: 'system', content: 'fixture' }, { role: 'user', content: 'input {nested}; text' }];
 const event = data => `${data.type ? `event: ${data.type}\n` : ''}data: ${JSON.stringify(data)}\n\n`;
+
+// A complete-looking JSON document with a limit receipt must not buy the next step.
+test('prepared host replies preserve terminal events and HTTP failures', async () => {
+    let response;
+    const client = createHostChatCompletionsClient({ requestHeadersProvider: () => ({}), fetch: async () => response });
+    const request = stream => requestPreparedText({ stream }, { getStreamingReply: data => data.choices?.[0]?.delta?.content }, client);
+    for (const terminal of [{ choices: [{ finish_reason: 'length' }] }, { delta: { stop_reason: 'max_tokens' } },
+        { candidates: [{ finishReason: 'MAX_TOKENS' }] }]) {
+        response = new Response(event({ choices: [{ delta: { content: '{}' } }] }) + event(terminal) + 'data: [DONE]\n\n');
+        const result = await request(true);
+        assert.equal(result.text, '{}');
+        assert.equal(result.truncated, true);
+    }
+    response = Response.json({ choices: [{ message: { content: '{}' }, finish_reason: 'length' }] });
+    assert.equal((await request(false)).truncated, true);
+    for (const stream of [true, false]) {
+        response = Response.json({ error: { message: 'limited' } }, { status: 429 });
+        await assert.rejects(request(stream), { status: 429 });
+    }
+});
 function responseFor(provider, stream) {
     const anthropic = { id: 'm', type: 'message', role: 'assistant', model: 'fixture', content: [{ type: 'text', text: 'OK' }],
         stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
@@ -167,7 +188,7 @@ test('tests generate exactly once, authentication errors do not retry or switch 
     assert.deepEqual(await testTextConnection(preset), { ok: true });
     assert.equal(wire.requests.length, 1); assert.ok(wire.requests[0].body.messages);
     const denied = await service(t, 'openai-compatible', { status: 401 });
-    await assert.rejects(testTextConnection({ ...preset, baseUrl: denied.url }));
+    await assert.rejects(testTextConnection({ ...preset, baseUrl: denied.url }), { status: 401 });
     assert.equal(denied.requests.length, 1);
     assert.equal(denied.requests[0].headers.authorization, undefined);
 });

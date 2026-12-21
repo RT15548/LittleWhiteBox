@@ -1,6 +1,7 @@
 import { imageSize } from 'image-size';
 import { GifReader } from 'omggif';
 import decodePng, { init as initPng } from '@jsquash/png/decode.js';
+import encodePng from '@jsquash/png/encode.js';
 import decodeJpeg, { init as initJpeg } from '@jsquash/jpeg/decode.js';
 import encodeJpeg, { init as initJpegEncoder } from '@jsquash/jpeg/encode.js';
 import decodeWebp, { init as initWebp } from '@jsquash/webp/decode.js';
@@ -44,12 +45,22 @@ function halfSize({ width, height, data }) {
     return new ImageData(pixels, w, h);
 }
 
-export async function compressPortrait(buffer, budget, signal) {
+export async function decodePortrait(buffer, signal) {
     const { width, height } = imageSize(buffer);
     if (!width || !height || width * height > MAX_PIXELS) throw new Error('Invalid portrait dimensions');
-    await Promise.all([initialize('image/png', initPng), initialize('jpeg-encoder', initJpegEncoder)]);
+    await initialize('image/png', initPng);
     signal?.throwIfAborted();
-    let image = await decodePng(buffer);
+    return decodePng(buffer);
+}
+
+export async function encodePortraitPng(image) {
+    await initialize('image/png', initPng);
+    return Buffer.from(await encodePng(image));
+}
+
+export async function compressPortrait(buffer, budget, signal) {
+    let image = await decodePortrait(buffer, signal);
+    await initialize('jpeg-encoder', initJpegEncoder);
     while (Math.max(image.width, image.height) >= 256) {
         signal?.throwIfAborted();
         const jpeg = await encodeJpeg(image, { quality: 86 });

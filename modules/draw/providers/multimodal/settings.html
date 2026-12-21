@@ -67,6 +67,7 @@ loadBuildEntry('runtime/draw-settings').catch(reportBuildFailure);
                     <div class="action-status-row">
                         <div class="btn-group">
                             <button id="mm-generate" class="btn btn-primary" type="button"><i class="fa-solid fa-play" aria-hidden="true"></i> <span data-copy="generate"></span></button>
+                            <button id="mm-review-auth" class="btn" type="button" data-copy="reviewAuth" hidden></button>
                             <button id="mm-cancel" class="btn btn-danger" type="button" data-copy="cancel" hidden></button>
                         </div>
                         <div id="mm-test-status" class="status-text" role="status"></div>
@@ -106,6 +107,14 @@ loadBuildEntry('runtime/draw-settings').catch(reportBuildFailure);
                             <p id="mm-backend-message" class="form-hint" role="status"></p>
                             <div id="mm-backend-guide"></div>
                         </div>
+                    </div>
+                    <div id="mm-gemini-auth" class="form-group" hidden>
+                        <span class="form-label" id="mm-auth-label" data-copy="geminiAuth"></span>
+                        <div class="btn-group" role="group" aria-labelledby="mm-auth-label" aria-describedby="mm-auth-hint">
+                            <button class="btn mm-send-mode" type="button" data-auth-mode="native" data-copy="nativeAuth"></button>
+                            <button class="btn mm-send-mode" type="button" data-auth-mode="bearer" data-copy="bearerAuth"></button>
+                        </div>
+                        <p id="mm-auth-hint" class="form-hint" data-copy="geminiAuthHint"></p>
                     </div>
                     <div id="mm-image-api" class="form-group" hidden>
                         <span class="form-label" id="mm-image-api-label" data-copy="imageApi"></span>

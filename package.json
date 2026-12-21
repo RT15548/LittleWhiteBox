@@ -3,11 +3,12 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "npm run lint && node scripts/build.mjs",
+        "build": "node scripts/build.mjs",
         "release:prepare": "node scripts/prepare-release.mjs",
         "check": "node scripts/check.mjs",
         "test": "node scripts/test.mjs",
         "lint": "node scripts/check-project.mjs && node scripts/check-garbled.js && node scripts/check-relative-imports.mjs && eslint . --ext .js,.mjs,.cjs,.ts,.mts,.cts,.vue,.html --max-warnings 0",
+        "lint:local": "node scripts/lint-local.mjs",
         "lint:fix": "npm run lint -- --fix"
     },
     "devDependencies": {

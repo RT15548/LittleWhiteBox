@@ -961,10 +961,9 @@ loadBuildEntry('apps/story-summary').catch(reportBuildFailure);
             <p id="dream-excerpt" class="dream-excerpt"></p>
             <div id="dream-members" class="dream-members"></div>
         </section>
+        <button id="dream-recap" class="dream-recap" type="button" hidden></button>
         <section class="dream-reader" id="dream-reader" hidden>
-            <div id="dream-body"></div>
-            <button id="dream-recap" type="button" aria-controls="dream-floor-list" hidden></button>
-            <div id="dream-floor-list" class="dream-floor-list" hidden></div>
+            <div id="dream-body" aria-live="polite"></div>
         </section>
         <button id="dream-close" class="dream-close" type="button" hidden></button>
     </dialog>

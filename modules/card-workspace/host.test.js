@@ -18,6 +18,9 @@ import { ASSET_FIELD, assetCommands, assetRuntime, assetWorkspacePath, compileAs
 import { createCardAssetActions } from './asset-actions.js';
 import { changeCardDirectory, readFiles, storeFiles, storeItemReceipt } from './workspace.js';
 import { rootFor } from './files.js';
+import { isPrivateFile } from './project-paths.js';
+import { readWorkFile, saveWorkFile } from './work-files.js';
+import { accountServer } from './account-server.fixture.js';
 
 // C1: newline representation and JSON key order cannot block unchanged content;
 // real text/array/value changes still conflict (lost edits / false save failures).
@@ -29,7 +32,7 @@ function harness() {
     const source = readFileSync(new URL('./host.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
     const api = runInNewContext(source + '\n({assertUnchanged,saveFile,readTarget})', {
         COPY, assertUnchanged, equalJson, equalText, CARD_FIELDS, projectCard, projectItem, json, structuredClone, ITEM_KINDS, itemDocumentValue,
-        compileAssetTask, readWorkspaceImage,
+        compileAssetTask, readWorkspaceImage, isPrivateFile, readWorkFile, saveWorkFile,
         saveCharacterTask: async ({ previous, task }) => {
             const tasks = card.data.extensions['xiaobaix-tasks'].tasks;
             const index = tasks.findIndex(item => item.id === task.id);
@@ -76,6 +79,25 @@ test('design saves distinguish a new document from a remotely cleared baseline',
     assert.equal((await host.saveFile(target, { content: 'new' })).content, 'new');
     assert.equal((await host.saveFile(target, { originalContent: 'new', content: '  \n' })).content, '');
     assert.equal((await host.saveFile(target, { originalContent: '', content: 'next' })).content, 'next');
+});
+
+// Private notes must never reach the character payload. Updating one must
+// preserve other account entries and reject stale edits (privacy / lost work).
+test('work and checks write only to the account and compare each baseline independently', async t => {
+    const host = harness(), before = structuredClone(host.card());
+    const stored = accountServer(t);
+    const target = path => locateFile(rootFor('fixture.png') + path);
+    const work = target('work.md'), check = target('checks/财务.json');
+    await host.saveFile(work, { content: 'private' });
+    await host.saveFile(check, { content: '{"cases":[]}' });
+    assert.equal(await host.readTarget(work), 'private');
+    await assert.rejects(host.saveFile(work, { originalContent: 'stale', content: 'overwrite' }), { message: COPY.conflict });
+    await host.saveFile(work, { originalContent: 'private', content: '' });
+    assert.equal(await host.readTarget(check), '{"cases":[]}');
+    await host.saveFile(check, { originalContent: '{"cases":[]}', content: '' });
+    assert.equal(stored.size, 0);
+    assert.deepEqual(host.card(), before);
+    assert.equal(host.writes(), 0);
 });
 
 test('metadata rebased after a host rename can save unrelated edits without reverting the name', async () => {

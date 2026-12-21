@@ -3,8 +3,21 @@ import { MULTIMODAL_COPY as COPY } from './copy.js';
 
 export function bindImageApiFields({ document, provider, report, getSendMode,
     pullModels = (...args) => import('../../../agent-core/model-list.js').then(module => module.pullModelsForProvider(...args)) }) {
-    if (provider !== 'openai') return { read: () => ({}), fill() {}, validate() { return true; }, clearLookup() {}, destroy() {} };
     const $ = id => document.getElementById(id);
+    if (provider === 'gemini') {
+        const root = $('mm-gemini-auth');
+        const buttons = [...root.querySelectorAll('[data-auth-mode]')];
+        root.hidden = false;
+        let authMode;
+        function selectAuth(next) {
+            if (authMode && authMode !== next) report('mm-api-status', '', '');
+            authMode = next;
+            for (const button of buttons) button.setAttribute('aria-pressed', String(button.dataset.authMode === next));
+        }
+        for (const button of buttons) button.addEventListener('click', () => selectAuth(button.dataset.authMode));
+        return { read: () => ({ authMode }), fill: config => selectAuth(config.authMode),
+            validate() { return true; }, clearLookup() {}, destroy() {} };
+    }
     const field = name => document.querySelector(`[name="${name}"]`);
     const root = $('mm-image-api');
     const model = field('responsesModel');

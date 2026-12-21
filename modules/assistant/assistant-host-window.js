@@ -1,7 +1,8 @@
 import { getSafeViewportStyles, observeViewport } from '../../shared/common/viewport.js';
 import { observeBackgroundTask } from '../../shared/common/async-errors.js';
 import { MASCOT_MARK_URL } from '../xiaobai-os/brand/mascot/assets.js';
-import { ASSISTANT_HEADER_HEIGHT, ASSISTANT_WINDOW_CONTROLS_WIDTH, ASSISTANT_WINDOW_MODE_PARAM, ASSISTANT_WINDOW_COPY, isAssistantMobileDevice } from './shared/window-layout.js';
+import { updateChromeIcon } from './app-src/ui/chrome-icons.js';
+import { ASSISTANT_ACTION_ICON_SIZE, ASSISTANT_HEADER_HEIGHT, ASSISTANT_WINDOW_CONTROLS_WIDTH, ASSISTANT_WINDOW_MODE_PARAM, ASSISTANT_WINDOW_COPY, isAssistantMobileDevice } from './shared/window-layout.js';
 
 const ASSISTANT_OVERLAY_Z_INDEX = 10000100;
 
@@ -30,21 +31,30 @@ export function createAssistantHostWindow(options) {
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                width: 28px;
-                height: 28px;
+                width: 32px;
+                height: 36px;
                 padding: 0;
                 border: 0;
                 border-radius: 7px;
                 background: transparent;
-                color: #6f675d;
+                color: #60605e;
                 cursor: pointer;
-                font: 700 14px/1 "Segoe UI Symbol", "Noto Sans Symbols 2", "Microsoft YaHei", sans-serif;
                 transition: background 0.16s ease, color 0.16s ease;
             }
-            .xb-assistant-window-action[aria-pressed="true"] { color: #814733; }
-            .xb-assistant-window-action:hover { background: rgba(167, 95, 67, 0.10); }
+            .xb-assistant-window-action svg {
+                flex: none;
+                width: ${ASSISTANT_ACTION_ICON_SIZE}px;
+                height: ${ASSISTANT_ACTION_ICON_SIZE}px;
+                fill: none;
+                stroke: currentColor;
+                stroke-width: 1.6;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+            }
+            .xb-assistant-window-action[aria-pressed="true"] { color: #1c1c1b; }
+            .xb-assistant-window-action:hover { background: rgb(25 25 23 / 7%); }
             .xb-assistant-window-action.is-close:hover { background: rgba(182, 90, 85, 0.12); }
-            .xb-assistant-window-action:focus-visible { outline: 2px solid #a75f43; outline-offset: 1px; }
+            .xb-assistant-window-action:focus-visible { outline: 2px solid #383836; outline-offset: 1px; }
             .xb-assistant-minimized-icon {
                 width: 36px;
                 height: 36px;
@@ -152,7 +162,7 @@ export function createAssistantHostWindow(options) {
         titleBar.style.cssText = `
             position: absolute;
             top: 0;
-            left: 196px;
+            left: 180px;
             right: ${ASSISTANT_WINDOW_CONTROLS_WIDTH}px;
             height: ${ASSISTANT_HEADER_HEIGHT}px;
             display: flex;
@@ -173,7 +183,7 @@ export function createAssistantHostWindow(options) {
             height: 4px;
             border-radius: 999px;
             background: rgba(20, 32, 51, 0.15);
-            margin-top: 4px;
+            margin-inline: 9px;
             transition: background 0.2s ease;
         `;
         titleBar.addEventListener('mouseenter', () => dragPill.style.background = 'rgba(20, 32, 51, 0.25)');
@@ -194,28 +204,30 @@ export function createAssistantHostWindow(options) {
         const titleActions = document.createElement('div');
         titleActions.style.cssText = `
             position: absolute;
-            top: 14px;
-            right: 12px;
+            top: 0;
+            right: 0;
+            width: ${ASSISTANT_WINDOW_CONTROLS_WIDTH}px;
+            height: ${ASSISTANT_HEADER_HEIGHT}px;
             z-index: 10000;
             display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 2px;
         `;
 
-        const createTitleActionButton = (label, title, isClose = false) => {
+        const createTitleActionButton = (icon, title, isClose = false) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.className = isClose ? 'xb-assistant-window-action is-close' : 'xb-assistant-window-action';
-            button.textContent = label;
+            updateChromeIcon(button, icon);
             button.setAttribute('aria-label', title);
             button.title = title;
             return button;
         };
 
-        const minimizeButton = createTitleActionButton('─', ASSISTANT_WINDOW_COPY.minimize);
-        const sidebarLayoutButton = createTitleActionButton('⊟', ASSISTANT_WINDOW_COPY.sidebar);
-        const fullscreenButton = createTitleActionButton('⛶', ASSISTANT_WINDOW_COPY.fullscreen(false));
-        const closeButton = createTitleActionButton('✕', ASSISTANT_WINDOW_COPY.close, true);
+        const minimizeButton = createTitleActionButton('minimize', ASSISTANT_WINDOW_COPY.minimize);
+        const sidebarLayoutButton = createTitleActionButton('sidebar', ASSISTANT_WINDOW_COPY.sidebar);
+        const fullscreenButton = createTitleActionButton('fullscreen', ASSISTANT_WINDOW_COPY.fullscreen(false));
+        const closeButton = createTitleActionButton('close', ASSISTANT_WINDOW_COPY.close, true);
         closeButton.addEventListener('click', () => onCloseRequest?.());
         titleActions.append(minimizeButton, sidebarLayoutButton, fullscreenButton, closeButton);
 
@@ -417,7 +429,6 @@ function createWindowInteractionController(options) {
         iframe.style.top = '0';
         iframe.style.height = '100%';
         titleActions.style.display = 'flex';
-        titleActions.style.top = '14px';
         resizeHint.style.display = '';
         resizeMask.style.top = '0';
         resizeMask.style.height = '100%';

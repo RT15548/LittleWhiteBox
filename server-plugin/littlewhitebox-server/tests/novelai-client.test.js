@@ -7,7 +7,7 @@ const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 const { after, before, test } = require('node:test');
 const { encode } = require('@msgpack/msgpack');
-const { mkdtemp, writeFile, rm, rmdir } = require('node:fs/promises');
+const { mkdtemp, readFile, writeFile, rm, rmdir } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const novelAdapter = require('../../../modules/draw/server/providers/novelai/adapter.js');
@@ -59,6 +59,7 @@ async function invokeRoute(handler, body, user, params) {
     const res = new EventEmitter();
     res.destroyed = false;
     res.writableEnded = false;
+    res.type = () => res;
     res.status = status => {
         res.statusCode = status;
         return res;
@@ -186,6 +187,21 @@ before(async () => {
     origin = `http://127.0.0.1:${server.address().port}`;
 });
 
+async function whitePng(width, height) {
+    const { default: encodePng, init: initPng } = await import('@jsquash/png/encode.js');
+    const { loadDecoderAsset } = await import('../../../modules/draw/server/providers/image-decoder-assets.mjs');
+    await initPng(await WebAssembly.compile(await loadDecoderAsset('image/png')));
+    const data = new Uint8Array(width * height * 4).fill(255);
+    return Buffer.from(await encodePng({ width, height, data }));
+}
+
+async function sentReference() {
+    const form = await new Response(lastStreamRequest.bytes, {
+        headers: { 'Content-Type': lastStreamRequest.contentType },
+    }).formData();
+    return Buffer.from(await form.get('director_ref_0').arrayBuffer());
+}
+
 // Acceptance: only this account's valid PNG reaches the paid provider, in the
 // model's required format. Cost: private-file leakage or a charged bad request.
 test('the selected account file reaches V4.5 JSON or V5 as a PNG part; missing or truncated files never send upstream', async () => {
@@ -197,16 +213,27 @@ test('the selected account file reaches V4.5 JSON or V5 as a PNG part; missing o
     const run = (transport, path, owner = 'reference-owner', name = filename) => novelAdapter.execute({ context, owner,
         item: { request: { transport, url: origin + path, payload: { parameters: {} }, characterReferenceFile: name } } });
     try {
-        await writeFile(file, PNG);
-        await run('legacy-image', '/reference/ai/generate-image');
-        assert.equal(lastLegacyRequest.parameters.director_reference_images_cached[0].data, PNG.toString('base64'));
-        const v5 = await run('msgpack-stream', '/v5/ai/generate-image-stream');
-        assert.deepEqual(v5.buffer, PNG);
+        for (const [w, h, width, height] of [[1024, 1536, 832, 1216], [1536, 1024, 1216, 832], [1472, 1472, 1024, 1024]]) {
+            const source = await whitePng(w, h);
+            await writeFile(file, source);
+            const v5 = await run('msgpack-stream', '/v5/ai/generate-image-stream');
+            assert.deepEqual(v5.buffer, PNG);
+            const sentPng = await sentReference();
+            assert.deepEqual([sentPng.readUInt32BE(16), sentPng.readUInt32BE(20)], [width, height]);
+            const { default: decodePng } = await import('@jsquash/png/decode.js');
+            const { data } = await decodePng(sentPng);
+            const pixel = (x, y) => [...data.slice((y * width + x) * 4, (y * width + x + 1) * 4)];
+            assert.deepEqual(pixel(0, 0), w === h ? [255, 255, 255, 255] : [0, 0, 0, 255]);
+            assert.deepEqual(pixel(width / 2, height / 2), [255, 255, 255, 255]);
+            await run('legacy-image', '/reference/ai/generate-image');
+            assert.equal(lastLegacyRequest.parameters.director_reference_images_cached[0].data, source.toString('base64'));
+            assert.deepEqual(await readFile(file), source);
+        }
         assert.match(lastStreamRequest.body, /"data":"director_ref_0"/);
         assert.match(lastStreamRequest.body, /name="director_ref_0"; filename="blob"/);
-        assert.ok(lastStreamRequest.bytes.includes(PNG));
-        assert.ok(!lastStreamRequest.body.includes(PNG.toString('base64')));
         const sent = upstreamRequests;
+        await writeFile(file, Buffer.concat([PNG.subarray(0, 33), PNG.subarray(-12)]));
+        await assert.rejects(run('msgpack-stream', '/v5/ai/generate-image-stream'), { code: 'character_reference_unreadable' });
         await assert.rejects(run('legacy-image', '/reference/ai/generate-image', 'other-owner'), { code: 'character_reference_unreadable' });
         await assert.rejects(run('legacy-image', '/reference/ai/generate-image', 'reference-owner', '../' + filename), { code: 'character_reference_unreadable' });
         await writeFile(file, PNG.subarray(0, 42));
@@ -220,6 +247,50 @@ test('the selected account file reaches V4.5 JSON or V5 as a PNG part; missing o
     }
 });
 
+// Acceptance: proxying must retain valid V5 buckets and stop before a paid
+// request if a reference cannot be converted, even when retries are enabled.
+test('V5 proxy preserves an already bucketed reference and rejects a broken one locally', async () => {
+    const routes = new Map();
+    registerTransportRoutes({ post: (path, handler) => routes.set(path, handler) });
+    const request = data => ({
+        url: origin + '/v5/ai/generate-image-stream', key: 'test-key', timeout: 5000, retryDelayMs: 10,
+        payload: { model: 'nai-diffusion-5-full', parameters: {
+            director_reference_images_cached: [{ cache_secret_key: 'ref', data }],
+        } },
+    });
+    const source = await whitePng(896, 1152);
+    const result = await openImageStream(request(source.toString('base64')));
+    result.response.resume();
+    assert.deepEqual(await sentReference(), source);
+    const sent = upstreamRequests;
+    const failure = await invokeRoute(routes.get('/v1/generate-image-stream'), request('AQID'));
+    assert.equal(failure.statusCode, 422);
+    assert.equal(upstreamRequests, sent);
+});
+
+// Acceptance: expiry or cancellation during conversion must prevent even the
+// first paid POST, including when the timer callback has not fired yet.
+test('V5 preparation respects relay timeout, cancellation and elapsed deadlines before sending', async t => {
+    const routes = new Map();
+    registerTransportRoutes({ post: (path, handler) => routes.set(path, handler) });
+    const source = await whitePng(1472, 1472);
+    const request = {
+        url: origin + '/v5/ai/generate-image-stream', key: 'test-key', timeout: 25,
+        payload: { model: 'nai-diffusion-5-full', parameters: {
+            director_reference_images_cached: [{ cache_secret_key: 'ref', data: source.toString('base64') }],
+        } },
+    };
+    const post = t.mock.method(http, 'request');
+    const timedOut = await invokeRoute(routes.get('/v1/generate-image-stream'), request);
+    assert.equal(timedOut.statusCode, 504);
+    const controller = new AbortController();
+    const running = openImageStream({ ...request, signal: controller.signal });
+    setImmediate(() => controller.abort());
+    await assert.rejects(running, { name: 'AbortError' });
+    await assert.rejects(openImageStream({ ...request, deadline: performance.now() }), { code: 'timeout' });
+    assert.equal(post.mock.callCount(), 0);
+});
+
 // Acceptance: the unchanged installed host loads the extension's new signed
 // runtime; queued images retain their selected file and later work uses the new
 // one. Cost: unusable generation after an extension-only update or wrong images.
@@ -231,10 +302,10 @@ test('unchanged host loads built runtime and queued jobs use immutable old/new r
     await init(Object.fromEntries(['get', 'post', 'delete'].map(method => [method, (path, handler) => routes.set(method + path, handler)])));
     const user = { profile: { handle: 'queued-reference-owner' }, directories: { files: directory } };
     const call = (method, path, body, params) => invokeRoute(routes.get(method + path), body, user, params);
-    const admit = async (requestId, name, url = origin + '/reference/ai/generate-image') => {
+    const admit = async (requestId, name, url = origin + '/reference/ai/generate-image', transport = 'legacy-image') => {
         const result = await call('post', '/v1/jobs', {
             provider: 'novelai', requestId, context: { key: 'test-key' }, delay: { min: 1, max: 1 },
-            items: [{ request: { transport: 'legacy-image', url, payload: { parameters: {} },
+            items: [{ request: { transport, url, payload: { parameters: {} },
                 ...(name ? { characterReferenceFile: name } : {}) }, timeout: 5000 }],
         });
         assert.equal(result.statusCode, 202, JSON.stringify(result.body));
@@ -262,6 +333,13 @@ test('unchanged host loads built runtime and queued jobs use immutable old/new r
         queuedRequest = null;
         await waitFor(async () => (await call('get', '/v1/jobs/:jobId', null, { jobId: 'queued-new-file' })).body.job.state === 'completed');
         assert.deepEqual(referenceRequests.slice(start), [PNG.toString('base64'), newer.toString('base64')]);
+        // The signed runtime must include the PNG codec and resize before a paid V5 job.
+        await writeFile(join(directory, newName), await whitePng(1024, 1536));
+        lastStreamRequest = null;
+        await admit('queued-v5-file', newName, origin + '/v5/ai/generate-image-stream', 'msgpack-stream');
+        await waitFor(async () => (await call('get', '/v1/jobs/:jobId', null, { jobId: 'queued-v5-file' })).body.job.state === 'completed');
+        const png = await sentReference();
+        assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [832, 1216]);
     } finally {
         queuedRequest?.();
         queuedRequest = null;

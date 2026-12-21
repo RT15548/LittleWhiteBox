@@ -54,6 +54,7 @@ export function connectionError(error, preset) {
     const safe = new Error(message);
     safe.name = error?.name || 'Error';
     if (error?.code) safe.code = error.code;
+    if (Number.isInteger(error?.status)) safe.status = error.status;
     return safe;
 }
 

@@ -39,7 +39,7 @@ export function createUpdateController({ context, stateApi, assemble, request, s
                 await saveUpdate(ctx, target, run.abort.signal);
                 run.saveFailed = false;
             }
-            const config = settings();
+            const config = await settings();
             run.abort.signal.throwIfAborted(); turn.assertCurrent();
             run.task = await assemble(ctx, target, run.abort.signal);
             run.abort.signal.throwIfAborted(); turn.assertCurrent();
@@ -50,7 +50,7 @@ export function createUpdateController({ context, stateApi, assemble, request, s
                 change(run, attempt ? 'correcting' : 'requesting');
                 let errors, reply;
                 try {
-                    run.input = await request(task, config.source, run.abort.signal, response => { reply = response; });
+                    run.input = await request(task, config.modelId, run.abort.signal, response => { reply = response; });
                     run.abort.signal.throwIfAborted(); turn.assertCurrent(); assertAvailable();
                     run.result = turn.commit(run.input);
                     if (!run.result.errors.length) break;

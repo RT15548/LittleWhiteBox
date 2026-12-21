@@ -2,6 +2,7 @@ import { element, button } from './ui-elements.js';
 import { MEMORY_CHAT_MESSAGES as messages } from './chat-contract.js';
 import { MEMORY_CHAT_COPY as copy, memoryChatErrorText } from './chat-copy.js';
 import { createMemoryChatTurn } from './chat-turn-view.js';
+import { formatSessionUsage } from '../../agent-core/ui/model-usage.js';
 import { observeViewport } from '../../../shared/common/viewport.js';
 import { createMaintenanceRangeView } from './range-view.js';
 
@@ -50,7 +51,8 @@ export function createMemoryChatDialog({ send, root = document.body }) {
         contextRows.append(element('dt', '', label), value);
         return [key, value];
     }));
-    context.append(element('strong', '', copy.context), contextTotal, contextRows, contextHint);
+    const modelUsage = element('p', 'memory-chat-model-usage');
+    context.append(element('strong', '', copy.context), contextTotal, contextRows, modelUsage, contextHint);
     const boundary = element('div', 'memory-chat-boundary');
     const boundaryTitle = element('span');
     const rangeView = createMaintenanceRangeView();
@@ -337,6 +339,7 @@ export function createMemoryChatDialog({ send, root = document.body }) {
         const total = ready ? copy.contextTotal(formatTokens(used), formatTokens(limit), usage.source !== 'tokenizer') : pending;
         contextButton.setAttribute('aria-label', `${copy.context}：${total}`);
         contextTotal.textContent = total;
+        modelUsage.textContent = formatSessionUsage(state?.modelUsage);
         for (const [key, value] of contextValues) {
             const text = ready && Number.isFinite(usage.sections?.[key]) ? formatTokens(usage.sections[key]) : '—';
             if (value.textContent !== text) value.textContent = text;

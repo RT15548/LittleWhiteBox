@@ -1,0 +1,38 @@
+[
+    {
+        "action": "join",
+        "params": {
+            "id": "林.秋",
+            "member": {
+                "amulet": true
+            }
+        }
+    },
+    {
+        "op": "inc",
+        "path": [
+            "party",
+            "林.秋",
+            "health"
+        ],
+        "delta": -20
+    },
+    {
+        "action": "unequip",
+        "params": {
+            "who": {
+                "scope": "team",
+                "key": "林.秋"
+            }
+        }
+    },
+    {
+        "action": "equip",
+        "params": {
+            "who": {
+                "scope": "team",
+                "key": "林.秋"
+            }
+        }
+    }
+]

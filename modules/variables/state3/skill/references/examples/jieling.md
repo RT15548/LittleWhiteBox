@@ -24,38 +24,39 @@ Both use the same staff and gameplay rules. In [the definition](<jieling/variabl
 
 ## Why each variable exists
 
-A field is stored only when a later rule or choice needs it and it cannot be computed from other fields.
+The register keeps interview facts for later scenes, the center's accounts drive decisions, and the weekly report preserves results the current roster cannot reconstruct.
 
 | Field | Why it is stored | Who changes it |
 | --- | --- | --- |
 | `week` | The season ends after week 12. | `endweek` |
 | `funds` | Rent can fail; every choice to spend is weighed against it. | `endweek`, `admit`, `handle`, the first-graduate trigger |
-| `reputation` | Decides how many applicants arrive next week, so good weeks compound. | `endweek`, the trigger |
-| `exposure` | The second way to lose; open incidents make it grow. | `endweek`, `report`, `handle` |
-| `waiting` | Limits admissions to the interviews this week actually brought. | `endweek` renews it; `admit` and `decline` use it |
+| `reputation` | Decides how many applicants arrive next week, so good weeks compound. | `endweek`, `first-graduate`, range correction |
+| `exposure` | The second way to lose; open incidents make it grow. | `endweek`, `report`, `handle`, range correction |
+| `waiting` | Remaining interviews are spent during the week, even if reputation stays the same. | `new-interviews` refreshes it; `admit` and `decline` use it |
 | `members.*.wants / is / hates` | The matching rule reads them to relate every pair in a room. | Set once by `admit` |
-| `members.*.control` | Progress toward graduation; the panel shows it as the bar. | `endweek` |
-| `members.*.room` | The player's assignment; rooms are derived from it. | `assign`, `leave`, `endweek` |
-| `members.*.status` | Graduates and leavers stay in the register for the story but stop counting. | `endweek`, `leave` |
-| `members.*.kink` | A short preference label for later scenes; the matching traits describe how the member relates to others. | `admit` |
+| `members.*.control` | Progress toward graduation; the panel shows it as the bar. | `admit`, `endweek` |
+| `members.*.room` | The player's assignment; rooms are derived from it. | `init`, `assign`, `leave`, `endweek` |
+| `members.*.status` | Graduates and leavers stay in the register for the story but stop counting. | `init`, `endweek`, `leave` |
+| `members.*.age / job / kink` | Interview facts used to portray the person in later scenes. | `admit` |
 | `members.*.attitude` | How willing the member is to take part in peer support; distinct from eligibility, seating and self-control. | `admit`, `attitude` |
 | `incidents` | Week, members, kind and open status identify the incident to handle; each open incident raises exposure until handled. | `endweek`, `report`, `handle` |
-| `lastWeek` | The narrator must write exactly the week that was settled, not invent one. | `endweek` |
-| `flags.firstGraduate` | The donation happens once. | the trigger |
+| `lastWeek` | The room rosters and outcomes when the week closed remain accurate after members move or leave. | `endweek` |
+| `flags.firstGraduate` | The donation happens once. | `first-graduate` |
 
-Two things are deliberately **not** stored:
+`roster` is a scope over `members`, not another register. `admit` uses `application` to package the interview answers and `create` to add the member under one key, even when the name contains dots. The local `init` supplies an empty room assignment and `在读`. Later actions select the member by that key.
 
-- **`rooms` and `phase` are derived.** Who is in a room is already on each member; whether it can meet and how each pair relates follows from their tags through `room_report`. Storing them would create a second source that could disagree with the register.
-- **Pair relations are not a table.** Complementary, mirrored, conflicting and neutral are computed from `wants`, `is` and `hates`, so admitting a new member immediately gives every relation without anyone writing it.
+`rooms` and `phase` are derived values. `room_report` reads current assignments and member traits to produce each room's roster, `open` flag and pair relations. Changing a member's assignment updates both the panel and the next week's calculation without a second write to a room list.
 
 ## Who owns each change
 
-- **The panel (`before` stage)** owns the player's decisions: `assign`, `handle` and `endweek`. They cost money, have limits and can be refused, and a typed player instruction settles the same way.
-- **The update model (`after` stage)** records what the story established: `admit` an applicant the player accepted, `decline` one turned away, `attitude` when a current member's willingness to participate changes, `leave` when someone quits, `report` an incident that happened outside the sessions. It cannot write numbers or close a week.
-- **`endweek`** settles a whole week in one pure function, `close_week`: sessions, slips, departures, graduations, rent, reputation, exposure and new interviews. Dice come from `prepare.js` through a parameter conversion, so recomputation gives the same week.
-- **The trigger** adds the first graduate's donation once, with its flag in the same effects.
+- **Player decisions:** the panel submits `assign`, `handle` or `endweek` through `apply` without a `stage`. For a typed decision, the `before` updater can submit the same action. Each decision takes one route.
+- **Story events:** the `after` updater can `admit` an accepted applicant, `decline` one turned away, change a member's `attitude`, record a departure with `leave` or `report` an incident outside the weekly sessions. Narrating a session incident already in `lastWeek` creates no new report.
+- **Weekly settlement:** `endweek` passes `club` and the prepared dice to `close_week`. The function reads each room's roster, `open` flag and pair relations to calculate sessions, departures, graduations, incidents, rent and changes to standing. The action writes the result. Shared corrections keep reputation and exposure in range.
+- **Follow-on effects:** the `first-graduate` action trigger grants the donation and reputation bonus together with the claim flag. The `new-interviews` batch trigger sees the final reputation, including that bonus, and refreshes `waiting` when the week changes.
 
-Every gameplay field has `direct: false`; actions own costs, limits and refusals. Descriptions carry the numbers, and both models read them through `xbvardesc`; the worldbook prose does not repeat them.
+`prepare.js` supplies one set of dice per batch. A parameter conversion passes them to `endweek`. The same state and dice give the same result. Regenerating prose reuses the recorded before outcome. Explicitly recomputing the update starts a new preparation and can change the week's outcome.
+
+This card allows no direct edits. The [worldbook entry](<jieling/world_book/解铃会/经营状态.md>) shows the RP model current values through `xbgetvar` and their meanings through `xbvardesc`. The updater receives its own guide with the current state, rules and actions available in its stage.
 
 ## What each file does
 
@@ -90,4 +91,4 @@ Its script passes through SillyTavern's code-block text processing, so it writes
 
 ## Adapting it
 
-Start from the player's repeated decision and what makes it hard, then store only what that decision and its consequences need. Keep the shape: the player's choices are `before` actions, story facts are `after` actions, anything computable is derived, randomness is prepared, once-only events are triggers with flags, and the panel shows settled results. Test in a new chat of an isolated card, as described in [acceptance](<../card-side.md#acceptance>).
+Start from the player's repeated decision and what makes it hard. Choose [when a result must be known](<../../SKILL.md#when-each-result-becomes-known>) for the new card. Here, prose needs a settled week before describing it, while the updater can recognize a new admission only after the interview. Test both paths in an isolated chat and check that a recap of the week adds neither another rent payment nor a duplicate incident. See [acceptance](<../card-side.md#acceptance>).

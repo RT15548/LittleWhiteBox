@@ -49,45 +49,30 @@
 .dream-notice button:hover, .dream-reader button:hover, .dream-history button:hover, .memory-dream .dream-close:hover {
     background: #d9eeff14; color: #fff;
 }
+.memory-dream .dream-recap {
+    position: absolute; z-index: 3; top: 14px; left: clamp(14px, 3vw, 38px);
+    min-height: 44px; padding: 0 12px; border-radius: 6px;
+    font: 15px var(--dream-serifs); letter-spacing: .12em; color: #d1dfe4;
+}
+.dream-reading :is(.dream-recap, .dream-history, .dream-exit) { display: none; }
+.memory-dream .dream-recap:hover { background: #edf7ff12; }
 .dream-reader {
-    position: absolute; z-index: 2; inset: auto 0 var(--dream-footer);
-    max-height: max(40%, calc(50% - var(--dream-footer)));
-    padding: clamp(14px, 3vh, 34px) max(6vw, calc((100vw - 680px) / 2)) 10px;
+    position: absolute; z-index: 2; inset: 54% 0 var(--dream-footer);
     box-sizing: border-box; overflow: auto; overscroll-behavior: contain;
-    background: linear-gradient(180deg, #0000, #000e 18px, #000 68px);
-    mask-image: linear-gradient(transparent, #000 16px, #000 calc(100% - 10px), transparent);
-    scrollbar-color: #53606b #000; scrollbar-width: thin;
+    display: flex; padding: 16px 6vw; text-align: center;
+    background: linear-gradient(180deg, #0000, #000b 34%, #000e);
+    scrollbar-color: #53606b transparent; scrollbar-width: thin;
 }
-.dream-reader h2 {
-    margin: 0 0 8px; font: 500 clamp(19px, 2.3vw, 26px)/1.5 var(--dream-serifs);
-    letter-spacing: .045em;
-}
+#dream-body { width: min(100%, 34em); margin: auto; overflow-wrap: anywhere; }
 .dream-reader p {
-    margin: 4px 0 14px; color: #d7dbdc;
-    font: 400 clamp(15px, 2vw, 18px)/1.95 var(--dream-serifs);
-    white-space: pre-wrap; overflow-wrap: anywhere;
+    margin: 0; color: #edf1ef; text-wrap: pretty;
+    font: 400 clamp(16px, 2vw, 20px)/1.9 var(--dream-serifs);
+    white-space: pre-line; letter-spacing: .045em; text-shadow: 0 1px 8px #000;
 }
 .dream-reader .dream-source {
-    display: block; color: var(--dream-muted); font: 12px/1.5 system-ui, sans-serif;
+    display: block; margin-top: 16px; color: var(--dream-muted); font: 13px/1.5 var(--dream-serifs);
 }
-#dream-body { display: contents; }
-.dream-reader .dream-short {
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
-}
-.dream-reader .dream-pages { display: flex; align-items: center; margin-bottom: 8px; color: var(--dream-muted); font-size: 13px; }
-.dream-pages ~ .dream-short { min-height: 3lh; }
-.dream-pages button:not(:last-child) { min-width: 42px; font: 24px Georgia, serif; }
-.dream-pages button:last-child { margin-left: auto; }
-#dream-body > button { margin-right: 14px; padding-inline: 0; }
 .dream-reader button, .dream-history button { color: #c1cfd6; font-size: 14px; }
-#dream-recap { padding-inline: 0 8px; letter-spacing: .04em; }
-#dream-recap::after {
-    content: ""; display: inline-block; margin: 0 4px 3px 12px; width: 6px; height: 6px;
-    border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg);
-}
-#dream-recap[aria-expanded="true"]::after { transform: translateY(3px) rotate(225deg); }
-.dream-floor-list { display: flex; flex-wrap: wrap; gap: 2px; scroll-margin-top: 14px; }
-.dream-floor-list button { font-family: var(--dream-serifs); }
 .memory-dream .dream-close {
     position: absolute; z-index: 3; bottom: calc(var(--dream-footer) - 50px);
     left: 50%; transform: translateX(-50%); display: flex; gap: 16px; align-items: center;
@@ -104,7 +89,6 @@
     background: #030609e8; box-shadow: 0 0 42px 26px #030609e8;
     scrollbar-color: #53606b transparent; scrollbar-width: thin;
 }
-.dream-reading .dream-history { visibility: hidden; }
 .dream-history-head {
     display: flex; align-items: center; position: sticky; top: 0; z-index: 1;
     background: #030609; border-bottom: 1px solid #a0c5d32e;

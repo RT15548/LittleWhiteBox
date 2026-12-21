@@ -5,11 +5,11 @@
 浏览器消费者由插件统一构建，纯配置解析从 `provider-resolution.js` 导入；真正需要发起模型请求时，懒加载源码 `browser-entry.js`，由统一依赖图提取 SDK。原生动态入口通过构建清单的 `runtime/agent-core` 装载，不直接请求带裸包 import 的源码。浏览器入口只导出通用配置、Adapter factory、公共调用工厂、请求脱敏和
 SillyTavern 请求头注入，不得反向依赖任何具体功能模块。
 
-预设和任务脚本使用 `window.xiaobaixAgent`；主／分身／后勤配置快照、调用方持有历史的工具往返及独立联网入口见 [公共 API](../../docs/user/agent-api.md)。公共工厂提供单轮模型请求、协议回放和显式联网入口；调用方仍拥有工具执行和业务循环。会话内联网复用小白助手的长结果分页，独立联网入口保留原始结果。
+预设和任务脚本使用 `window.xiaobaixAgent`；按本地模型 ID 选择的配置快照、调用方持有历史的工具往返及独立联网入口见 [公共 API](../../docs/user/agent-api.md)。公共工厂提供单轮模型请求、协议回放和显式联网入口；调用方仍拥有工具执行和业务循环。会话内联网复用小白助手的长结果分页，独立联网入口保留原始结果。
 
 可以放这里：
 
-- 模型配置、provider 预设、adapter factory
+- 模型配置、供应商连接、adapter factory
 - Agent App 共用的配置表单逻辑与基础 markup，例如 API 配置面板
 - provider adapters
 - `Plan*` 账本算法和 `[Current plans]` 上下文构造（电子书使用）
@@ -35,13 +35,11 @@ createPlanLedger({ plansTable });
 
 不要让 `agent-core` 默认绑定某个 App 的数据库。
 
-## 预设与渠道
+## 模型服务
 
-主、分身、后勤只保存各自选中的预设名。切换立即保存选择，保存图标将完整内容写回该预设，所有引用它的角色共享更新。新建同时绑定当前角色，改名同步所有引用，在用预设禁止删除。识图权限只随保存成功的配置变化；新建和更新都在同一次保存中提交当前页面修改过的全局联网设置。v8 升级保留命名预设，按旧表单实际生效的内容绑定；与原名内容不一致时复用相同配置，找不到才另存。
+v9 的 `services` 按供应商保存协议、地址、凭据、列表验证和 Vertex 设置。模型记录独立保存名称、窗口、输出、识图、采样、工具和思考选项。`mainModelId` 是助手输入栏所选模型；`selections` 按用途指定本地 ID，缺省跟随主模型，空值表示原先未配置。失效引用拒绝执行。联网设置单独保存。
 
-每套预设包含渠道、模型、URL、Key、采样、思考、工具模式及 Vertex 专属选项。切换渠道只修改 `provider`，其余字段保持原值。表单草稿留在当前页面，保存回执确认后生效。协议适配器只发送当前请求需要的参数，不回写预设。
-
-当前持久化格式为 v8。读取旧设置时，`settings-migration.js` 在仓库入口按冻结的 v1 规则从 `modelConfigs` 提取预设选中渠道的完整配置，Vertex 专属选项保留在同一预设的 `vertex` 字段。v1/v2 的模型列表鉴权统一转为当前默认。下一次保存只写当前格式。移除 Vertex 时仅清理 `vertex` 字段与注册，保留共享的 URL、Key、模型。
+`settings-migration.js` 在读取入口依次升级 v1–v7，再将 v8 每个命名预设转为供应商，只迁移当时配置的模型和该模型的参数，不把拉取缓存或历史窗口记录当成选用的模型。分身和后勤引用解析为固定模型。只有保存成功才写入新格式。表单草稿留在当前页面，保存回执确认后生效。
 
 ## 模型协议与 SDK 升级
 
@@ -49,13 +47,19 @@ createPlanLedger({ plansTable });
 
 Google GenerateContent 的 Gemini 2.5 使用 `thinkingBudget`；其余名称沿用渠道的 `thinkingLevel`，新增 XHIGH。Vertex 和 Google 的改名模型也可选择 XHIGH。能力与参数映射仍集中在 `reasoning-capabilities.js` 和各协议适配器，不修改保存的预设。
 
+## OpenAI Responses 系统提示词
+
+只在发送时将 `systemPrompt` 和历史中的 `system` 消息按顺序去重、合并，作为 `input` 的第一条消息。没有系统提示时不添加空消息。不会修改原始历史，也不发送顶层 `instructions`。格式错误或空回复不会触发适配器换格式重发；网络和服务端临时故障仍由调用方按原预算处理。
+
+Responses 预设中的「系统提示词角色」默认为自动，括号内显示当前模型实际使用的角色。根据模型名识别 GPT-5 及后续系列和 o 系列，使用 `developer`；其他型号和未识别的别名使用 `system`。不按域名或本次思考开关切换角色。中转不支持 `developer` 时选 `system`，使用自定义模型别名也可以手动指定 `developer`。保存后只对使用该预设的 Responses 请求生效。
+
 ## API Key 与免密反代
 
-三套配置的 API Key 均可留空。空值、空白或未提供的 Key 表示不提供模型密码；填写 Key 时按所选 Provider 鉴权。设置和请求共用 CORE 的鉴权规则；模型是否已配置不取决于 Key 是否为空。
+各供应商的 API Key 均可留空。空值、空白或未提供的 Key 表示不提供模型密码；填写 Key 时按所选 Provider 鉴权。设置和请求共用 CORE 的鉴权规则；模型是否已配置不取决于 Key 是否为空。
 
 OpenAI 兼容、Responses、Anthropic 的免密请求不发送认证头；Google 受当前 SDK 约束发送空 `x-goog-api-key`。SDK 内部适配不保存占位密钥，也不把占位值或 Node 环境凭据发给反代。模型拉取和实际请求均保留供应商鉴权错误，不切换身份重试。
 
-Claude 和 Google 的模型列表鉴权与生成鉴权分开：预设中的 `modelListAuth` 由 `model-list-auth.js` 定义，Text API、主助手、分身及共享 Agent 设置入口统一默认 `Bearer`，列表请求只使用 `Authorization: Bearer`，不附加原生 Key 头或 URL 参数。原生鉴权保留为手动选项。Agent v1/v2 与 Text API v1 已保存的预设在升级入口统一调整为当前默认，当前格式保存的手动选择继续保留。不按域名猜测，也不在 401/403 后切换认证重试，生成仍使用所选模型协议的原生鉴权。
+Claude 和 Google 的模型列表鉴权与生成鉴权分开：供应商的 `modelListAuth` 由 `model-list-auth.js` 定义，Text API、主助手、分身及共享 Agent 设置入口统一默认 `Bearer`，列表请求只使用 `Authorization: Bearer`，不附加原生 Key 头或 URL 参数。原生鉴权保留为手动选项。Agent v1/v2 与 Text API v1 已保存的预设在升级入口统一调整为当前默认，当前格式保存的手动选择继续保留。不按域名猜测，也不在 401/403 后切换认证重试，生成仍使用所选模型协议的原生鉴权。
 
 模型发现的默认路径由 `getModelListApiPrefix` 定义：Google 原生鉴权使用 `/v1beta/models`，Bearer 使用 `/v1/models`；显式版本路径和 Text API 自定义前缀优先，不因此改变生成地址。酒馆 Google 的 Bearer 列表请求通过宿主 OpenAI `/status` 通道发送，生成仍走 Google。直连与宿主共用 `shared/common/model-list.js` 解析 `data` 和 `models` 列表；模型 `id` 原样保留，只移除 Google `name` 开头的 `models/`。
 
@@ -69,7 +73,7 @@ Claude 和 Google 的模型列表鉴权与生成鉴权分开：预设中的 `mod
 - **服务账号 JSON（Google Cloud 项目）**：为服务账号授予目标项目的 Vertex AI User（`roles/aiplatform.user`）权限，下载 JSON 后导入。项目 ID 留空时使用 JSON 的 `project_id`；跨项目调用时填写目标项目。区域默认 `global`，也可填写模型支持的区域或多区域 `us` / `eu`。模型填写短 ID，如 `gemini-3.8-flash`。
 - **API Key（Express）**：填写 Vertex Express 创建的 API Key 和模型 ID，不需要服务账号 JSON、项目 ID 或区域。AI Studio 的 Key 不能当作 Vertex Key 使用；Google Cloud 的其他 Key 也不能仅凭字符串判断为 Express 凭据。
 
-服务账号认证通过浏览器原生 Web Crypto 签名，需 HTTPS 或 localhost；不需新增本地服务。JSON 含私钥，与现有 API Key 一样保存在用户自己的模型预设中，不是加密保险箱；不要分享或上传含凭据的配置，也不要在不信任的酒馆实例或扩展环境中导入。删除凭据可清空对应 JSON / Key 后保存，或删除预设；撤销访问需在 Google Cloud 删除相应密钥。切换认证模式保留编辑值，但运行时只传递当前模式所需凭据。
+服务账号认证通过浏览器原生 Web Crypto 签名，需 HTTPS 或 localhost；不需新增本地服务。JSON 含私钥，与现有 API Key 一样保存在用户自己的供应商配置中，不是加密保险箱；不要分享或上传含凭据的配置，也不要在不信任的酒馆实例或扩展环境中导入。删除凭据可清空对应 JSON / Key 后保存，或删除供应商；撤销访问需在 Google Cloud 删除相应密钥。切换认证模式保留编辑值，但运行时只传递当前模式所需凭据。
 
 沿用原有渠道约定：LOW / MEDIUM / HIGH，另补充 XHIGH；开启但未指定时仍使用 MEDIUM，不发送 MINIMAL、`thinkingBudget` 或显式关闭思考。跟随默认时不发送强度。此渠道继续省略温度 / Top P / Top K 和频率 / 存在惩罚，不通过中转模型名称切换这些规则。
 
@@ -143,7 +147,7 @@ Responses 的 `onStreamProgress` 快照用 `activity` 报告当前观察到的�
 
 ## 共享联网
 
-Agent API 的全局联网渠道可选 Tavily 或 Exa；三个 API 角色共用选择。每家独立保存 Key 和 Base URL，切换渠道保留另一家的配置，清空 Key 会停用该渠道的工具。缺少所选渠道的 Key 或请求失败不会切换到另一家。
+Agent API 的全局联网渠道可选 Tavily 或 Exa；各功能共用选择。每家独立保存 Key 和 Base URL，切换渠道保留另一家的配置，清空 Key 会停用该渠道的工具。缺少所选渠道的 Key 或请求失败不会切换到另一家。
 
 `web/` 拥有渠道元数据、请求适配、结构化错误与公共搜索/网页读取工具契约；`ui/web-settings.js` 提供设置控件，持久化沿用共享 Agent 设置仓库。只有用户配置需要持久化，请求与提取缓存由当次运行或课堂持有。保存失败沿用共享设置的错误反馈；移除功能时删除 `web/`、设置控件与消费者注册，并一次性清除共享设置中的联网字段。
 

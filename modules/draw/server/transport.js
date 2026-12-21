@@ -174,9 +174,11 @@ function registerTransportRoutes(router) {
                 return res.status(400).send('payload is required');
             }
             if (timeout === null) return res.status(400).send('timeout must be a positive number');
+            const deadline = performance.now() + timeout;
             scope.setDeadline(timeout);
 
             const result = await openImageStream({
+                deadline,
                 url,
                 key,
                 payload,
@@ -194,10 +196,13 @@ function registerTransportRoutes(router) {
             await pipeline(result.response, res, { signal: scope.signal });
         } catch (error) {
             if (scope.cause === 'client') return;
-            if (scope.cause === 'timeout') {
+            if (scope.cause === 'timeout' || error.code === 'timeout') {
                 if (!res.headersSent) res.status(504).type('text/plain').send('NovelAI request timed out');
                 else res.destroy();
                 return;
+            }
+            if (error.code === 'character_reference_unreadable') {
+                return res.status(422).type('text/plain').send(error.message);
             }
             console.error(`${LOG_PREFIX} generate-image-stream error:`, error);
             if (!res.headersSent) res.status(502).type('text/plain').send(errorMessage(error));

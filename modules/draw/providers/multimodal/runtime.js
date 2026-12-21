@@ -40,7 +40,7 @@ export function captureMultimodalGeneration(execution, input, resolveScene = res
 }
 
 async function prepareSnapshot(execution, input, resolveScene, provider) {
-    const { apiBaseUrl, apiKey, timeout, sendMode, imageApi, responsesModel, overrideSize, promptPresets, selectedPromptPresetId } = execution;
+    const { apiBaseUrl, apiKey, timeout, sendMode, authMode, imageApi, responsesModel, overrideSize, promptPresets, selectedPromptPresetId } = execution;
     const { styleReferenceEnabled, styleReferenceFiles, ...paramsPreset } = getActiveParamsPreset(execution);
     const [{ providerConfig: sceneConfig }, shared] = await Promise.all([resolveScene({ timeout }), loadSharedDrawSettings().then(currentCharacterSettings)]);
     const presentCharacters = directCharacterRoster(input, shared);
@@ -50,7 +50,9 @@ async function prepareSnapshot(execution, input, resolveScene, provider) {
     const roster = presentCharacters.map(({ libraryCharacterId, ...form }) => ({ ...form, ...files.get(libraryCharacterId) }));
     const fingerprint = {
         characterRoster: sha256(stableSerialize(roster)),
-        imageConnection: sha256(stableSerialize({ apiBaseUrl, apiKey, sendMode, imageApi, responsesModel })),
+        // Native Gemini requests keep the cache key used before auth was selectable.
+        imageConnection: sha256(stableSerialize({ apiBaseUrl, apiKey, sendMode, imageApi, responsesModel,
+            ...(authMode === 'bearer' ? { authMode } : {}) })),
         sceneConfig: sha256(stableSerialize(sceneConfig)),
         timeout, overrideSize,
         paramsPreset,

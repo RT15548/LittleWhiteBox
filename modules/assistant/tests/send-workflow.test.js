@@ -11,7 +11,7 @@ const { default: db, messagesTable } = await import('../shared/session-db.js');
 const image = name => ({ kind: 'image', name, type: 'image/png', dataUrl: 'data:image/png;base64,YQ==', size: 1 });
 const handoff = id => ({ id, context: { filePath: `local/${id}.txt` } });
 
-async function setup(t, { fail = false, finishHostFlush = async () => {}, messages = [] } = {}) {
+async function setup(t, { fail = false, finishHostFlush = async () => {}, messages = [], prepareRun = () => ({}) } = {}) {
     await db.delete();
     await db.open();
     const state = { messages: [], draftAttachments: [image('first')], pendingHandoff: handoff('A') };
@@ -49,7 +49,7 @@ async function setup(t, { fail = false, finishHostFlush = async () => {}, messag
         return store.persistSession();
     } });
     const flow = createSendWorkflow({ state, normalizeAttachments, commit, freezeHandoff: () => captureHandoff(state),
-        prepareRun: () => ({}), executeRun: async () => { dispatched.push(state.messages.at(-1).content); },
+        prepareRun, cancelRun: () => events.push(['stop']), executeRun: async () => { dispatched.push(state.messages.at(-1).content); },
         render() {}, describeError: String, reportFailure: error => { events.push(['failed', !!error]); } });
     const attachmentNotices = [];
     const { appendDraftImageFiles } = createAttachmentsManager({ state, render() {}, showToast: note => attachmentNotices.push(note),
@@ -71,9 +71,30 @@ async function setup(t, { fail = false, finishHostFlush = async () => {}, messag
     const rows = () => messagesTable.where('sessionId').equals(state.assistantSessionId).toArray();
     const send = () => flow.submit(input, () => {});
     return { state, input, entered: entered.promise, release: release.resolve,
-        events, dispatched, deliveries, close, send, resume: flow.continueFromNotice, flushHostWrites, rows, hostHandoff: () => hostHandoff,
+        events, dispatched, deliveries, close, send, resume: flow.continueFromNotice, reroll: flow.reroll, flushHostWrites, rows, hostHandoff: () => hostHandoff,
         appendDraftImageFiles, attachmentNotices };
 }
+
+// 删除模型后，新请求不能消耗草稿或覆盖旧回答，正在计费的请求仍能停止。
+test('a missing model leaves the original reply and draft intact and never blocks stop', async t => {
+    const messages = [{ role: 'user', content: 'Question' }, { role: 'assistant', content: 'Original reply' }];
+    const prepareRun = t.mock.fn(() => undefined);
+    const h = await setup(t, { messages, prepareRun });
+    h.release();
+    await h.reroll(assert.fail);
+    await h.send();
+    assert.deepEqual(h.state.messages, messages);
+    assert.deepEqual((await h.rows()).sort((a, b) => a.order - b.order).map(row => row.content), messages.map(m => m.content));
+    assert.equal(h.input.value, 'First message');
+    assert.equal(h.state.pendingHandoff.id, 'A');
+    h.state.messages.push({ role: 'notice', content: 'Interrupted' });
+    await h.resume();
+    h.state.isBusy = true;
+    await h.send();
+    assert.equal(prepareRun.mock.callCount(), 3);
+    assert.deepEqual(h.events, [['stop']]);
+    assert.deepEqual(h.dispatched, []);
+});
 
 // 继续只提交一条独立 USER；保存失败可再点，双击不能多发、误发草稿或消耗附件和页面选区（聊天丢失、重复计费）。
 test('continue retries a failed write, then commits exactly one user turn without consuming the composer', async t => {

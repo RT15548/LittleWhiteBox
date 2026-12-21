@@ -1,4 +1,5 @@
 import { createEbookAgentRunner } from './agent-runner.js';
+import { formatSessionUsage } from '../../agent-core/ui/model-usage.js';
 import { adoptAgentRenderUnits, applyAgentRenderUnits } from './agent-render-dom.js';
 import { createBookController } from './book-controller.js';
 import { createEbookConversationStore } from './conversation-store.js';
@@ -302,7 +303,9 @@ export function createEbookApp(options = {}) {
     }
 
     function getActiveProviderConfig(options = {}) {
-        return resolveActiveProviderConfig(settingsPanel.getSavedConfig(), options);
+        return resolveActiveProviderConfig(settingsPanel.getSavedConfig(), {
+            scope: options.role === 'delegate' ? 'ebookReview' : 'ebook', allowEmpty: options.role !== 'delegate',
+        });
     }
 
     function createAdapter(providerConfig = getActiveProviderConfig()) {
@@ -419,7 +422,7 @@ export function createEbookApp(options = {}) {
                     state.configFormSyncPending = true;
                 }
                 completeConfigSave(requestId, { ok: true });
-                showToast('配置已保存');
+                showToast(settingsPanel.savedMessage);
                 if (!renderSettingsSurface()) render();
                 if (!renderAgentControlsSurface()) renderAgentSurface();
             } catch (error) {
@@ -428,7 +431,6 @@ export function createEbookApp(options = {}) {
                 showToast(describeError(error));
             }
         },
-        getRuntimeSummaryText: ({ providerLabel }) => providerLabel,
     });
 
     function captureFocusState(root) {
@@ -478,6 +480,7 @@ export function createEbookApp(options = {}) {
             const providerConfig = getActiveProviderConfig();
             contextMeter.textContent = renderConversationContextMeterLabel(state, providerConfig);
             contextMeter.title = renderConversationContextMeterTitle(state, providerConfig);
+            root.querySelector('.xb-agent-usage-panel').textContent = formatSessionUsage(state.modelUsage);
         }
 
         const agentScroll = captureScrollState(root, '.xb-agent-main');
@@ -517,7 +520,7 @@ export function createEbookApp(options = {}) {
 
         const clearButton = root.querySelector('#xb-agent-clear');
         if (clearButton) {
-            const canClearConversation = !!state.messages?.length;
+            const canClearConversation = !!state.messages?.length || !!state.modelUsage;
             clearButton.disabled = state.isBusy || !canClearConversation;
         }
 

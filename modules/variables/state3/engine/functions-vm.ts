@@ -1,6 +1,6 @@
 import type { Json, Path } from '../types.js';
 import { errorDetails } from '../../../../shared/common/error-details.js';
-export interface FunctionOptions { id: string; source: string; input?: Json; reads?: Path[]; state: Json; beforeState?: Json; signal?: AbortSignal }
+export interface FunctionOptions { id: string; source: string; input?: Json; reads?: Path[]; state: Json; beforeState?: Json; signal?: AbortSignal; compileOnly?: true }
 import { DefaultIntrinsics, newQuickJSWASMModuleFromVariant, type QuickJSHandle, type QuickJSWASMModule, type QuickJSContext } from 'quickjs-emscripten-core';
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
 
@@ -113,7 +113,7 @@ const BOOTSTRAP = `(() => {
  * Missing values read as undefined; before() requires an explicit beforeState.
  * This entry cannot observe same-thread timer aborts while executing synchronous JS.
  */
-export async function runFunctionInVm({ id, source, input = [], reads = [], state, beforeState, signal }: FunctionOptions): Promise<Json> {
+export async function runFunctionInVm({ id, source, input = [], reads = [], state, beforeState, signal, compileOnly }: FunctionOptions): Promise<Json> {
     if (signal?.aborted) {throw failure('function_aborted', id);}
     if (typeof source !== 'string' || !Array.isArray(reads) || !reads.every(isPath)) {
         throw failure('function_invalid_source', id);
@@ -173,7 +173,10 @@ export async function runFunctionInVm({ id, source, input = [], reads = [], stat
         const invoke = hold(context.getProp(bootstrap, 'invoke'));
         describeError = hold(context.getProp(bootstrap, 'describeError'));
         executing = true;
-        const fn = unwrap(context.evalCode(`(${source}\n)`, `${id || 'function'}.js`));
+        // Compile the identical wrapped source and release its bytecode in finally.
+        // In check mode QuickJS must not even evaluate the outer expression.
+        const fn = unwrap(context.evalCode(`(${source}\n)`, `${id || 'function'}.js`, compileOnly ? { compileOnly: true } : undefined));
+        if (compileOnly) {return null;}
         const inputJson = JSON.stringify(input);
         if (inputJson === undefined) {throw failure('function_invalid_input', id);}
         phase = 'execute';

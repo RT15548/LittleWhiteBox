@@ -22,6 +22,9 @@ body:has(.memory-chat-dialog[open]) { overflow: hidden; }
 .memory-chat-context-ring.is-warning { --chat-accent: #c57832; }
 .memory-chat-context-popover { position: absolute; z-index: 3; top: 64px; right: 18px; width: min(310px, calc(100% - 24px)); padding: 16px; border: 1px solid var(--bdr); border-radius: 12px; background: var(--bg); box-shadow: 0 10px 36px #0003; }
 .memory-chat-context-total { margin: 7px 0 10px; font-size: 18px; font-variant-numeric: tabular-nums; }
+.memory-chat-context-popover { max-height: calc(100% - 80px); overflow: auto; }
+.memory-chat-model-usage, .memory-chat-turn-usage { font-size: 12px; color: var(--txt2); font-variant-numeric: tabular-nums; }
+.memory-chat-model-usage { margin: 0 0 10px; white-space: pre-line; line-height: 1.6; }
 .memory-chat-context-popover dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 14px; margin-bottom: 10px; font-size: 12px; }
 .memory-chat-context-popover dt, .memory-chat-context-popover small { color: var(--txt2); }
 .memory-chat-context-popover dd { margin: 0; font-variant-numeric: tabular-nums; }

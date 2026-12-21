@@ -4,7 +4,7 @@ export const LOCAL_SOURCE_PREFIX = 'local/';
 export const LOCAL_SOURCE_FILE_KIND = 'session-local-source';
 
 /** @typedef {{ path: string, publicPath: string, relativePath: string, name: string, sizeBytes: number, source: typeof LOCAL_SOURCE_FILE_KIND, extension: string, rootPath: string }} LocalSourceFileBase */
-/** @typedef {LocalSourceFileBase & { kind?: undefined, content: string, originalContent: string | null, originalGroupHash?: string }} LocalSourceTextFile */
+/** @typedef {LocalSourceFileBase & { kind?: undefined, content: string, originalContent: string | null, originalGroupHash?: string, originalRelativePath?: string }} LocalSourceTextFile */
 /** @typedef {LocalSourceFileBase & { kind: 'image', mimeType: string, blobId: string }} LocalSourceImageFile */
 /** @typedef {LocalSourceTextFile | LocalSourceImageFile} LocalSourceFile */
 
@@ -243,6 +243,7 @@ export function buildLocalFileRecordFromPath(publicPath, content = '', options =
             ? options.originalContent
             : normalizedContent,
         ...(typeof options.originalGroupHash === 'string' ? { originalGroupHash: options.originalGroupHash } : {}),
+        ...(typeof options.originalRelativePath === 'string' ? { originalRelativePath: options.originalRelativePath } : {}),
         source: LOCAL_SOURCE_FILE_KIND,
         extension: getPathExtension(normalizedPath),
         rootPath,
@@ -277,6 +278,7 @@ export function normalizeLocalSourceFile(file = {}) {
         content,
         originalContent: normalizeOriginalContent(file, content),
         ...(typeof file.originalGroupHash === 'string' ? { originalGroupHash: file.originalGroupHash } : {}),
+        ...(typeof file.originalRelativePath === 'string' ? { originalRelativePath: file.originalRelativePath } : {}),
     };
 }
 
@@ -481,6 +483,7 @@ export function upsertLocalFileInSources(localSources = [], targetPath = '', con
         originalContent: Object.hasOwn(options, 'originalContent') ? options.originalContent
             : existing ? existing.originalContent : null,
         originalGroupHash: options.originalGroupHash ?? existing?.originalGroupHash,
+        originalRelativePath: options.originalRelativePath ?? existing?.originalRelativePath,
     });
     return { ...placeLocalFile(sources, file), fileExisted: !!existing };
 }
@@ -739,12 +742,13 @@ export function moveLocalPathInSources(localSources = [], fromPath = '', toPath 
     movedFiles.forEach((file) => {
         const nextPath = mappingByFromPath.get(file.path);
         const destination = replaced.get(nextPath);
-        const original = file.kind !== 'image' && destination && options.keepDestinationOriginal?.(file, destination) ? destination : file;
+        const original = file.kind === 'image' ? file : options.moveOriginal?.(file, nextPath, destination) ?? file;
         const upsert = file.kind === 'image'
             ? insertWorkspaceImageFile(nextSources, nextPath, file)
             : upsertLocalFileInSources(nextSources, nextPath, file.content, {
                 originalContent: original.originalContent,
                 originalGroupHash: original.originalGroupHash,
+                originalRelativePath: original.originalRelativePath,
             });
         nextSources = upsert.nextSources;
         movedEntries.push(upsert.file);
@@ -794,7 +798,7 @@ export function hasOriginalSnapshot(file) {
 // Modified means "differs from the imported or last written-back content".
 // Files created inside the workspace have no baseline and are never marked.
 export function isLocalSourceFileModified(file) {
-    return typeof file?.originalContent === 'string' && String(file.content || '') !== file.originalContent;
+    return typeof file?.originalContent === 'string' && (!!file.originalRelativePath || String(file.content || '') !== file.originalContent);
 }
 
 export function summarizeLocalSources(localSources = []) {

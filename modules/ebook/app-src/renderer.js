@@ -1,10 +1,11 @@
 import { normalizeThoughtBlocks } from '../../agent-core/runtime/protocol.js';
 import { renderMarkdownToHtml } from '../../agent-core/ui/message-markdown.js';
+import { formatSessionUsage, formatTurnUsage } from '../../agent-core/ui/model-usage.js';
 import { buildAgentSettingsPanelMarkup } from '../../agent-core/ui/settings-markup.js';
 import { escapeHtml, trimInlineText } from './text-utils.js';
 import { formatDraftMetrics, formatTextMetrics } from './text-metrics.js';
 import { buildTokenCounterPayload, estimateTokenCount } from '../../agent-core/runtime/context-tokens.js';
-import { EBOOK_MAX_CONTEXT_TOKENS } from './history-compaction.js';
+import { modelInputLimit } from '../../agent-core/model-fields.js';
 import { getMessageWindow } from '../../agent-core/ui/message-windowing.js';
 import { isWebConfigured } from '../../agent-core/web/tools.js';
 import { getEbookToolDefinitions } from '../shared/tool-definitions.js';
@@ -347,16 +348,14 @@ export function estimateConversationContextTokens(state = {}, providerConfig = {
 export function renderConversationContextMeterLabel(state = {}, providerConfig = {}) {
     const stats = resolveContextStatsForState(state, providerConfig);
     const used = stats ? stats.usedTokens : estimateConversationContextTokens(state, providerConfig);
-    return `${formatContextMeterCount(used)}/${formatContextMeterCount(EBOOK_MAX_CONTEXT_TOKENS)}`;
+    return `${formatContextMeterCount(used)}/${formatContextMeterCount(modelInputLimit(providerConfig))}`;
 }
 
 export function renderConversationContextMeterTitle(state = {}, providerConfig = {}) {
     const stats = resolveContextStatsForState(state, providerConfig);
     const source = String(stats?.source || '').trim();
-    const prefix = source === 'resolved'
-        ? '最近一次发模上下文 / 188k'
-        : '当前估算送模上下文 / 188k';
-    return prefix;
+    const prefix = source === 'resolved' ? '上次请求的输入量' : '预计输入量';
+    return `${prefix} / 可用输入 ${formatContextMeterCount(modelInputLimit(providerConfig))}`;
 }
 
 function renderCompactionOverlay(state = {}) {
@@ -1464,6 +1463,7 @@ export function collectAgentRenderUnits(state = {}) {
                         <textarea class="xb-msg-editor" data-message-editor="${messageIndex}" rows="${Math.min(Math.max(content.split('\n').length, 4), 14)}">${escapeHtml(content)}</textarea>
                     </div>
                 ` : (content ? `<div class="xb-msg-content xb-msg-markdown xb-assistant-markdown">${renderMessageMarkdownHtml(content)}</div>` : '')}
+                ${!isEditing && message.turnUsage ? `<small class="xb-msg-usage">${escapeHtml(formatTurnUsage(message.turnUsage))}</small>` : ''}
             </div>
         `;
     };
@@ -1524,12 +1524,9 @@ export function renderSettingsDialog(state = {}) {
                 <div class="xb-ebook-settings-body">
                     ${buildAgentSettingsPanelMarkup({
                         configSave: state.configSave,
-                        runtimeText: '',
                         showInlineToast: false,
                         showAssistantPermissions: false,
-                        activePage: state.configPage,
-                        delegatePresetHint: '电纸书审稿分身使用这里选中的预设。',
-                        showLogisticsSettings: false,
+                        scopes: ['ebook', 'ebookReview'],
                         isBusy: state.isBusy,
                         configLoadError: state.configLoadError,
                     })}
@@ -1549,7 +1546,7 @@ function renderStudioShell(options = {}) {
     const agentInputAttr = (!state.isBusy && !readiness.canRun) ? 'disabled' : '';
     const sendButtonAttr = state.isCancellingRun || (!state.isBusy && !readiness.canRun) ? 'disabled' : '';
     const agentInputDraft = String(state.agentInputDraft || '');
-    const canClearConversation = !!state.messages?.length;
+    const canClearConversation = !!state.messages?.length || !!state.modelUsage;
     const layoutClass = ['focus-editor', 'focus-agent'].includes(state.studioLayout)
         ? state.studioLayout
         : 'balanced';
@@ -1644,7 +1641,10 @@ function renderStudioShell(options = {}) {
                             </div>
                         </div>
                         <div class="xb-agent-toolbar">
-                            <div class="xb-agent-context-meter" title="${escapeHtml(renderConversationContextMeterTitle(state, providerConfig))}">${escapeHtml(renderConversationContextMeterLabel(state, providerConfig))}</div>
+                            <details class="xb-agent-usage">
+                                <summary class="xb-agent-context-meter" title="${escapeHtml(renderConversationContextMeterTitle(state, providerConfig))}">${escapeHtml(renderConversationContextMeterLabel(state, providerConfig))}</summary>
+                                <div class="xb-agent-usage-panel">${escapeHtml(formatSessionUsage(state.modelUsage))}</div>
+                            </details>
                             <button id="xb-agent-clear" type="button" ${state.isBusy || !canClearConversation ? 'disabled' : ''}>清空对话</button>
                             <button id="xb-agent-open-settings" type="button">API配置</button>
                         </div>

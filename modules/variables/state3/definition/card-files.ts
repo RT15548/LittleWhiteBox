@@ -55,6 +55,33 @@ export function projectVariableFiles(root: string, stored: unknown): CardFile[] 
         ...Object.entries(bundle.scripts || {}).map(([name, content]) => ({ path: `${root}${SCRIPT_DIRECTORY}${name}.js`, content }))];
 }
 
+// A rule and its sources form one editing unit. Never parse unfinished draft
+// text here. The saved hash also detects missing sources from older workspaces
+// which did not yet track individual file removals.
+export function resumeVariableFiles(root: string, existing: CardFile[], deleted: string[], stored: unknown) {
+    const belongs = (path: string) => path.startsWith(root) && !!locateVariableFile(path.slice(root.length));
+    const local = existing.filter(file => belongs(file.path));
+    const incoming = projectVariableFiles(root, stored);
+    const definition = local.find(file => file.path === root + DEFINITION_FILE);
+    const saved = definition?.originalGroupHash;
+    const remote = incoming[0]?.originalGroupHash;
+    const path = root + DEFINITION_FILE;
+    const kept = (conflict: boolean) => ({ updates: [], removePaths: [], conflict: conflict ? path : undefined });
+    if (saved && saved === remote) {return kept(false);}
+    if (deleted.some(belongs) || local.some(file => file.content !== file.originalContent)) {
+        return kept(saved !== remote);
+    }
+    if (local.length && !definition) {return kept(true);}
+    if (saved) {
+        const baseline = readBundleFiles(root, local, 'originalContent')!;
+        // Empty optional collections have no projected files.
+        if (![baseline, { tools: {}, ...baseline }, { scripts: {}, ...baseline }, { tools: {}, scripts: {}, ...baseline }]
+            .some(bundle => digest(bundle) === saved)) {return kept(true);}
+    }
+    const paths = new Set(incoming.map(file => file.path));
+    return { updates: incoming, removePaths: local.map(file => file.path).filter(path => !paths.has(path)), conflict: undefined };
+}
+
 export function variableBundleFromFiles(root: string, files: CardFile[]): Bundle {
     return readBundleFiles(root, files, 'content')!;
 }

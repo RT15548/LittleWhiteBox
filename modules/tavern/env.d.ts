@@ -272,9 +272,9 @@ declare module '*.js' {
     export function getWrapperScript(): string;
     export function replaceXbGetVarInString(value: string): string;
     export function createAgentSettingsPanel(deps?: Record<string, unknown>): {
+        readonly savedMessage: string;
         completePresetSave(requestId: string, outcome: { ok: boolean; config?: Record<string, unknown> }): boolean;
         acceptSavedConfig(config: Record<string, unknown>): void;
-        getActiveProviderConfig(options?: Record<string, unknown>): Record<string, unknown>;
         syncConfigToForm(root: ParentNode): void;
         bindSettingsPanelEvents(root: ParentNode): void;
     };

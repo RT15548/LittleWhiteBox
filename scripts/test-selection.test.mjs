@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { discoverTests, gitChanges, sourceGraph, typescriptTests, selectTests } from './test-selection.mjs';
+import { discoverTests, sourceGraph, typescriptTests, selectTests } from './test-selection.mjs';
+import { gitChanges } from './workspace-files.mjs';
 
 // Contracts: selection must retain affected consumers; loader choice must retain
 // execution and failure status. Violations silently admit broken product changes.

@@ -97,6 +97,7 @@ import { buildXbTavernMessages, createXbTavernBuildSnapshot } from '../shared/me
 import { createActionCheckEvent, createChanceEncounterEvent } from '../shared/runtime-events';
 import { applyTrustedMapPatchOps } from '../shared/map-state-ops';
 import { createSeedMapDocument } from '../shared/map-state-seed';
+import { AGENT_SETTINGS_CONFIG_VERSION } from '../../agent-core/config.js';
 import { grepTextSources } from '../../agent-core/runtime/text-grep.js';
 import {
     MAX_MANAGER_TOOL_ROUNDS,
@@ -1118,30 +1119,34 @@ test('manual accepted-turn retry failure does not fake task or wallet completion
     assert.equal((await tavernEconomyAccountsTable.get([session.id, task.escrowAccountId]))?.balance, task.reward);
 });
 
-test('automatic manager blocks before provider or task tools when the delegate model is not configured', async () => {
+test('automatic manager blocks before provider or task tools when the delegate model is not configured', async t => {
     await db.delete();
     await db.open();
     const session = await createTavernSession({ title: 'Manager delegate gate' });
     const task = await createAcceptedManagerTask(session.id, 'delegate-gate');
     const user = await appendTavernMessage(session.id, { role: 'user', content: '不要借用主模型维护。' });
     const assistant = await appendTavernMessage(session.id, { role: 'assistant', content: '任务仍保持进行中。' });
+    const fetch = t.mock.method(globalThis, 'fetch', async () => {
+        throw new Error('Unexpected provider request');
+    });
     const result = await runXbTavernManagerAfterTurn({
         sessionId: session.id,
         agentConfig: {
-            currentPresetName: '主剧情',
-            presets: {
-                主剧情: {
-                    provider: 'sillytavern-claude',
-                    model: 'main-story-model',
-                },
-            },
+            configVersion: AGENT_SETTINGS_CONFIG_VERSION,
+            mainModelId: 'story',
+            selections: { tavernMaintenance: '' },
+            services: [{
+                id: 'fixture', name: '主剧情', provider: 'openai-compatible', baseUrl: 'https://fixture.invalid/v1',
+                models: [{ id: 'story', model: 'main-story-model' }],
+            }],
         },
         userMessage: user,
         assistantMessage: assistant,
         turn: 1,
     });
     assert.equal(result.ok, false);
-    assert.match(result.error || '', /请先配置分身模型/);
+    assert.equal(result.managerRun.status, 'failed');
+    assert.equal(fetch.mock.callCount(), 0);
     assert.equal((await getCurrentTavernTask(session.id, task.taskId))?.status, 'active');
     assert.equal(await tavernTaskVersionsTable.where('sessionId').equals(session.id).count(), 1);
     assert.equal(await getTavernTaskPlayerBalance(session.id), 100);

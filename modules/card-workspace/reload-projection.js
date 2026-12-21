@@ -11,7 +11,7 @@ export function stageCardProjection(sources, files, scope, removePaths, obsolete
     for (const file of files) {
         const old = byPath.get(file.path);
         if (old?.kind === 'image') throw new Error('unsupported_text_file');
-        if (old?.content === file.content && old.originalContent === file.content && old.originalGroupHash === file.originalGroupHash) continue;
+        if (old?.content === file.content && !old.originalRelativePath && old.originalContent === file.content && old.originalGroupHash === file.originalGroupHash) continue;
         byPath.set(file.path, buildLocalFileRecordFromPath(file.path, file.content, file));
         changed = true;
     }
@@ -29,7 +29,7 @@ export function stageCardProjection(sources, files, scope, removePaths, obsolete
         directories = directories.filter(dir => !empty.has(dir));
         changed ||= directories.length !== source?.directories.length;
     }
-    const cardSync = { scope };
+    const cardSync = scope ? { scope } : { removed: new Set(removePaths) };
     if (!changed) return { result: { ok: true }, nextSources: sources, filesUnchanged: true, cardSync };
     const updated = { ...(source || createEphemeralLocalSourceRecord('cards', sources, CARD_ROOT)), directories,
         files: [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path, 'zh-CN')) };

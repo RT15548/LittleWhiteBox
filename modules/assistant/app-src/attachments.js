@@ -2,7 +2,7 @@ import { AGENT_IMAGE_INPUT_COPY } from '../../agent-core/config.js';
 import { updateChromeIcon } from './ui/chrome-icons.js';
 
 export const ATTACHMENT_COPY = Object.freeze({
-    imageInputDisabled: `当前 API 预设已关闭「${AGENT_IMAGE_INPUT_COPY.label}」。图片仍可预览，接下来的请求只发送文件名；需要模型看图时可在 API 预设中开启。`,
+    imageInputDisabled: `当前模型已关闭「${AGENT_IMAGE_INPUT_COPY.label}」。图片仍可预览，接下来的请求只发送文件名；需要模型看图时可在模型服务中开启。`,
     removeImage: name => `移除图片：${name}`,
 });
 const OMITTED_IMAGES_NOTE = names => `Image attachments (filenames only; image input is off for this model preset): ${JSON.stringify(names)}`;

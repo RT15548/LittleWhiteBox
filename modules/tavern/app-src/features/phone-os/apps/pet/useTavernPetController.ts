@@ -272,7 +272,7 @@ export function useTavernPetController(options: TavernPetControllerOptions) {
         if (isChatWaiting.value) {return '它正在想怎么回答你。';}
         if (mutationOwner) {return '它还在反应……';}
         if (view.value.phase === 'egg') {return '';}
-        if (!delegateModelReady.value) {return '还没有配置分身模型。';}
+        if (!delegateModelReady.value) {return '还没有配置后台维护模型。';}
         const action = findAction('chat');
         if (action) {return action.enabled ? '' : action.reason;}
         return '它还没破壳';

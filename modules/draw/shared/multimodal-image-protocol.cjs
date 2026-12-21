@@ -71,11 +71,18 @@ function endpoint(base, path) {
     return url;
 }
 
+function readGeminiAuth({ authMode = 'native' } = {}) {
+    if (authMode !== 'native' && authMode !== 'bearer') throw protocolError('invalid_gemini_auth');
+    return { authMode };
+}
+
 function geminiRequest(context, { payload: { model, contents, generationConfig }, referenceImages = [] }) {
     const [turn] = contents;
+    const { authMode } = readGeminiAuth(context);
+    const auth = authMode === 'bearer' ? { Authorization: `Bearer ${context.key}` } : { 'x-goog-api-key': context.key };
     return {
         url: endpoint(context.url, `/models/${encodeURIComponent(model)}:generateContent`),
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': context.key },
+        headers: { 'Content-Type': 'application/json', ...auth },
         body: JSON.stringify({ contents: [{ ...turn, parts: [...turn.parts, ...referenceImages.map(inlineData => ({ inlineData }))] }], generationConfig }),
     };
 }
@@ -223,5 +230,5 @@ const protocols = Object.freeze({
     openai: { request: openaiRequest, readResult: readOpenAiImageResult, httpError: openaiHttpError },
 });
 
-module.exports = { protocols, upstreamReason, readOpenAiImageApi, readOpenAiImageOutputFormat, validateOpenAiImagePrompt,
+module.exports = { protocols, upstreamReason, readGeminiAuth, readOpenAiImageApi, readOpenAiImageOutputFormat, validateOpenAiImagePrompt,
     OPENAI_IMAGE_CODES, OPENAI_IMAGE_OUTPUT_FORMATS, OPENAI_IMAGE_PROMPT_LIMIT };

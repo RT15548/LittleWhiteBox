@@ -1,4 +1,5 @@
 import contract from './character-reference-contract.cjs';
+import layout from './character-reference-layout.cjs';
 import references from '../../shared/reference-image-contract.cjs';
 
 const { MAX_BYTES, READ_ERROR, isCharacterReferencePng } = contract;
@@ -22,7 +23,18 @@ export const CHARACTER_REFERENCE_COPY = Object.freeze({
     character: '角色图',
 });
 
-const CANVASES = [[1024, 1536], [1472, 1472], [1536, 1024]];
+async function renderReference(image, { width, height, x, y, w, h }) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { alpha: false });
+    context.fillStyle = 'black';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(image, x, y, w, h);
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!png || png.size > MAX_BYTES) throw new Error(CHARACTER_REFERENCE_COPY.tooLarge);
+    return png;
+}
 
 export async function prepareCharacterReferenceFile(file) {
     if (!CHARACTER_REFERENCE_FORMATS.split(',').includes(file.type)) throw new Error(CHARACTER_REFERENCE_COPY.invalid);
@@ -31,23 +43,30 @@ export async function prepareCharacterReferenceFile(file) {
     try { image = await createImageBitmap(file); }
     catch (cause) { throw new Error(CHARACTER_REFERENCE_COPY.invalid, { cause }); }
     try {
-        const target = Math.log(image.width / image.height);
-        const [width, height] = CANVASES.reduce((best, next) => (
-            Math.abs(Math.log(next[0] / next[1]) - target) < Math.abs(Math.log(best[0] / best[1]) - target) ? next : best
-        ));
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const context = canvas.getContext('2d', { alpha: false });
-        const scale = Math.min(width / image.width, height / image.height);
-        const w = Math.round(image.width * scale), h = Math.round(image.height * scale);
-        context.fillStyle = 'black';
-        context.fillRect(0, 0, width, height);
-        context.drawImage(image, (width - w) / 2, (height - h) / 2, w, h);
-        const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-        if (!png || png.size > MAX_BYTES) throw new Error(CHARACTER_REFERENCE_COPY.tooLarge);
+        const png = await renderReference(image, layout.storedReferenceLayout(image));
         return new Uint8Array(await png.arrayBuffer());
     } finally { image.close(); }
+}
+
+export async function createV5FormData(payload) {
+    const body = new FormData();
+    const multipart = contract.splitMultipartCharacterReference(payload);
+    for (const { name, base64 } of multipart.parts) {
+        let image;
+        try {
+            const bytes = Uint8Array.from(atob(base64), value => value.charCodeAt(0));
+            const source = new Blob([bytes], { type: 'image/png' });
+            image = await createImageBitmap(source);
+            const target = layout.v5ReferenceLayout(image);
+            const png = image.width === target.width && image.height === target.height
+                ? source : await renderReference(image, target);
+            body.append(name, png, 'blob');
+        } catch (cause) {
+            throw contract.referenceConversionError(cause);
+        } finally { image?.close(); }
+    }
+    body.append('request', new Blob([JSON.stringify(multipart.payload)], { type: 'application/json' }), 'blob');
+    return body;
 }
 
 export function characterReferenceUrl(name) {

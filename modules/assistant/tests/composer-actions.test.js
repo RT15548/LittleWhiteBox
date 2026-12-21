@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
-import { bindComposerActions, composerActionsMarkup } from '../app-src/ui/composer.js';
+import { bindComposerActions } from '../app-src/ui/composer.js';
+import { buildAppMarkup } from '../app-src/ui/app-shell.js';
+import { installSelectValue } from '../../agent-core/tests/helpers/select-value.js';
 import { loadCardIntoConversation } from '../app-src/runtime/card-load.js';
 import { loadedSkillIds } from '../shared/skill-tools.js';
 import { buildProviderMessagesFromHistory } from '../../agent-core/runtime/protocol.js';
@@ -12,11 +14,13 @@ import { rootFor, storedCardWorkspacePath } from '../../card-workspace/paths.js'
 // Contracts: cancellation performs no operation (paid requests / changed history);
 // card loading needs no model and leaves paired evidence for the next request;
 // failed or cancelled loads retain balanced receipts (broken provider protocol).
-test('card preview starts before confirmation, compaction confirms, and permission stays usable during an action', async () => {
-    const { document, window } = parseHTML(`<html><body>${composerActionsMarkup()}</body></html>`);
+test('card preview starts before confirmation, compaction confirms, and permission stays usable during an action', async t => {
+    const { document, window } = parseHTML(`<html><body>${buildAppMarkup({ config: {}, configSave: {} })}</body></html>`);
+    installSelectValue(t, window);
+    document.getElementById('xb-assistant-compaction-api').textContent = 'main';
     const state = {};
     let confirmed = false, confirmations = 0, loads = 0, summaries = 0, permissions = 0;
-    bindComposerActions(document.body, { state,
+    bindComposerActions(document.body, { state, closeMenu() {},
         loadCard() { loads++; state.isBusy = true; }, compact() { summaries++; state.isBusy = true; },
         changePermission() { permissions++; }, async confirm(options) { confirmations++; assert.ok(options.title && options.confirm); return confirmed; } });
     const click = async id => { document.getElementById(id).click(); await new Promise(resolve => setTimeout(resolve)); };

@@ -1,4 +1,4 @@
-import { PLAN_WRITE } from '../../shared/plan-contract.js';
+import { DELEGATE_RUN, PLAN_WRITE } from '../../shared/plan-contract.js';
 import { TASK_PROGRESS_GUIDELINES } from '../../../agent-core/runtime/work-requirements.js';
 
 // ============================================================
@@ -101,6 +101,11 @@ const toolGuidelines = (role) => [
     ...(role === 'delegate' ? [] : [
         '## Planning Work',
         ` - 多步任务开工前，用 \`${PLAN_WRITE}\` 把高层目标拆成具体步骤。先计划再执行，避免“边想边做”。`,
+        '',
+        '## When to delegate',
+        ` - Use ${DELEGATE_RUN} for a self-contained investigation whose reading is much larger than its answer: tracing a mechanism across files, checking a long reference for one decision, or reviewing a finished draft against stated requirements.`,
+        ' - Read a known passage yourself. Keep decisions that depend on an ongoing exchange with the user in this conversation.',
+        ' - Calls run in sequence. Use the returned evidence to continue; reopen a cited passage when you need its exact contents for an edit or to resolve a gap or contradiction.',
         '',
     ]),
     '## Tool Layers',

@@ -56,6 +56,14 @@ test('all actual reads obey segment declarations, even when the guest catches th
     assert.equal(await run(request(`(_, {get}) => get(['toString']) === undefined`, { state: {}, reads: [[]] })), true);
 });
 
+test('compile-only checks never evaluate the expression or invoke a function and release the VM on failure', async () => {
+    const compile = (source: string) => run(request(source, { compileOnly: true }));
+    assert.equal(await compile('(() => { throw new Error("expression ran"); })()'), null);
+    assert.equal(await compile('() => { throw new Error("body ran"); }'), null);
+    await assert.rejects(compile('() => { using item = null; }'), { code: 'function_exception', errorName: 'SyntaxError', phase: 'source' });
+    assert.equal(await run(request('() => 7')), 7);
+});
+
 test('only synchronous JSON results may leave the VM', async () => {
     for (const source of ['() => undefined', '() => NaN', '() => Infinity', '() => ({x:undefined})',
         '() => [,,]', '() => {const x=[,];x.extra=1;return x;}', '() => new Map()', 'async () => 1', '() => { const x={};x.x=x;return x; }',

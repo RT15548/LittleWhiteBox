@@ -15,7 +15,7 @@ import { getContext } from './data/memory-context.js';
 import { loadSharedAgentSettings, onSharedAgentSettingsSaved, saveSharedAgentSettings } from '../agent-core/settings-repository.js';
 import { resolveExecutionProviderConfig } from '../agent-core/provider-resolution.js';
 import { SUMMARY_AGENT_SCOPE } from './maintenance/settings.js';
-import { pullModelsForProvider } from '../agent-core/model-list.js';
+import { pullServiceModels } from '../agent-core/model-list.js';
 import {
     event_types,
     extension_prompts,
@@ -3379,7 +3379,7 @@ async function handleFrameMessage(event) {
                 });
                 result = await loadSharedAgentSettings();
             } else if (data.action === 'save') result = await saveSharedAgentSettings(data.payload, { source: iframe });
-            else if (data.action === 'models') result = await pullModelsForProvider(data.payload);
+            else if (data.action === 'models') result = await pullServiceModels(data.payload);
             else throw new Error('Unknown Agent settings action');
             if (iframe.isConnected) postToFrame({ type: 'SUMMARY_AGENT_SETTINGS_RESULT', requestId: data.requestId, result });
         } catch (error) {

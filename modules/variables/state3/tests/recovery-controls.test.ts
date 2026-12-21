@@ -3,31 +3,70 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { parseHTML } from 'linkedom';
+import { mountMessagePart } from '../../../../shared/common/message-parts.js';
 import ts from 'typescript';
 import { COPY } from '../ui/copy.js';
+import { isPanelReceipt, PANEL_SOURCE } from '../runtime/history.js';
 import { element, resultLabel, resultStage } from '../ui/result.js';
-import { createResultDialog } from '../ui/result-dialog.js';
+import { createResultDialog, DraftChanged } from '../ui/result-dialog.js';
 import type { State3Api } from '../runtime/api.js';
 import type { createState3Page } from '../ui/settings.js';
+import type { RollbackTarget } from '../runtime/host.js';
 import type { Result, Success } from '../types.js';
 import { createAuthorExtensions } from '../ui/author-extensions.js';
 import { EXTENSION_COPY as EC } from '../extensions/copy.js';
 import { DEFINITION_FILE } from '../definition/format.js';
 import type { Draft } from '../definition/authoring.js';
 
-function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[], confirm: () => boolean, syncs: number[] = [], rollbackTargets: Parameters<typeof createState3Page>[1] = () => []) {
+function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[], confirm: () => boolean, syncs: number[] = [], rollbackTargets: (index: number) => RollbackTarget[] = () => []) {
     const source = ts.transpileModule(readFileSync(new URL('../ui/settings.ts', import.meta.url), 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     }).outputText.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.url', "'controls-test'");
-    const create = runInNewContext(source + '\ncreateState3Page', { document, AbortController, COPY, element, resultLabel, resultStage, confirm, createAuthorExtensions, EC, DEFINITION_FILE,
-        errorText: String, notifyInfo() {},
+    const create = runInNewContext(source + '\ncreateState3Page', { document, AbortController, COPY, element, resultLabel, resultStage, isPanelReceipt, confirm, createAuthorExtensions, EC, DEFINITION_FILE, mountMessagePart,
+        errorText: String, DraftChanged, notifyInfo() {},
         createResultDialog: (...args: Parameters<typeof createResultDialog>) => {
             const view = createResultDialog(...args);
             return { ...view, sync(...args: Parameters<typeof view.sync>) { syncs.push(args[1]); view.sync(...args); } };
         }, styleText: '', controlsCss: '', observeBackgroundTask: (task: Promise<unknown>) => tasks.push(task),
     }) as typeof createState3Page;
-    return create(api, rollbackTargets);
+    return create(api, index => ({ targets: rollbackTargets(index), assertCurrent() {} }));
 }
+
+// Missing diagnostics encourage blind retries. Show a short excerpt on the floor
+// and the exact full error in the result without requesting a second settlement.
+test('before, after and historical controls distinguish quota from throttling without requesting a retry', async t => {
+    const { document } = parseHTML('<html><head></head><body>' + [1, 2].map(index =>
+        `<div class="mes" mesid="${index}"><div class="mes_text"></div></div>`).join('') + '</body></html>');
+    const previous = globalThis.document; globalThis.document = document; t.after(() => {globalThis.document = previous;});
+    const tasks: Promise<unknown>[] = [];
+    let retries = 0;
+    const page = createPage({ updateStatus: () => ({ busy: false }), cancel() {}, update() {retries++;} } as unknown as State3Api, document, tasks, () => true);
+    t.after(() => page.dispose());
+    const message = 'provider detail\n  ' + 'x'.repeat(200) + 'end';
+    const issue = (code: string) => ({ code: 'model-request', api: 'Example · Model', cause: { status: 429, code, message } });
+    const before = { ok: true, committed: true, saved: true, diagnostics: [], changes: [], actions: [],
+        receipt: { source: 'before', beforeUpdate: { outcome: 'failed', diagnostics: [issue('rate_limit_exceeded')] } } } as unknown as Success;
+    const failure = { ok: false as const, diagnostics: [issue('insufficient_quota')] };
+    const timelines = new Map([[2, { finished: true, stage: 'after' as const, steps: [{ phase: 'failed', at: 1 }], failure }]]);
+    const status = (index: number) => document.querySelector(`[data-floor="${index}"] [role=status]`)!.textContent!;
+    const render = (latest: number) => page.mountControl(latest, [{ index: 1, result: before }, { index: 2, result: failure }],
+        { updates: ['before', 'after'], beforeIndex: 1, timelines });
+    render(2);
+    assert.ok(status(1).includes('rate_limit_exceeded'));
+    assert.ok(status(2).includes('insufficient_quota'));
+    assert.ok(status(2).includes('provider detail'));
+    assert.ok(!status(2).includes('end'));
+    const current = status(2);
+    const dialog = document.querySelector<HTMLDialogElement>('.lwb-state3-result-dialog')!;
+    dialog.showModal = () => {};
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-floor="2"] button')];
+    buttons.find(node => node.textContent === COPY.floorButtons.result)!.click(); await Promise.all(tasks);
+    assert.ok(dialog.textContent!.includes('Example · Model'));
+    assert.ok(dialog.textContent!.includes(message));
+    assert.equal(retries, 0);
+    render(4);
+    assert.equal(status(2), current);
+});
 
 test('progress refreshes reuse visible historical controls and read the latest projection on click', async t => {
     const { document } = parseHTML('<html><head></head><body><div class="mes" mesid="5"><div class="mes_text"></div></div></body></html>');
@@ -39,7 +78,7 @@ test('progress refreshes reuse visible historical controls and read the latest p
     const timelines = new Map([[5, task]]);
     const opened: number[] = [];
     const render = (version: number) => page.mountControl(10, [], { updates: ['after'], beforeIndex: -1, timelines,
-        historical() { opened.push(version); return undefined; } });
+        history: { stage: () => undefined, result() { opened.push(version); return undefined; } } });
     render(1);
     const node = document.querySelector<HTMLButtonElement>('.lwb-state3-controls button')!;
     render(2);
@@ -49,6 +88,44 @@ test('progress refreshes reuse visible historical controls and read the latest p
     assert.deepEqual(opened, [2]);
     timelines.clear(); render(3);
     assert.equal(node.isConnected, false);
+});
+
+test('an older manual edit without a task opens on demand and only offers a pending save', async t => {
+    const { document } = parseHTML('<html><head></head><body><div class="mes" mesid="1"><div class="mes_text"></div></div></body></html>');
+    const previous = globalThis.document; globalThis.document = document; t.after(() => {globalThis.document = previous;});
+    const tasks: Promise<unknown>[] = [];
+    const receipt = { id: 'edit', revision: 2, source: PANEL_SOURCE, delta: null, actions: [] };
+    const result: Success = { ok: true, committed: true, saved: false, receipt, breakdown: [receipt],
+        state: {}, changes: [], actions: [], provenance: [], diagnostics: [] };
+    let saves = 0, projections = 0;
+    const api = { updateStatus: () => ({ busy: false }), cancel() {}, async retrySave() {saves++; result.saved = true;} } as unknown as State3Api;
+    const page = createPage(api, document, tasks, () => true);
+    t.after(() => page.dispose());
+    const mount = (hasRecord: boolean) => page.mountControl(4, [], { updates: ['after'], beforeIndex: -1, history: {
+        stage: index => index === 1 && hasRecord ? 'before' : undefined,
+        result() {projections++; return hasRecord ? result : undefined;},
+    } });
+    mount(true);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.lwb-state3-controls button')];
+    assert.deepEqual(buttons.map(node => node.textContent), [COPY.floorButtons.result]);
+    assert.equal(projections, 0);
+    const dialog = document.querySelector<HTMLDialogElement>('.lwb-state3-result-dialog')!;
+    dialog.showModal = () => {dialog.open = true;};
+    dialog.close = () => {dialog.open = false;};
+    buttons[0].click(); await Promise.all(tasks.splice(0));
+    assert.equal(projections, 1);
+    assert.ok(dialog.textContent!.includes(COPY.stageNames.before));
+    assert.ok(dialog.textContent!.includes(COPY.changeLog));
+    assert.ok(dialog.textContent!.includes(COPY.unconfirmed));
+    const actions = () => [...dialog.querySelectorAll<HTMLButtonElement>('.lwb-state3-actions button')];
+    assert.deepEqual(actions().map(node => node.textContent), [COPY.retrySave]);
+    assert.equal(saves, 0);
+    actions()[0].click(); await Promise.all(tasks.splice(0));
+    assert.equal(saves, 1);
+    assert.equal(actions().length, 0);
+    assert.ok(!dialog.textContent!.includes(COPY.unconfirmed));
+    dialog.close(); mount(false);
+    assert.equal(buttons[0].isConnected, false);
 });
 
 // U3: no saved result must not strand the latest player turn after reload/cancel;
@@ -140,7 +217,82 @@ test('invalid draft can be checked and handed to assistant without dropping edit
     assert.equal(saved,1); assert.deepEqual(handed,checked);
 });
 
-// Historical receipts and busy indices never create controls; retained buttons must
+
+test('S05: only hand over the files actually checked, even across async edits and draft saving', async t => {
+    const { document } = parseHTML('<html><head></head><body></body></html>');
+    const previous = globalThis.document; globalThis.document = document; t.after(() => {globalThis.document = previous;});
+    const proto = Object.getPrototypeOf(document.createElement('dialog'));
+    proto.showModal = function() {this.open = true;};
+    proto.close = function() {this.open = false;};
+    const assistant = readFileSync(new URL('../../../assistant/assistant.js', import.meta.url), 'utf8');
+    const open = assistant.slice(assistant.indexOf('export async function openCardWorkspace'), assistant.indexOf('function revealCardWorkspace()')).replace('export ', '');
+    for (const when of ['unchanged', 'pending', 'returned', 'saving', 'switch-card', 'workspace-edit', 'external-fix']) {
+        const root = 'local/cards/test.png/', path = root + DEFINITION_FILE;
+        const original = JSON.stringify({op:'add', args:[{literal:1},{literal:true}]}), fixed = original.replace('true', '1');
+        let stored: Draft = { root, avatar: 'test.png', name:'test', files:[{ path, content:original }] };
+        const tasks: Promise<unknown>[] = [], sent: string[] = [], checked: string[] = [], notes: string[] = [];
+        const openWorkspace = runInNewContext(open + '\nopenCardWorkspace', {
+            window: { xiaobaixAssistant: {} }, TOOL_NAMES: {}, extensionsModule: {},
+            executeToolCall: async () => when === 'switch-card' ? { ...stored, root: 'local/cards/other.png/', avatar: 'other.png' } : stored,
+            workspaceRepository: {
+                readWorkspace: async () => ({ localSources: structuredClone(stored.files) }),
+                async saveWorkspaceUiState() {if (when === 'workspace-edit') {stored.files[0].content = fixed;}},
+            },
+            kernelGetLocalSourceFiles: (files: Draft['files']) => files,
+            cardWorkspaceRequest: () => ({selectedFilePath: path}), readableCardWorkspacePath: String, shouldAutoRevealWorkspace: () => false,
+            setAssistantEditorContext: ({ note }: { note: string }) => notes.push(note),
+            openAssistant: () => sent.push(stored.files[0].content), revealCardWorkspace() {},
+        });
+        let finishCheck!: () => void, finishSave!: () => void;
+        const check = new Promise<void>(resolve => {finishCheck = resolve;});
+        const save = new Promise<void>(resolve => {finishSave = resolve;});
+        const api = {
+            openDraft: async () => structuredClone(stored), cancel() {}, lastResult: () => undefined,
+            async saveDraft(_draft: Draft, files: Draft['files']) {
+                await save;
+                stored = { ...stored, files: structuredClone(files) };
+                return structuredClone(stored);
+            },
+            async checkDraft(draft: Draft) {
+                const content = draft.files[0].content;
+                checked.push(content);
+                await check;
+                return { ok: true, diagnostics: [], state:{}, warnings: content === original ?
+                    [{ code:'operand-types', origin:['actions','0'], types:['number','boolean'], operator:'add' }] : [] };
+            },
+            async openAssistant(data: {context: string; assertDraft: (d: Draft) => void}) {
+                await openWorkspace({ ...data, assertWorkspace: (card: Draft, files: Draft['files']) => data.assertDraft({ ...card, files }) });
+            },
+        } as unknown as State3Api;
+        const page = createPage(api, document, tasks, () => true);
+        await page.open('author');
+        const editor = document.querySelector('textarea')!;
+        const edit = () => {editor.value = fixed; editor.dispatchEvent(new document.defaultView!.Event('input'));};
+        const button = (name: string) => [...document.querySelectorAll('button')].find(b => b.textContent === name);
+        button(COPY.check)!.click();
+        if (when === 'pending') {edit();}
+        finishCheck(); await Promise.all(tasks.splice(0));
+        if (when === 'returned') {edit();}
+        if (when === 'external-fix') {stored.files[0].content = fixed;}
+        else {button(COPY.review)?.click();}
+        if (when === 'saving') {edit();}
+        finishSave(); await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(sent, when === 'unchanged' ? [original] : []);
+        assert.equal(notes.length, sent.length);
+        if (when === 'switch-card' || when === 'workspace-edit') {assert.equal(button(COPY.review), undefined);}
+        if (when === 'unchanged') {assert.equal(JSON.parse(notes[0].split('\n').at(-1)!).warnings[0].operator, 'add');}
+        else if (when !== 'switch-card') {
+            button(EC.again)!.click();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(checked, [original, fixed]);
+            assert.equal(document.querySelector('textarea')!.value, fixed);
+            assert.equal(button(COPY.review), undefined);
+        }
+        page.dispose();
+    }
+});
+
+// Historical receipts and busy indices never grant settlement actions; retained buttons must
 // recheck current USER/AI boundaries and protect only affected settlements (data loss / duplicate charges).
 test('only latest USER/AI controls remain and recomputation requires current rollback consent', async t => {
     const { document } = parseHTML('<html><head></head><body>' + [0, 1, 2, 3, 4, 5].map(index => `<div class="mes" mesid="${index}"><div class="mes_text"></div></div>`).join('') + '</body></html>');

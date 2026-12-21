@@ -1,6 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import ignore from 'ignore';
+
+export function gitChanges(root) {
+    const read = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+    // --no-renames retains both sides of moves; deleted source still selects its owner.
+    return [...new Set([
+        ...read(['diff', '--name-only', '--no-renames', '-z']),
+        ...read(['diff', '--cached', '--name-only', '--no-renames', '-z']),
+        ...read(['ls-files', '--others', '--exclude-standard', '-z']),
+    ])];
+}
 
 export function collectWorkspaceFiles(root, extensions, ignoredDirectories = new Set()) {
     const matcher = ignore().add('.git/').add(fs.readFileSync(path.join(root, '.gitignore'), 'utf8'));

@@ -9,6 +9,7 @@ export const VERTEX_AUTH_MODES = vertexContract.authModes;
 export const VERTEX_COPY = Object.freeze({
     auth: '连接方式', project: '项目 ID', projectPlaceholder: '留空使用 JSON 中的项目',
     location: '区域', account: '服务账号 JSON', chooseFile: '选择 JSON 文件',
+    reading: '正在读取服务账号，请稍后保存。', imported: '服务账号已导入，请保存设置。', readFailed: '无法读取文件，请重新选择。',
     invalidAccount: '请提供有效的 Google 服务账号 JSON（包含 project_id、client_email 和 private_key）。',
     invalidLocation: 'Vertex 区域格式无效。', invalidProject: 'Vertex 项目 ID 格式无效。',
     invalidModel: '请填写模型名称。',

@@ -1,6 +1,22 @@
 import { COPY } from './copy.js';
+import { isCheckPath, privateFileKind } from './project-paths.js';
 export const CARD_ROOT = 'local/cards/';
 export const rootFor = avatar => `${CARD_ROOT}${encodeURIComponent(avatar)}/`;
+
+export function checkLocation(path) {
+    if (!path.startsWith(CARD_ROOT)) return null;
+    const start = path.indexOf('/', CARD_ROOT.length) + 1;
+    const relative = path.slice(start);
+    return isCheckPath(relative) ? { root: path.slice(0, start), relative } : null;
+}
+
+// Activity labels receive readable paths, while the editor stores encoded
+// avatar names. The relative path of a private file is identical in both.
+export function isPrivateCardPath(path) {
+    if (typeof path !== 'string' || !path.startsWith(CARD_ROOT)) return false;
+    const end = path.indexOf('/', CARD_ROOT.length);
+    return end > CARD_ROOT.length && !!privateFileKind(path.slice(end + 1));
+}
 
 function mapCardSegments(path, transform) {
     const segments = path.split('/');

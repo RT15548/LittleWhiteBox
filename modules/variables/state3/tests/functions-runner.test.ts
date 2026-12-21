@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { failure, runFunctionInVm, type FunctionOptions } from '../engine/functions-vm.js';
 import { diagnostic } from '../engine/diagnostics.js';
+import { getAt } from '../engine/data.js';
 import type { createFunctionRunner } from '../engine/functions.js';
 
 // E1: a settlement owns at most one Worker; calls are isolated and all exit
@@ -20,7 +21,11 @@ function harness(failureAt?: 'start' | 'send') {
         onmessageerror: (() => void) | null = null;
         ended = false;
         constructor() { if (failureAt === 'start') {throw new TypeError('worker construction failed');} workers.push(this); }
-        postMessage() {if (failureAt === 'send') {throw new TypeError('worker clone failed');}}
+        request?: FunctionOptions;
+        postMessage(request: FunctionOptions) {
+            if (failureAt === 'send') {throw new TypeError('worker clone failed');}
+            this.request = structuredClone(request);
+        }
         terminate() { this.ended = true; }
         message(data: unknown) { this.onmessage?.({ data }); }
     }
@@ -28,12 +33,34 @@ function harness(failureAt?: 'start' | 'send') {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     }).outputText.replace(/^import .*;\r?\n/gm, '').replace(/^export \{.*;\r?\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.url', "'https://test.local/runner.js'");
     const create = runInNewContext(source + '\ncreateFunctionRunner', {
-        failure, runFunctionInVm, diagnostic, URL, Worker: FakeWorker,
+        failure, runFunctionInVm, diagnostic, getAt, URL, Worker: FakeWorker,
         performance: { now: () => clock }, document: { get hidden() { return hidden; } },
         setInterval(fn: () => void) { timers.add(fn); return fn; }, clearInterval(fn: () => void) { timers.delete(fn); },
     }) as typeof createFunctionRunner;
     return { create, workers, timers, tick(gap = 1000, background = false) { clock += gap; hidden = background; [...timers].forEach(fn => fn()); } };
 }
+test('worker dispatch sends only declared subtrees of current and prior state', async () => {
+    const h = harness(), runner = h.create();
+    const state = { team: { A: { hp: 40, gear: ['hat'] }, B: { hp: 80 } } };
+    const beforeState = { team: { A: { hp: 70 }, B: { hp: 80 } } };
+    const running = runner.run({ ...options('member'), state, beforeState,
+        reads: [['team', 'A', 'gear', '0'], ['team', 'A', 'gear'], ['team', 'A', 'hp']],
+        source: `(_, {get, before}) => [get(['team','A','gear']), before(['team','A','hp'])]` });
+    const worker = h.workers[0];
+    worker.message({ type: 'ready' });
+    const request = worker.request!;
+    assert.deepEqual(request.state, { team: { A: state.team.A } });
+    assert.deepEqual(request.beforeState, { team: { A: beforeState.team.A } });
+    worker.message({ value: await runFunctionInVm(request) });
+    assert.deepEqual(await running, [['hat'], 70]);
+    const empty = runner.run({ ...options('none'), state, beforeState });
+    assert.deepEqual(worker.request?.state, {});
+    assert.deepEqual(worker.request?.beforeState, {});
+    worker.message({ value: 1 });
+    await empty;
+    runner.dispose();
+});
+
 const options = (id: string, signal?: AbortSignal): FunctionOptions => ({ id, source: '() => 1', state: {}, signal });
 
 test('E1: one runner reuses its Worker without keeping prior call handlers, and releases all exits', async () => {

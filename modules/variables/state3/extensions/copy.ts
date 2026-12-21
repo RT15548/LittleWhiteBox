@@ -37,6 +37,7 @@ export const EXTENSION_COPY = {
         'extension-parameters': '工具参数不符合定义。', 'extension-host': '扩展缺少宿主执行环境。',
         'extension-untrusted': '尚未允许这张卡运行扩展。请到「设置 → 当前聊天」中允许后重试。', 'extension-limit': '本次工具调用已达到上限。',
         'prepared-missing': '本次缺少准备数据；试算时请填写模拟准备数据。',
+        'prepared-stale': '纠错后，卡片准备数据所依据的操作或查询结果已变化。为避免用错数据，本次结算已停止。',
         'prepared-unavailable': '动作需要准备数据，请启用准备数据脚本，或移除动作里的准备数据引用。',
         'prepared-preview-only': '模拟准备数据只用于预览和试算；正式提交由准备数据脚本提供。',
         'prepared-scope': '准备数据只能用于本次动作；持续规则请读取游戏状态。',

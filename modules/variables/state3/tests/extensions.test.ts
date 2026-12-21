@@ -1,3 +1,4 @@
+import { rejectedSubmission, revise, revisionTask } from '../model/revision.js';
 import test from 'node:test';
 import { checkOperands, needsModel } from '../model/tools.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
@@ -10,7 +11,7 @@ import { fixture, accepted } from './fixture.js';
 import { extensionExample as diceExample, marketToolExample } from '../extensions/example.js';
 import { createSettlementService } from '../runtime/service.js';
 import { compileDefinition } from '../definition/compile.js';
-import { initialize, settle } from '../engine/settle.js';
+import { initialize, settle, trySettlement } from '../engine/settle.js';
 import { createExtensionRun } from '../extensions/runtime.js';
 import { activeTools, extensionPath, TOOL_CALL_LIMIT } from '../extensions/definition.js';
 import { inspectInput } from '../engine/input.js';
@@ -26,7 +27,7 @@ import { beforeOutcome, beforeReceipt, beforeFloorOutcome } from '../runtime/bef
 import { mergeAbortSignals } from '../../../../shared/common/abort-utils.js';
 import { correctionTask } from '../../updater/correction.js';
 import { handoffReceipt } from '../../updater/handoff.js';
-import type { Json, Result, ExtensionTrace } from '../types.js';
+import type { Json, Result, Success, ExtensionTrace } from '../types.js';
 import { recordResult } from '../runtime/history.js';
 import { replayExtension } from '../extensions/replay.js';
 import { createFunctionRunner } from '../engine/functions.js';
@@ -202,7 +203,7 @@ test('single-entry retries preserve phase, text, prepared data, tools and both c
     const run=createExtensionRun(bundle,{state,target,tools,assertCurrent(){}},host,{roll:6});
     const actual=await run.tool('inspect_party',{},'after');
     const source=ts.transpileModule(readFileSync(new URL('../extensions/testing.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
-    const testExtension=runInNewContext(source+'\ntestDraftExtension',{compileDefinition,draftBundle:()=>bundle,initialize,settle,inspectInput,createFunctionRunner,clone,diagnostic,reject,createExtensionRun,extensionPath});
+    const testExtension=runInNewContext(source+'\ntestDraftExtension',{compileDefinition,draftBundle:()=>bundle,initialize,trySettlement,inspectInput,createFunctionRunner,clone,diagnostic,reject,createExtensionRun,extensionPath});
     const retested=await testExtension({},replayExtension(run.calls[0]),{},host,()=>{});
     assert.equal(retested.ok,true); assert.deepEqual(retested.output,actual);
     bundle.scripts!.calculate='(input,{get,before}) => [{op:"inc",path:["party","stamina"],delta:before(["party","stamina"])-get(["party","stamina"])}]';
@@ -290,8 +291,8 @@ async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[],
     const source=ts.transpileModule(readFileSync(new URL('../model/updater.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
     const factory=runInNewContext(source+'\ncreateState3Updater',{
         getContext:()=>ctx, latestUserIndex:()=>0, captureContext:async(_ctx:unknown,_target:unknown,task:AgentChatInput)=>{reservations.push(task);return {};}, exposeVariableReads:()=>()=>{}, passageText:(text:string)=>text,
-        compileDefinition,buildUpdateTask,SUBMIT_TOOL:'write',readSettings:()=>({source:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
-        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,createUpdateRetries, needsModel, checkOperands, TOOL_ARGUMENTS_INVALID,
+        compileDefinition,buildUpdateTask,SUBMIT_TOOL:'write',variableModel:async()=>({modelId:(await api?.getStatus?.())?.main.id,label:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
+        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,createUpdateRetries, needsModel, checkOperands, rejectedSubmission, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
         window:{xiaobaixAgent:api??{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
             toolResult:(call:{id:string},value:Json)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify(value)}),dispose(){}})}},
     });
@@ -304,12 +305,242 @@ const response=(calls:{name:string;arguments:string;id?:string}[]):AgentChatResu
 const write=(input:unknown[])=>({name:'write',arguments:JSON.stringify(input.length ? {state:input} : {state:[],noChangeReason:'The party rested without marching.'})});
 const tool={name:'inspect_party',id:'lookup',arguments:'{}'};
 
+// A revised choice cannot inherit a price bound to the first one. Unbound facts
+// stay usable across the same change without another draw or external request.
+test('preparation separates fixed facts from a quote selected using the rejected submission', async () => {
+    const buy = (id:string) => ({action:'buy',params:{id}});
+    for (const partial of [true,false]) {
+        const patch = partial ? {draft:1,targets:[{replace:0}]} : undefined;
+        const answers = () => [response([write([buy('A')])]), response([{name:'write',arguments:JSON.stringify({state:[buy('B')],patch})}])];
+        for (const bound of [true,false]) {
+            const h = await updaterHarness('after',answers());
+            h.bundle.definition.actions.push({ id:'buy',title:'Buy',description:'Buy',stages:['after'],
+                parameters:{type:'object',properties:{id:{type:'string'}},required:['id']}, conversions:[],
+                requires:{op:'ne',args:[{param:['id']},{literal:'A'}]}, effects:[{path:['party','roll'],value:{literal:1}}] });
+            h.bundle.scripts!.prepare = bound
+                ? 'ctx.prepare++; return {price:input[0].params.id === "A" ? 1 : 6};'
+                : 'ctx.prepare++; return {prices:{A:1,B:6}};';
+            h.bundle.scripts!.calculate = '({submission,prepared}) => [{op:"inc",path:["party","stamina"],delta:-(prepared.price ?? prepared.prices[submission[0].params.id])}]';
+            h.setCard(h.bundle);
+            const before = h.saved();
+            const result = await h.updater.update({index:0});
+            assert.equal(h.counters.prepare,1);
+            if (bound) {
+                assert.equal(result.ok,false);
+                assert.equal(result.diagnostics[0].code,'prepared-stale');
+                assert.deepEqual(h.saved(),before);
+            } else {
+                assert.deepEqual(accepted(result).state,{party:{stamina:4,roll:1}});
+            }
+        }
+    }
+    const h = await harness();
+    h.bundle.scripts!.prepare = 'return {last:run.tools.at(-1)?.output ?? null}';
+    h.setCard(h.bundle);
+    const staged = await h.service.stage();
+    assert.ok((await staged.prepare([], 'after')).ok);
+    await staged.extensions.tool('inspect_party',{},'after');
+    const changed = await staged.prepare([], 'after');
+    assert.ok(!changed.ok && changed.diagnostics[0].code === 'prepared-stale');
+});
+
+// A repair can remove a previously valid charge, change the rejected item, and keep
+// an unchecked neighbour. Bad indices must not discard the draft or publish twice.
+test('partial corrections address one rejected draft and publish only the complete repaired batch', async () => {
+    const cost = { op: 'inc', path: ['party', 'stamina'], delta: -1 };
+    const patch = (draft: number, targets: unknown[], state: unknown[], remove: number[] = []) =>
+        response([{ name: 'write', arguments: JSON.stringify({ state, patch: { draft, targets, remove } }) }]);
+    const broken = { ...cost, path: ['party', 'bad'] };
+    const h = await updaterHarness('after', [
+        response([write([cost, broken, {...cost, delta: -2}])]),
+        patch(1, [{replace: 1}], [broken], [0]),
+        patch(1, [{replace: 0}], [cost]),
+        patch(2, [{replace: 0}, {before: 1}], [cost, {...cost, delta: -3}]),
+    ]);
+    const saved = h.counts().saves;
+    const result = accepted(await h.updater.update({stage:'after',index:0}));
+    assert.deepEqual(result.state, {party:{stamina:4,roll:0}});
+    assert.equal(h.tasks.length,4);
+    assert.equal(h.counts().saves, saved + 1);
+    assert.equal(h.saved().records[0].entries.length,1);
+    assert.deepEqual(h.counters,{prepare:1,after:1});
+});
+
+// A replacement or successful deletion retires the former charge, even when
+// the explanation is missing. Reusing its indices would silently charge the player.
+test('a stale patch cannot revive an abandoned update or review', async () => {
+    const cost = { op: 'inc', path: ['party','stamina'], delta: -1 };
+    const broken = { ...cost, path: ['party','bad'] };
+    const submit = (args: object) => response([{ name: 'write', arguments: JSON.stringify(args) }]);
+    for (const reviewing of [false, true]) {
+        const note = reviewing ? { findings: 'Checked.' } : { noChangeReason: 'No charge.' };
+        for (const replacement of [
+            submit({ state: [] }),
+            submit({ state: [], patch: { draft: 1, targets: [], remove: [0, 1] } }),
+            submit({ state: [{ ...cost, delta: 0 }] }),
+            response([{ name: 'write', arguments: '{"state":[' }]),
+        ]) {
+            const h = await updaterHarness('after', [
+                ...(reviewing ? [response([write([])])] : []),
+                submit({ ...note, state: [cost, broken] }), replacement,
+                submit({ ...note, state: [], patch: { draft: 1, targets: [], remove: [1] } }),
+                submit({ ...note, state: [] }),
+            ]);
+            if (reviewing) {accepted(await h.updater.update({ index: 0 }));}
+            const before = h.saved(), saves = h.counts().saves;
+            const review = reviewing ? { request: '', confirm: async () => true } : undefined;
+            const result = accepted(await h.updater.update({ index: 0, review }));
+            assert.deepEqual(result.state, before.state);
+            assert.equal(h.counts().saves, saves + Number(!reviewing));
+            const schema = h.tasks[Number(reviewing) + 2].tools!.find(t => t.function.name === 'write')!.function.parameters;
+            assert.equal(Object.hasOwn(schema.properties as object, 'patch'), false);
+        }
+    }
+});
+
+// A lookup must retain the rejection that motivated it. Only the newest
+// draft can accept edits, even if an intervening response had no draft.
+test('a lookup keeps its correction context without reusing expired draft numbers', async () => {
+    const cost = { op: 'inc', path: ['party','stamina'], delta: -1 };
+    const broken = { ...cost, path: ['party','bad'] };
+    const h = await updaterHarness('after', [
+        response([write([cost, broken])]), response([tool]),
+        response([{ name: 'write', arguments: '{"state":[]}' }]), response([write([broken])]),
+        response([{ name: 'write', arguments: JSON.stringify({ state: [cost], patch: { draft: 2, targets: [{ replace: 0 }] } }) }]),
+    ]);
+    const result = accepted(await h.updater.update({ index: 0 }));
+    assert.deepEqual(result.state, { party: { stamina: 9, roll: 0 } });
+    const afterQuery = h.tasks[2].messages;
+    assert.deepEqual(h.tasks[4].messages.slice(0, -1), [...afterQuery]);
+    const lookup = afterQuery.at(-1);
+    assert.ok(lookup?.role === 'tool');
+    assert.equal(lookup.tool_call_id, tool.id);
+    assert.deepEqual(h.counters, { prepare: 1, after: 1 });
+});
+
+// An unchanged quote must survive reordering JSON keys; exchanging operations
+// changes the selected item and must still stop the transaction.
+test('preparation uses JSON value equality without changing batch order', async () => {
+    const h = await harness();
+    h.bundle.scripts!.prepare = 'ctx.prepare++; return {quote:input[0].params.id};';
+    h.setCard(h.bundle);
+    const run = (await h.service.stage()).extensions;
+    const a = { action: 'buy', params: { id: 'A', count: 1 } };
+    const b = { action: 'buy', params: { id: 'B', count: 1 } };
+    const first = await run.prepare([a,b], 'after');
+    assert.deepEqual(await run.prepare([{ params: { count: 1, id: 'A' }, action: 'buy' },b], 'after'), first);
+    await assert.rejects(run.prepare([b,a], 'after'), { code: 'prepared-stale' });
+    assert.equal(h.counters.prepare, 1);
+});
+
 function offlineApi(toolMode: string, provider = 'openai-compatible', core = agentCore) {
     const settings = agentCore.normalizeAgentSettings({ currentPresetName: 'fixture', presets: { fixture: {
         provider, model: 'fixture', apiKey: 'offline', baseUrl: 'https://offline.invalid', toolMode,
+        ...(provider === 'google-vertex' ? { vertex: { authMode: 'relay' } } : {}),
     } } });
     return createPublicAgentApi({ isEnabled: () => true, loadSettings: () => settings, loadCore: async () => core }).api;
 }
+
+// Only a real proposal settles. Skipping a rule or running one twice silently changes the cost.
+test('review mounts the selected receipt, skips empty writes and commits only the approved preview', async () => {
+    const path = ['party','stamina'];
+    const charge = {op:'inc',path,delta:-1};
+    const report = (findings: string, state: unknown[]) => response([{ name: 'write', arguments: JSON.stringify({ findings, state }) }]);
+    const consistent = 'The full charge is recorded.', unclear = 'The passage does not specify the extra cost.';
+    const missing = 'The extra step cost one stamina and was missed.';
+    const h = await updaterHarness('after', [response([write([charge])]), report(consistent, []), report(unclear, []),
+        response([write([charge])]), report('  ', [charge]), response([tool]), report(missing, [charge])]);
+    h.bundle.scripts!.calculate = '() => [{op:"inc",path:["party","stamina"],delta:-2}]';
+    h.bundle.definition.triggers = [{ id:'clock', description:'One step per batch.', timing:'batch',
+        when:{op:'eq',args:[{get:['party','roll']},{before:['party','roll']}]},
+        effects:[{path:['party','roll'],value:{op:'add',args:[{get:['party','roll']},{literal:1}]}}] }];
+    h.setCard(h.bundle);
+    accepted(await h.updater.update({index:0}));
+    const original=h.saved();
+    assert.deepEqual(original.state,{party:{stamina:7,roll:1}});
+    // A request to check can be mistaken. Only a proposal with its own findings
+    // may reach the player; blank/missing findings must never publish an edit.
+    const shown: string[] = [];
+    const review={request:'Check the charge',confirm:async (_preview: unknown, findings: string) => {shown.push(findings); return true;}};
+    for (const note of [consistent, unclear]) {
+        accepted(await h.updater.update({index:0,review}));
+        assert.equal(shown.at(-1), note);
+        assert.deepEqual(h.saved(),original);
+    }
+    assert.deepEqual(h.counters,{prepare:1,after:1});
+    const ordinary = await harness();
+    ordinary.load(original);
+    const expected = accepted(await ordinary.service.apply([charge], {stage:'after'}));
+    const result=accepted(await h.updater.update({index:0,review}));
+    assert.deepEqual(shown, [consistent, unclear, missing]);
+    assert.deepEqual(result.state, expected.state);
+    assert.deepEqual(result.changes, expected.changes);
+    assert.deepEqual(result.state,{party:{stamina:4,roll:2}});
+    assert.deepEqual(h.counters,{prepare:2,after:2});
+    assert.deepEqual(result.extensions!.calls.map((call: ExtensionTrace) => call.kind), ['tool','prepare','calculate','committed']);
+    assert.equal(h.saved().records[0].entries.length,2);
+    assert.equal('findings' in h.saved().records[0].entries[1],false);
+    for (const task of [h.reservations.at(-1)!,h.tasks.at(-1)!]) {
+        const schema = task.tools!.find(tool => tool.function.name === 'write')!.function.parameters;
+        assert.deepEqual(Object.keys(schema.properties as object), ['findings', 'state']);
+        assert.deepEqual(schema.required, ['findings', 'state']);
+        const data = (name:string) => JSON.parse(task.tools!.find(tool=>tool.function.name===name)!.function.description!.split('\n\n').at(-1)!);
+        const material = data('read_manuscript').review;
+        assert.equal(material.request,review.request);
+        assert.deepEqual(material.entries[0].changes.find((change: {path:string[]})=>change.path.at(-1)==='stamina'),{path,before:10,after:7,removed:false});
+        assert.deepEqual(data('read_writing_guide').state,original.state);
+    }
+});
+
+// A follow-up can touch the same field twice. A partial undo leaves an invisible balance error.
+test('review with a prepared action undoes its own script writes together, even after reload', async () => {
+    const report = response([{name:'write',arguments:JSON.stringify({findings:'A march was missing.', state:march})}]);
+    const h = await updaterHarness('after', [report]);
+    h.bundle.definition.actions[0].stages = ['before','after'];
+    h.bundle.scripts!.committed = 'ctx.after++; if (input.actions.length) for (const delta of [1,2]) await run.apply([{op:"inc",path:["party","stamina"],delta}]);';
+    h.setCard(h.bundle);
+    accepted(await h.service.apply([], {stage:'after',source:'model:after'}));
+    const original = h.saved();
+    const result = accepted(await h.updater.update({index:0,review:{request:'',confirm:async (preview: Success) => {
+        assert.deepEqual(preview.state,{party:{stamina:8,roll:3}});
+        assert.deepEqual(h.saved(),original);
+        return true;
+    }}}));
+    assert.deepEqual(result.state,{party:{stamina:11,roll:3}});
+    assert.equal(h.counters.after,2);
+    h.load(JSON.parse(JSON.stringify(h.saved())));
+    accepted(await h.service.undo());
+    assert.deepEqual(h.saved().state,original.state);
+    assert.deepEqual(h.saved().records,original.records);
+    await assert.rejects(h.service.apply([], {source:'script:committed'}), {code:'source-reserved'});
+});
+
+// A zero-delta action can still own a follow-up. Conversely, a script rejection
+// must never offer a confirmable preview or publish part of the proposal.
+test('a review follows ordinary validation and distinguishes a proposed action from an empty report', async () => {
+    const check = {action:'check',params:{}};
+    const report = response([{name:'write',arguments:JSON.stringify({findings:'A check was missed.',state:[check]})}]);
+    const h = await updaterHarness('after',[report,report]);
+    h.bundle.definition.actions.push({id:'check',title:'Check',description:'Check',stages:['after'],conversions:[],
+        parameters:{type:'object',properties:{}}, requires:{literal:true}, effects:[{path:['party','roll'],value:{literal:0}}]});
+    h.bundle.scripts!.committed = 'if(input.actions.length) return await run.apply([{op:"inc",path:["party","stamina"],delta:-1}]);';
+    h.setCard(h.bundle);
+    accepted(await h.service.apply([],{stage:'after',source:'model:after'}));
+    const approved = accepted(await h.updater.update({index:0,review:{request:'',confirm:async (preview:Success) => {
+        assert.deepEqual(preview.changes,[]);
+        return true;
+    }}}));
+    assert.deepEqual(approved.state,{party:{stamina:9,roll:0}});
+    h.bundle.scripts!.calculate = '() => [{op:"inc",path:["party","stamina"],delta:-20}]';
+    h.setCard(h.bundle);
+    const before = h.saved();
+    const expected = await h.service.apply([check],{stage:'after'});
+    assert.equal(expected.ok,false);
+    const denied = await h.updater.update({index:0,review:{request:'',confirm:async () => assert.fail('invalid proposal')}});
+    assert.equal(denied.ok,false);
+    assert.deepEqual(denied.diagnostics,expected.diagnostics);
+    assert.deepEqual(h.saved(),before);
+});
 
 // Only the corrected batch may change the save. Guessing which earlier
 // edits to keep can corrupt the card's result or buy an unnecessary retry.
@@ -403,6 +634,30 @@ test('both wire modes correct malformed tools and count only actual dispatches',
     assert.equal(sends,6);
 });
 
+// A decoded rejection is editable, never executable. Leaving a malformed item
+// untouched must still fail the complete tool contract before scripts or saving.
+test('a simplified write can repair by index and validates all retained items before one commit', async t => {
+    const cost = {op:'inc',path:['party','stamina'],delta:-1};
+    const submissions = [
+        { state:[cost,{...cost,delta:'-2'},{...cost,reason:5}] },
+        { state:[{...cost,delta:-2}], patch:{draft:1,targets:[{replace:1}]} },
+        { state:[cost], patch:{draft:2,targets:[{replace:2}]} },
+    ];
+    let sends = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        const payload = JSON.stringify({input_json:JSON.stringify(submissions[sends++])});
+        return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:'',
+            tool_calls:[{id:'w',type:'function',function:{name:'write',arguments:payload}}]}}]});
+    });
+    const h = await updaterHarness('after', [], offlineApi('native-simple'));
+    const saved = h.counts().saves;
+    const result = accepted(await h.updater.update({stage:'after',index:0}));
+    assert.deepEqual(result.state,{party:{stamina:6,roll:0}});
+    assert.equal(sends,3);
+    assert.equal(h.counts().saves,saved+1);
+    assert.deepEqual(h.counters,{prepare:1,after:1});
+});
+
 // Real adapter fallbacks must share the model budget, or four attempts can bill eight sends.
 test('host native tool fallback and empty replies share four sends', async () => {
     let sends = 0;
@@ -422,6 +677,64 @@ test('host native tool fallback and empty replies share four sends', async () =>
     const initial = h.saved(), result = await h.updater.update({ stage: 'after', index: 0 });
     assert.equal(sends, 4); assert.equal(result.extensions.modelRequests, sends);
     assert.equal(result.ok, false); assert.deepEqual(h.saved(), initial);
+});
+
+// Transport retries must repeat only the unanswered turn. Replaying a tool or
+// publishing twice would duplicate card effects; an explicit quota error must stop.
+test('public Agent retries the pending turn after a tool and honors quota codes over HTTP 429', async t => {
+    const bodies: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+        bodies.push(await new Request(input, init).text());
+        if (bodies.length === 2) {return Response.json({ error: { message: 'temporary' } }, { status: 503, headers: { 'retry-after-ms': '1' } });}
+        if (bodies.length >= 4) {return Response.json({ error: { code: 'insufficient_user_quota', message: 'account exhausted' } },
+            { status: 429, headers: { 'retry-after-ms': '1' } });}
+        const call = bodies.length === 1 ? tool : write([]);
+        return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
+            tool_calls: [{ id: 'call' + bodies.length, type: 'function', function: { name: call.name, arguments: call.arguments } }] } }] });
+    });
+    const h = await updaterHarness('after', [], offlineApi('native'));
+    const result = accepted(await h.updater.update({ stage: 'after', index: 0 }));
+    assert.equal(bodies.length, 3);
+    assert.deepEqual(JSON.parse(bodies[1]).messages, JSON.parse(bodies[2]).messages);
+    assert.equal(result.extensions!.calls.filter((call: ExtensionTrace) => call.kind === 'tool').length, 1);
+    assert.deepEqual(h.counters, { prepare: 1, after: 1 });
+    const denied = await updaterHarness('after', [], offlineApi('native'));
+    const initial = denied.saved();
+    const failure = await denied.updater.update({ stage: 'after', index: 0 });
+    assert.equal(failure.ok, false);
+    assert.equal(bodies.length, 4);
+    assert.equal(failure.diagnostics[0].cause.code, 'insufficient_user_quota');
+    assert.deepEqual(denied.saved(), initial);
+});
+
+// Provider failures must stop before submission correction: extra requests and
+// publishing an empty settlement would both lose the player's original result.
+test('in-band quota errors and long Vertex cooldowns reach settlement intact on one send', async t => {
+    const quota = { code: 'insufficient_user_quota', message: 'quota unavailable [Q17]' };
+    const busy = { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'busy [Q18]' };
+    let sends = 0, response: Response;
+    t.mock.method(globalThis, 'fetch', async () => {sends++; return response.clone();});
+    for (const [provider, body] of [
+        ['openai-compatible', { error: quota }],
+        ['openai-responses', { status: 'failed', output: [], error: quota }],
+        ['google-vertex', { error: busy }],
+    ] as const) {
+        sends = 0;
+        response = Response.json(body, provider === 'google-vertex' ? { status: 429, headers: { 'Retry-After': '60' } } : {});
+        const h = await updaterHarness('after', [], offlineApi('native', provider));
+        const initial = h.saved();
+        const result = await h.updater.update({ stage: 'after', index: 0 });
+        assert.equal(sends, 1, provider);
+        assert.equal(result.ok, false);
+        const issue = result.diagnostics[0];
+        assert.equal(issue.code, 'model-request');
+        assert.equal(issue.cause.message, body.error.message);
+        if (provider === 'google-vertex') {
+            assert.equal(issue.cause.status, 429);
+            assert.equal(issue.retryAfterMs, 60000);
+        } else {assert.equal(issue.cause.code, quota.code);}
+        assert.deepEqual(h.saved(), initial);
+    }
 });
 
 test('Responses compatibility, rate limiting and empty submissions share four sends', async t => {

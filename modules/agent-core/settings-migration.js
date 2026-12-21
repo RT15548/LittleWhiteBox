@@ -1,7 +1,52 @@
-import { AGENT_SETTINGS_CONFIG_VERSION, DEFAULT_PERMISSION_MODE, normalizeAgentSettings, normalizeAgentPreset, normalizePermissionMode, normalizePresetName } from './config.js';
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode } from './model-fields.js';
+import { normalizeAgentSettings, normalizeAgentPreset, normalizePresetName } from './settings-v8.js';
+import { normalizeWebSettings } from './web/settings.js';
 import { DEFAULT_MODEL_LIST_AUTH } from './model-list-auth.js';
 import { vertexRuntimeFields } from './vertex-config.js';
 import { normalizeApiBaseUrl } from '../../shared/common/openai-url-utils.js';
+
+
+export const AGENT_SETTINGS_CONFIG_VERSION = 9;
+
+// Read legacy feature choices in the host while the original named bindings
+// still exist. No role aliases are kept in the new model catalogue.
+let legacySelections = () => ({});
+export function registerLegacySelections(read) { legacySelections = read; }
+
+export function upgradeAgentSettings(value = {}) {
+    if (value.configVersion === AGENT_SETTINGS_CONFIG_VERSION) return value;
+    if (value.configVersion > AGENT_SETTINGS_CONFIG_VERSION) throw new Error('模型配置版本较新，请更新小白X。');
+    const empty = !value.configVersion && !value.presets && !value.modelConfigs && !value.provider;
+    const flat = !value.configVersion && !value.modelConfigs && (value.presets || value.provider)
+        && !Object.values(value.presets ?? {}).some(preset => preset?.modelConfigs);
+    const old = empty ? value : flat ? upgradeNamedSettings(value) : upgradeToNamed(value);
+    const services = [];
+    const active = new Map();
+    for (const [name, raw] of Object.entries(old.presets ?? {})) {
+        const { provider, baseUrl, apiKey, vertex, modelListAuth, model, contextWindows, ...fields } = normalizeAgentPreset(raw);
+        const id = 's8-' + services.length;
+        // A v8 list was a discovery cache shared by every model at the URL,
+        // not a selection. Migrate only the model configured for this protocol.
+        delete fields.savedModels;
+        const wire = model.trim();
+        const models = wire ? [{ id: id + '-0', model: wire, ...fields, contextWindow: contextWindows[wire] }] : [];
+        services.push({ id, name, provider, baseUrl, apiKey, vertex, modelListAuth, models });
+        if (wire) active.set(name, models[0].id);
+    }
+    const bindings = { delegate: active.get(old.delegatePresetName), logistics: active.get(old.logisticsPresetName) };
+    // Absent = follow main. An explicitly unconfigured or deleted target stays unconfigured.
+    const selections = {};
+    const scopes = { ...old.executionApis, ...legacySelections(), compaction: old.compactionApi };
+    if (!empty) Object.assign(scopes, { assistantDelegate: 'delegate', ebookReview: 'delegate', tavernMaintenance: 'delegate' });
+    for (const [scope, role] of Object.entries(scopes)) {
+        if (role && role !== 'main') selections[scope] = bindings[role] ?? '';
+    }
+    return {
+        configVersion: AGENT_SETTINGS_CONFIG_VERSION, updatedAt: old.updatedAt, workspaceFileName: old.workspaceFileName,
+        services, mainModelId: active.get(old.currentPresetName) ?? '', selections, compactionPercent: old.compactionPercent,
+        ...normalizeWebSettings(old),
+    };
+}
 
 export const ASSISTANT_PERMISSION_KEY = 'permissionMode';
 
@@ -52,8 +97,8 @@ function upgradeSettingsV1(value) {
 // Settings v1/v2 persisted native discovery defaults. Reset those existing
 // presets once at the read/import boundary; v3 keeps subsequent manual choices.
 // Remove with v1/v2 import support. No credentials or generation fields change.
-export function upgradeAgentSettings(value = {}) {
-    if (value.configVersion === AGENT_SETTINGS_CONFIG_VERSION) return value;
+function upgradeToNamed(value) {
+    if (value.configVersion === 8) return upgradeNamedSettings(value);
     // v6 already persisted named bindings. v7 also persisted independent forms.
     // Remove these readers when settings from these releases are no longer accepted.
     if (value.configVersion === 6) return upgradeNamedSettings(value);
@@ -77,6 +122,10 @@ export function upgradeAgentSettings(value = {}) {
 // the requested name to reject a missing binding before making a paid call.
 function upgradeNamedSettings(value) {
     const settings = normalizeAgentSettings(value);
+    if (value.configVersion === 8 && value.presets) {
+        if (!Object.keys(value.presets).length) settings.presets = {};
+        if (!value.currentPresetName) settings.currentPresetName = '';
+    }
     if (value.currentPresetName) settings.currentPresetName = normalizePresetName(value.currentPresetName);
     return settings;
 }
@@ -151,7 +200,7 @@ function upgradeRoleBindingsV5(value) {
 // a disabled gate must not turn into unconfirmed JS execution during upgrade.
 // Remove legacy extraction when these settings files are no longer supported.
 export function readLegacyAssistantPermissionMode(legacy = {}) {
-    if ([5, 6, 7, AGENT_SETTINGS_CONFIG_VERSION].includes(legacy.configVersion)
+    if ([5, 6, 7, 8, AGENT_SETTINGS_CONFIG_VERSION].includes(legacy.configVersion)
         || (legacy.configVersion !== 4 && legacy.jsApiPermission !== 'allow')) return normalizePermissionMode();
     const activeName = normalizePresetName(legacy.currentPresetName);
     const presets = Object.fromEntries(Object.entries(legacy.presets || {}).filter(([, preset]) =>

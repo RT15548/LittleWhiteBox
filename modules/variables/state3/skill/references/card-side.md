@@ -37,7 +37,7 @@ The click journey is: read the current state → await one submission → inspec
 
 `lastResult()` returns the most recent result of `apply`, `undo`, `enable`, a model update or a swipe/deletion restoration, including failures, or `undefined` after it is cleared by a chat change or rewind. Previews never replace it. Check `ok`, `committed` and `receipt` before relying on it. The example uses `receipt.id` (the settlement record's id) and `saved` to remove an outdated retry button when a newer result replaces it; this feedback is kept in the panel, not saved as a gameplay variable.
 
-If the button already settled an event, its prose summary is a recap, not a second model instruction to settle it. Explain that division in the relevant update instructions. Distinct new story events may still affect the same fields.
+Choose [who submits the event](<../SKILL.md#who-submits-an-event-and-what-settles-it>) when wiring the button. A button that calls `apply` can show the returned outcome. A button that sends an ordinary player request leaves that decision to the configured update stage. Sending the same request after a successful `apply` risks charging the player twice.
 
 ## A complete example
 

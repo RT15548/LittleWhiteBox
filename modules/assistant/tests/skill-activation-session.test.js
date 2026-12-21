@@ -1,4 +1,5 @@
-import { currentHistorySummary, rewindUserTurn, isTimelineCompaction } from '../app-src/state/compaction-history.js';
+import { currentCheckpoint, currentHistorySummary, rewindUserTurn, isTimelineCompaction } from '../app-src/state/compaction-history.js';
+import { DELEGATE_RUN } from '../shared/plan-contract.js';
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -56,7 +57,7 @@ for (const failed of [false, true]) test(`confirmed skill receipts survive ${fai
     else await compact;
     const archived = failed ? [] : ['builtin-card-files'];
     if (failed) assert.deepEqual(state.messages, original);
-    else assert.equal(state.messages.length, 3);
+    else assert.deepEqual(state.messages, original.slice(original.findLastIndex(message => message.role === 'user')));
     assert.deepEqual(state.archivedSkillIds, archived);
     assert.deepEqual(loadedSkillIds(state.messages, state.archivedSkillIds), ['builtin-card-files', 'builtin-live-page']);
     await store.persistSession();
@@ -100,6 +101,99 @@ test('cancelled compaction leaves receipts and checkpoint unchanged', async () =
     assert.equal(currentHistorySummary(state), '');
 });
 
+// The summarizer omits all file names and receipt IDs. Only real receipts can restore paid work.
+for (const { mixed, newTurn } of [{ mixed: false }, { mixed: true }, { mixed: true, newTurn: true }]) test(
+    `reopening and rewinding repeated drawing checkpoints, mixed archive: ${mixed}, new turn: ${!!newTurn}`, async () => {
+    const { state, store, compaction } = await harness();
+    const drawing = id => [
+        { role: 'assistant', toolCalls: [{ id, name: DELEGATE_RUN, arguments: '{}' }] },
+        { role: 'tool', toolName: DELEGATE_RUN, toolCallId: id, content: JSON.stringify({
+            images: [{ kind: 'image', name: `${id}.png`, path: `local/images/${id}.png`, blobId: id }],
+            drawingFailures: [{ error: 'workspace_image_save_failed', receiptId: `paid-${id}`, receivedCount: 2 }],
+        }) },
+    ];
+    const adapter = { async chat() { return summaryResult('Artwork reviewed.'); } };
+    const check = (ids, text = currentHistorySummary(state)) => {
+        const handoffs = currentCheckpoint(state).drawingHandoffs;
+        assert.deepEqual(handoffs?.flatMap(item => item.images), ids.map(id => `local/images/${id}.png`));
+        assert.deepEqual(handoffs.flatMap(item => item.drawingFailures.map(f => f.receiptId)), ids.map(id => `paid-${id}`));
+        for (const id of ['first', 'second', 'current']) {
+            for (const fact of [`local/images/${id}.png`, `paid-${id}`]) assert.equal(text.split(fact).length - 1, Number(ids.includes(id)));
+        }
+    };
+    const user = { role: 'user', content: 'Continue.' };
+    state.messages = [{ role: 'user', content: 'Old task.' }, ...drawing('first'),
+        { role: 'assistant', content: 'Old draft. '.repeat(2000) }, ...drawing('second'),
+        { role: 'assistant', content: 'Prior answer. '.repeat(120) }];
+    if (!newTurn) state.messages.push(user);
+    await compaction.ensureContextBudget(adapter);
+    await store.restoreSession();
+    check(['first']);
+    if (newTurn) state.messages.push({ ...user, compactionEpoch: state.compactions.length });
+    if (mixed) state.messages.push(...drawing('current'), { role: 'assistant', content: 'New work. '.repeat(2100) });
+    const next = await compaction.ensureContextBudget(adapter, undefined, { manual: !mixed });
+    await store.restoreSession();
+    assert.equal(state.compactions.length, 2);
+    const live = newTurn ? ['second'] : ['first', 'second'];
+    if (mixed) live.push('current');
+    check(live, next[0].content);
+    const saved = structuredClone(state);
+    for (const keepUser of [false, true]) {
+        Object.assign(state, rewindUserTurn(saved, 0, keepUser));
+        assert.equal((await store.persistSession()).ok, true);
+        await store.restoreSession();
+        check(['first', 'second']);
+        assert.deepEqual(state.messages.map(m => m.content), keepUser ? [user.content] : []);
+    }
+    state.messages.push(...drawing('current'), { role: 'assistant', content: 'Rerolled. '.repeat(2100) });
+    await compaction.ensureContextBudget(adapter);
+    await store.restoreSession();
+    check(['first', 'second', 'current']);
+    Object.assign(state, rewindUserTurn(state, 0, true));
+    check(['first', 'second']);
+});
+
+// A model can omit both the recovery ID and destination. Only a real save receipt closes a failed batch.
+for (const separate of [false, true]) test(`a parent save replaces only its matching drawing failure, earlier checkpoint: ${separate}`, async () => {
+    const { state, store, compaction } = await harness();
+    const adapter = { async chat() { return summaryResult('Reviewed.'); } };
+    const pending = ['one', 'two'].map(receiptId => ({ receiptId, receivedCount: 1, error: 'workspace_image_save_failed' }));
+    const file = { kind: 'image', name: 'done.png', path: 'local/art/done.png', blobId: 'saved' };
+    const large = { role: 'assistant', content: 'Draft. '.repeat(3200) };
+    const user = { role: 'user', content: 'Continue.' };
+    state.messages = [{ role: 'user', content: 'Earlier.' },
+        { role: 'assistant', toolCalls: [{ id: 'draw', name: DELEGATE_RUN, arguments: '{}' }] },
+        { role: 'tool', toolName: DELEGATE_RUN, toolCallId: 'draw', content: JSON.stringify({ drawingFailures: pending }) }, large, user];
+    if (separate) {
+        await compaction.ensureContextBudget(adapter);
+        await store.restoreSession();
+    }
+    const name = 'SaveDrawImages';
+    state.messages.push({ role: 'assistant', toolCalls: pending.map(({ receiptId: id }) => ({ id, name, arguments: JSON.stringify({ receiptId: id }) })) },
+        { role: 'tool', toolName: name, toolCallId: 'two', content: JSON.stringify({ ok: false, error: 'workspace_image_save_failed' }) },
+        { role: 'tool', toolName: name, toolCallId: 'one', content: JSON.stringify({ ok: !separate, images: [file] }) });
+    if (separate) {
+        const text = currentHistorySummary(state);
+        assert.ok(text.includes('"two"') && !text.includes('"one"'));
+        assert.ok(!text.includes(file.path), 'The retained receipt still supplies the path');
+    }
+    state.messages.push({ ...large });
+    for (let round = 0; round < 2; round++) {
+        const next = await compaction.ensureContextBudget(adapter);
+        await store.restoreSession();
+        for (const text of [next[0].content, currentHistorySummary(state)]) {
+            assert.equal(text.split(file.path).length - 1, 1);
+            assert.ok(text.includes('"two"') && !text.includes('"one"'));
+        }
+        if (!round) state.messages.push({ ...large });
+    }
+    for (const keep of [true, false]) {
+        const old = currentHistorySummary(rewindUserTurn(state, 0, keep));
+        assert.ok(old.includes('"one"') && old.includes('"two"'));
+        assert.ok(!old.includes(file.path));
+    }
+});
+
 // Restart and discard only this run's memory/skill receipts; losing earlier turns is irreversible.
 for (const keepUser of [false, true]) test('rewind mixed and repeated checkpoints after reopening, keep user: ' + keepUser, async () => {
     const { state, store, compaction } = await harness();
@@ -114,9 +208,11 @@ for (const keepUser of [false, true]) test('rewind mixed and repeated checkpoint
     } };
     await compaction.ensureContextBudget(adapter);
     await store.restoreSession();
-    assert.equal(currentHistorySummary(state), 'harbor');
+    assert.equal(currentHistorySummary(state), 'harbor green ferryman');
+    const earlierUser = state.messages.findIndex(message => message.role === 'user');
+    assert.equal(currentHistorySummary(rewindUserTurn(state, earlierUser, false)), 'harbor');
     assert.deepEqual(state.messages.filter(m => m.role === 'tool').map(m => m.toolCallId), ['old', 'new']);
-    state.messages.push({ role: 'assistant', content: 'island-draft '.repeat(500), compactionEpoch: 1 });
+    state.messages.push({ role: 'assistant', content: 'island-draft '.repeat(1800), compactionEpoch: 1 });
     await compaction.ensureContextBudget(adapter);
     // The current request guides the handoff, without leaking into memory restored by a reroll.
     assert.ok(sources.some(source => source.includes(current.content)));

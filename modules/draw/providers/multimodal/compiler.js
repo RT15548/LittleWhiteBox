@@ -2,7 +2,7 @@ import references from '../../shared/reference-image-contract.cjs';
 import { characterReferenceFiles } from '../../shared/character-reference.js';
 import protocol from '../../shared/multimodal-image-protocol.cjs';
 import { MediaApiError } from '../../../../shared/media-api.js';
-import { activeStyleFiles, getActiveParamsPreset, getEffectiveParams, providerDefinition, validateParams, isSupportedSize, validateOpenAiImageApi } from './settings-model.js';
+import { activeStyleFiles, getActiveParamsPreset, getEffectiveParams, providerDefinition, validateParams, isSupportedSize, validateImageApi } from './settings-model.js';
 import { MULTIMODAL_COPY as COPY } from './copy.js';
 import { formatOpenAiImageError } from './openai-image-errors.js';
 import { assembleNaturalPrompt } from './prompt-assembly.js';
@@ -80,7 +80,7 @@ export function createPromptRecipe(settings, positivePrefix) {
 export function createGenerationRecipe(provider, settings, overrides = {}) {
     return {
         apiBaseUrl: settings.apiBaseUrl, apiKey: settings.apiKey, timeout: settings.timeout, delayMs: 1,
-        ...(provider === 'openai' ? validateOpenAiImageApi(settings) : {}),
+        ...validateImageApi(provider, settings),
         params: getEffectiveParams(provider, settings, overrides.params || overrides.paramsOverride || {}),
         referenceImages: references.validateReferenceImages(overrides.referenceImages),
         ...createPromptRecipe(settings, overrides.positivePrefix),
@@ -103,7 +103,7 @@ export function compileMultimodalBatch(provider, scenePlan, recipe) {
     if (!Array.isArray(tasks) || !tasks.length) throw new TypeError(COPY.invalidParameter('scenePlan'));
     if (!Number.isFinite(recipe.timeout) || recipe.timeout <= 0) throw new TypeError(COPY.invalidParameter('timeout'));
     const params = validateParams(provider, recipe.params);
-    const context = { url: recipe.apiBaseUrl, key: recipe.apiKey, ...(provider === 'openai' ? validateOpenAiImageApi(recipe) : {}) };
+    const context = { url: recipe.apiBaseUrl, key: recipe.apiKey, ...validateImageApi(provider, recipe) };
     const bindings = new Map(recipe.characterReferences?.map(ref => [ref.id, ref]));
     const artifacts = tasks.map(task => {
         const referenceImages = task.referenceImages ?? recipe.referenceImages ?? [];

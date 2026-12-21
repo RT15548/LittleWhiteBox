@@ -1,4 +1,4 @@
-import { createDreamLettering } from './inscription.js';
+import { chooseDreamInscription } from './inscription.js';
 import { GLSL_COMMON, FULL_VS, SKY_FS, BG_FS, DUST_VS, DUST_FS, BUB_VS, BUB_FS, PERSON_VS, PERSON_FS, LENS_FS } from './shaders.js';
 
 const CELL_W = 288, CELL_H = 120, COLS = 4, ROWS = 4;
@@ -6,8 +6,7 @@ const MIN_INSCRIPTION = 30, MAX_INSCRIPTION = 48, INSCRIPTION_WIDTH = CELL_W * .
 // The membrane maps one atlas cell across 1.76 projected radii.
 const FONT_SCALE = 1.76 / CELL_W;
 const fontFor = span => Math.min(MAX_INSCRIPTION, Math.floor(MAX_INSCRIPTION * INSCRIPTION_WIDTH / span));
-export const DREAM_MIN_FONT_PX = 11;
-export const DREAM_MIN_TEXT_RADIUS = DREAM_MIN_FONT_PX / (MAX_INSCRIPTION * FONT_SCALE);
+export const DREAM_MIN_TEXT_RADIUS = Math.ceil(12 / (MIN_INSCRIPTION * FONT_SCALE));
 export const DREAM_HIT_LIMIT = COLS * ROWS;
 export const DREAM_DRAW_LIMIT = 160;
 const LIGHT = [0, .12, 0];
@@ -96,8 +95,7 @@ export function createDreamGpu(canvas) {
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         const written = Array(DREAM_HIT_LIMIT).fill('');
-        const fontSizes = new Float32Array(DREAM_HIT_LIMIT);
-        const lettering = createDreamLettering(value => !!layout(value));
+        const inscription = caption => chooseDreamInscription(caption, value => !!layout(value));
         const silhouette = texture();
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, drawObserver());
@@ -123,21 +121,17 @@ export function createDreamGpu(canvas) {
             const font = fontFor(best.width);
             return font >= MIN_INSCRIPTION ? { lines: best.lines, font } : null;
         }
-        function write(cell, text, radius) {
-            const scale = radius * FONT_SCALE;
-            if (!text || scale * MAX_INSCRIPTION <= DREAM_MIN_FONT_PX) return 0;
-            if (written[cell] === text) return fontSizes[cell] * scale;
+        function write(cell, text) {
+            if (written[cell] === text) return;
             written[cell] = text;
             g.clearRect(0, 0, CELL_W, CELL_H);
             const { lines, font } = layout(text);
-            fontSizes[cell] = font;
             setFont(font);
             lines.forEach((line, i) => g.fillText(line, CELL_W / 2, CELL_H / 2 + (i - (lines.length - 1) / 2) * (font + 5)));
             setFont(MAX_INSCRIPTION);
             bindTexture(atlas);
             gl.texSubImage2D(gl.TEXTURE_2D, 0, (cell % COLS) * CELL_W, Math.floor(cell / COLS) * CELL_H, gl.RGBA, gl.UNSIGNED_BYTE, glyph);
             atlasDirty = true;
-            return font * scale;
         }
         function draw({ basis, length, scale, time, feet, visible, focus, dim, presence }) {
             if (atlasDirty) {
@@ -231,7 +225,7 @@ export function createDreamGpu(canvas) {
             use(lens);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
         }
-        return { draw, write, lettering, dispose };
+        return { draw, write, inscription, dispose };
     } catch (error) {
         dispose();
         throw error;

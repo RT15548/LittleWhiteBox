@@ -1,3 +1,4 @@
+import { modelInputLimit } from '../../../agent-core/model-fields.js';
 import * as contextTokens from '../../../agent-core/runtime/context-tokens.js';
 import type { XbTavernContext, XbTavernMessage } from '../../shared/message-assembler';
 import type { TavernAssistantPreset } from '../../shared/assistant-presets';
@@ -62,8 +63,9 @@ export interface EnsureTavernAssistantChatBudgetInput {
     onCompactionUnable?: (snapshot: XbTavernAssistantChatCompactionSnapshot) => void;
 }
 
-export const TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS = 258000;
-export const TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS = 228000;
+export function assistantChatInputLimit(config: Record<string, unknown>): number {
+    return modelInputLimit(resolveXbTavernProviderConfig(config, { role: 'delegate' }));
+}
 export const TAVERN_ASSISTANT_CHAT_DEFAULT_PRESERVED_TURNS = 2;
 export const TAVERN_ASSISTANT_CHAT_MIN_PRESERVED_TURNS = 1;
 
@@ -288,8 +290,9 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
         history,
         signal: input.signal,
     });
-    let currentTokens = initialContext.tokens;
-    if (currentTokens <= TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS) {
+    const limit = assistantChatInputLimit(input.agentConfig);
+    const currentTokens = initialContext.tokens;
+    if (currentTokens <= limit) {
         return { compacted: false, canProceed: true, currentTokens, history, messages: initialContext.messages, removedOrders: [] };
     }
     const fixedContext = await estimateAssistantChatContext({
@@ -307,7 +310,7 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
         currentTokens,
         fixedTokens,
         historyTokens,
-        triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
+        triggerTokens: limit,
         status: '正在释放较早助手对话，只保留最近聊天上下文...',
     });
     const turns = splitTavernAssistantChatMessagesIntoTurns(history);
@@ -316,10 +319,6 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
         Math.min(TAVERN_ASSISTANT_CHAT_MIN_PRESERVED_TURNS, turns.length),
         0,
     ])];
-    let hardLimitFallback = currentTokens <= TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS
-        ? { history, messages: initialContext.messages, currentTokens, preservedTurns: turns.length }
-        : null;
-
     for (const preservedTurns of preservedCandidates) {
         throwIfAssistantChatAborted(input.signal);
         const candidateHistory = preservedTurns > 0 ? turns.slice(-preservedTurns).flat() : [];
@@ -327,7 +326,7 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
             currentTokens,
             fixedTokens,
             historyTokens: Math.max(0, currentTokens - fixedTokens),
-            triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
+            triggerTokens: limit,
             preservedTurns,
             status: preservedTurns > 0
                 ? `正在验证只保留最近 ${preservedTurns} 轮助手对话是否可用...`
@@ -343,21 +342,21 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
             signal: input.signal,
         });
         const nextTokens = candidateContext.tokens;
-        const status = nextTokens <= TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS
+        const status = nextTokens <= limit
             ? (preservedTurns > 0
                 ? `已确认只保留最近 ${preservedTurns} 轮助手对话。`
                 : '已确认清除较早助手对话后可继续。')
-            : `候选上下文仍高于自动目标（${nextTokens} / ${TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS}）。`;
+            : `保留的对话仍超过输入上限（${nextTokens} / ${limit}）。`;
         input.onCompactionProgress?.({
             currentTokens: nextTokens,
             fixedTokens,
             historyTokens: Math.max(0, nextTokens - fixedTokens),
             yieldTokens: nextTokens,
-            triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
+            triggerTokens: limit,
             preservedTurns,
             status,
         });
-        if (nextTokens <= TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS) {
+        if (nextTokens <= limit) {
             const keptOrders = new Set(candidateHistory.map((message) => message.order));
             const removedOrders = history.filter((message) => !keptOrders.has(message.order)).map((message) => message.order);
             input.onCompactionComplete?.({
@@ -365,7 +364,7 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
                 fixedTokens,
                 historyTokens: Math.max(0, nextTokens - fixedTokens),
                 yieldTokens: nextTokens,
-                triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
+                triggerTokens: limit,
                 preservedTurns,
                 status,
             });
@@ -379,59 +378,14 @@ export async function ensureTavernAssistantChatBudget(input: EnsureTavernAssista
                 preservedTurns,
             };
         }
-        if (!hardLimitFallback && nextTokens <= TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS) {
-            hardLimitFallback = {
-                history: candidateHistory,
-                messages: candidateContext.messages,
-                currentTokens: nextTokens,
-                preservedTurns,
-            };
-        }
-    }
-
-    if (hardLimitFallback) {
-        const keptOrders = new Set(hardLimitFallback.history.map((message) => message.order));
-        const removedOrders = history.filter((message) => !keptOrders.has(message.order)).map((message) => message.order);
-        const status = removedOrders.length
-            ? `已收缩到最大上下文上限内（${hardLimitFallback.currentTokens} / ${TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS}）。`
-            : `当前上下文高于自动目标，但仍在最大上限内（${hardLimitFallback.currentTokens} / ${TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS}），保留原历史。`;
-        if (removedOrders.length) {
-            input.onCompactionComplete?.({
-                currentTokens: hardLimitFallback.currentTokens,
-                fixedTokens,
-                historyTokens: Math.max(0, hardLimitFallback.currentTokens - fixedTokens),
-                yieldTokens: hardLimitFallback.currentTokens,
-                triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
-                preservedTurns: hardLimitFallback.preservedTurns,
-                status,
-            });
-        } else {
-            input.onCompactionUnable?.({
-                currentTokens: hardLimitFallback.currentTokens,
-                fixedTokens,
-                historyTokens: Math.max(0, hardLimitFallback.currentTokens - fixedTokens),
-                yieldTokens: hardLimitFallback.currentTokens,
-                triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
-                status,
-            });
-        }
-        return {
-            compacted: removedOrders.length > 0,
-            canProceed: true,
-            currentTokens: hardLimitFallback.currentTokens,
-            history: hardLimitFallback.history,
-            messages: hardLimitFallback.messages,
-            removedOrders,
-            preservedTurns: hardLimitFallback.preservedTurns,
-        };
     }
 
     input.onCompactionUnable?.({
         currentTokens,
         fixedTokens,
         historyTokens: Math.max(0, currentTokens - fixedTokens),
-        triggerTokens: TAVERN_ASSISTANT_CHAT_SUMMARY_TRIGGER_TOKENS,
-        status: `即使清空较早助手对话仍超过最大上下文（${TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS}），未删除任何历史。`,
+        triggerTokens: limit,
+        status: `即使清空较早助手对话仍超过最大上下文（${limit}），未删除任何历史。`,
     });
     return { compacted: false, canProceed: false, currentTokens, history, messages: initialContext.messages, removedOrders: [] };
 }

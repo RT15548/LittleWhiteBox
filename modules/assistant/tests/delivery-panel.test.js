@@ -1,7 +1,8 @@
+import { installSelectValue } from '../../agent-core/tests/helpers/select-value.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
-import { installSelectValue } from '../../agent-core/tests/helpers/select-value.js';
+import { normalizeAgentConfig } from '../../agent-core/config.js';
 import { bindDeliveryPanel } from '../plugins/delivery/panel.js';
 import { DEFAULT_REQUIREMENTS } from '../plugins/delivery/protocol.js';
 import { bindSettingsMenu } from '../app-src/ui/settings-menu.js';
@@ -71,23 +72,34 @@ test('unreadable preferences leave the shell available and require explicit rese
     assert.deepEqual(persisted, { enabled: false, requirements: DEFAULT_REQUIREMENTS });
 });
 
-test('choosing unconfigured logistics opens its API editor immediately; follow-main keeps the logistics settings', t => {
-    const { root, bindPage, get, openSettings, event, openApi } = mount({ load: () => ({}), save: assert.fail });
-    installSelectValue(t, root.ownerDocument.defaultView);
-    let choice = 'main', configured = false, opens = 0;
-    bindCompactionPanel(root, { bindPage, getConfig: () => ({ currentPresetName: 'Main',
-        logisticsPresetName: configured ? 'Cheap' : '', presets: { Main: { model: 'Main' }, Cheap: { model: 'Cheap' } } }),
-        getChoice: () => choice, choose(role) { choice = role; }, openApi(role) { assert.equal(role, 'logistics'); opens++; openApi(); } });
-    openSettings();
-    get('#xb-assistant-compaction-summary').click();
+// Opening management must not commit a selection or silently change the billing target.
+test('compression can open management, pin a smaller model, then resume following main', t => {
+    const { root, get, openApi } = mount({ load: () => ({}), save: assert.fail });
+    const doc = root.ownerDocument;
+    installSelectValue(t, doc.defaultView);
+    const create = doc.createElement.bind(doc);
+    doc.createElement = tag => {
+        const el = create(tag);
+        if (tag === 'dialog') Object.assign(el, { showModal() {}, close: () => el.remove() });
+        return el;
+    };
+    const config = normalizeAgentConfig({ currentPresetName: 'Main', presets: {
+        Main: { model: 'Main' }, Cheap: { model: 'Cheap', contextWindows: { Cheap: 64000 } },
+    } });
+    const changes = [];
+    const panel = bindCompactionPanel(root, { disabled: () => false, getConfig: () => config,
+        choose({ selection }) { changes.push(selection); }, openApi });
+    panel.refresh();
     const select = get('#xb-assistant-compaction-api');
-    select.value = 'logistics'; select.dispatchEvent(event('change'));
-    assert.equal(choice, 'logistics'); assert.equal(opens, 1);
-    assert.equal(get('#xb-assistant-api-popover').hidden, false);
-    configured = true;
-    get('#xb-assistant-api-close').click(); get('#xb-assistant-compaction-summary').click();
-    select.value = 'main'; select.dispatchEvent(event('change'));
-    assert.equal(choice, 'main'); assert.equal(opens, 1);
-    get('[data-compaction-back]').click(); get('#xb-assistant-settings-close').click();
-    assert.ok(get('#xb-assistant-settings-menu').hidden);
+    select.click();
+    doc.querySelector('dialog > button').click();
+    assert.deepEqual(changes, []);
+    get('#xb-assistant-api-close').click();
+    select.click();
+    doc.querySelectorAll('dialog [aria-pressed]')[2].click();
+    config.selections.compaction = config.services[1].models[0].id;
+    panel.refresh();
+    select.click();
+    doc.querySelector('dialog [aria-pressed]').click();
+    assert.deepEqual(changes, [{ scope: 'compaction', modelId: config.selections.compaction }, { scope: 'compaction', modelId: null }]);
 });

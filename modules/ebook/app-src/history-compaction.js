@@ -1,8 +1,7 @@
 import { resolveConversationTokens } from '../../agent-core/runtime/context-tokens.js';
 import { resetMessageWindow } from '../../agent-core/ui/message-windowing.js';
+import { modelInputLimit } from '../../agent-core/model-fields.js';
 
-export const EBOOK_MAX_CONTEXT_TOKENS = 188000;
-export const EBOOK_SUMMARY_TRIGGER_TOKENS = 158000;
 export const EBOOK_DEFAULT_PRESERVED_TURNS = 2;
 export const EBOOK_MIN_PRESERVED_TURNS = 1;
 
@@ -40,139 +39,67 @@ export function createEbookHistoryCompactionController(deps = {}) {
         render = () => {},
         persistConversation = () => {},
         showToast = () => {},
-        getActiveProviderConfig = () => ({}),
-        buildProviderMessages = () => [],
-        getToolDefinitions = () => [],
         countTokens = resolveConversationTokens,
         onCompactionStart = () => {},
         onCompactionProgress = () => {},
         onCompactionComplete = () => {},
         onCompactionUnable = () => {},
-        summaryTriggerTokens = EBOOK_SUMMARY_TRIGGER_TOKENS,
         defaultPreservedTurns = EBOOK_DEFAULT_PRESERVED_TURNS,
         minPreservedTurns = EBOOK_MIN_PRESERVED_TURNS,
     } = deps;
-
-    async function countContext(signal, buildMessages = buildProviderMessages) {
-        throwIfAborted(signal);
-        const providerConfig = getActiveProviderConfig();
-        const toolDefinitions = getToolDefinitions();
-        const messages = await buildMessages();
-        const measurement = await countTokens({
-            messages,
-            tools: Array.isArray(toolDefinitions) ? toolDefinitions : [],
-            providerConfig,
-            signal,
-        });
-        throwIfAborted(signal);
-        return { messages, ...measurement };
-    }
-
-    function getActiveContextMessages() {
-        const turns = splitEbookMessagesIntoTurns(state.messages);
-        const archivedCount = Math.min(state.archivedTurnCount, turns.length);
-        return turns.slice(archivedCount).flat();
-    }
-
-    function pruneArchivedTurnsFromState() {
-        const turns = splitEbookMessagesIntoTurns(state.messages);
-        const archivedCount = Math.min(state.archivedTurnCount, turns.length);
-        if (archivedCount <= 0) return false;
-        state.messages = turns.slice(archivedCount).flat();
-        state.archivedTurnCount = 0;
-        state.historySummary = '';
-        resetMessageWindow(state);
-        return true;
-    }
 
     function resetCompactionState() {
         state.archivedTurnCount = 0;
         state.historySummary = '';
     }
 
-    async function ensureContextBudget(_adapter, signal, buildMessages = buildProviderMessages) {
-        let context = await countContext(signal, buildMessages);
-        const initialTokens = context.tokens;
-        if (initialTokens <= summaryTriggerTokens) {
-            return context;
-        }
-        throwIfAborted(signal);
-        onCompactionStart({
-            currentTokens: initialTokens,
-            triggerTokens: summaryTriggerTokens,
-            status: '正在释放较早对话，只保留最近创作上下文...',
-        });
-
-        for (const preservedTurns of [defaultPreservedTurns, minPreservedTurns]) {
-            const turns = splitEbookMessagesIntoTurns(state.messages);
-            const desiredArchivedTurnCount = Math.max(
-                state.archivedTurnCount,
-                turns.length - Math.min(preservedTurns, turns.length),
-            );
-            if (desiredArchivedTurnCount > state.archivedTurnCount) {
-                throwIfAborted(signal);
-                const previousStatus = state.status;
-                state.status = '正在释放较早对话...';
-                onCompactionProgress({
-                    currentTokens: initialTokens,
-                    triggerTokens: summaryTriggerTokens,
-                    status: `正在只保留最近 ${preservedTurns} 轮创作上下文...`,
-                });
-                render();
-                try {
-                    throwIfAborted(signal);
-                    state.archivedTurnCount = desiredArchivedTurnCount;
-                    pruneArchivedTurnsFromState();
-                    await persistConversation();
-                } catch (error) {
-                    state.status = previousStatus || '就绪';
-                    render();
-                    throw error;
-                }
-                state.status = previousStatus || '就绪';
-                render();
-                throwIfAborted(signal);
-                context = await countContext(signal, buildMessages);
-            }
-
-            const currentTokens = context.tokens;
+    async function ensureContextBudget(providerConfig, signal, buildMessages, tools) {
+        const triggerTokens = modelInputLimit(providerConfig);
+        async function measure(history) {
             throwIfAborted(signal);
-            onCompactionProgress({
-                currentTokens: initialTokens,
-                yieldTokens: currentTokens,
-                triggerTokens: summaryTriggerTokens,
-                status: currentTokens <= summaryTriggerTokens
-                    ? `已只保留最近 ${preservedTurns} 轮创作上下文。`
-                    : '最近创作上下文仍然过长，继续收缩...',
-            });
-            if (currentTokens <= summaryTriggerTokens) {
-                showToast(`已释放较早对话，只保留最近 ${preservedTurns} 轮。`);
-                onCompactionComplete({
-                    currentTokens: initialTokens,
-                    yieldTokens: currentTokens,
-                    triggerTokens: summaryTriggerTokens,
-                    status: `已只保留最近 ${preservedTurns} 轮创作上下文。`,
-                });
-                render();
-                return context;
+            const messages = await buildMessages(history);
+            const measurement = await countTokens({ messages, tools, providerConfig, signal });
+            throwIfAborted(signal);
+            return { messages, ...measurement };
+        }
+        const initial = await measure(state.messages);
+        if (initial.tokens <= triggerTokens) return initial;
+
+        const progress = { currentTokens: initial.tokens, triggerTokens };
+        onCompactionStart({ ...progress, status: '正在检查最近的创作上下文…' });
+        const turns = splitEbookMessagesIntoTurns(state.messages);
+        for (const preservedTurns of [defaultPreservedTurns, minPreservedTurns]) {
+            if (turns.length <= preservedTurns) continue;
+            onCompactionProgress({ ...progress, status: `正在检查最近 ${preservedTurns} 轮创作上下文…` });
+            render();
+            const history = turns.slice(-preservedTurns).flat();
+            const candidate = await measure(history);
+            if (candidate.tokens > triggerTokens) continue;
+
+            // Only commit a candidate that fits; failed counts must leave the book intact.
+            const previous = state.messages;
+            state.messages = history;
+            try {
+                const saved = await persistConversation();
+                if (saved?.ok === false) throw new Error(saved.error);
+            } catch (error) {
+                state.messages = previous;
+                throw error;
             }
+            resetCompactionState();
+            resetMessageWindow(state);
+            const status = `已释放较早对话，只保留最近 ${preservedTurns} 轮。`;
+            showToast(status);
+            onCompactionComplete({ ...progress, yieldTokens: candidate.tokens, status });
+            render();
+            return candidate;
         }
 
-        showToast('当前这一轮上下文本身已经过长，请结束、拆分任务或重新开始。');
-        onCompactionUnable({
-            currentTokens: initialTokens,
-            triggerTokens: summaryTriggerTokens,
-            status: '当前这一轮过长，无法继续自动收缩。',
-        });
+        const status = '当前这一轮超过模型的可用输入上限，已保留历史。请拆分任务或更换模型。';
+        onCompactionUnable({ ...progress, status });
         render();
-        return context;
+        throw new Error(status);
     }
 
-    return {
-        ensureContextBudget,
-        countContext,
-        getActiveContextMessages,
-        pruneArchivedTurnsFromState,
-        resetCompactionState,
-    };
+    return { ensureContextBudget, resetCompactionState };
 }

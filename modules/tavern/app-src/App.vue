@@ -133,8 +133,9 @@ import {
 import {
     estimateTavernAssistantChatContext,
     ensureTavernAssistantChatBudget,
-    TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS,
+    assistantChatInputLimit,
 } from './runtime/assistant-chat-context';
+import { assertXbTavernProviderReady } from './runtime/provider';
 import {
     describeAcceptedStateRollbackImpact,
     isAcceptedRollbackInProgress,
@@ -1377,14 +1378,15 @@ const runtimeActionCheckSignature = computed(() => runtimeActionCheckEvents.valu
         event.success ? 1 : 0,
     ].join(':'))
     .join('|'));
-const assistantChatContextLabel = computed(() => assistantChatBudgetPending.value
-    ? `… / ${Math.round(TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS / 1000)}k`
-    : assistantChatBudgetTokens.value === null
-        ? `— / ${Math.round(TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS / 1000)}k`
-        : `${Math.round(assistantChatBudgetTokens.value / 1000)}k / ${Math.round(TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS / 1000)}k`);
+const assistantChatLimit = computed(() => assistantChatInputLimit(agentConfig.value));
+const assistantChatContextLabel = computed(() => {
+    const used = assistantChatBudgetPending.value ? '…' : assistantChatBudgetTokens.value === null
+        ? '—' : `${Math.round(assistantChatBudgetTokens.value / 1000)}k`;
+    return `${used} / ${Math.round(assistantChatLimit.value / 1000)}k`;
+});
 const assistantChatContextUsage = computed(() => assistantChatBudgetTokens.value === null
     ? null
-    : Math.max(0, Math.min(1, assistantChatBudgetTokens.value / TAVERN_ASSISTANT_CHAT_MAX_CONTEXT_TOKENS)));
+    : Math.max(0, Math.min(1, assistantChatBudgetTokens.value / Math.max(1, assistantChatLimit.value))));
 const canClearAssistantChat = computed(() => (
     (managerChatItems.value.length > 0 || managerChatHasMore.value)
     && !isManagerAssistantRunning.value
@@ -4597,6 +4599,8 @@ async function runManagerQuestion(
         && selectedSessionId.value === managerSessionId
     );
     try {
+        const requestConfig = agentConfig.value;
+        assertXbTavernProviderReady(requestConfig, { role: 'delegate' });
         const [writeContext, storedSession] = await Promise.all([
             prepareXbTavernAssistantChatWriteContext(managerSessionId),
             getTavernSession(managerSessionId),
@@ -4627,7 +4631,7 @@ async function runManagerQuestion(
         }
         const budget = await ensureTavernAssistantChatBudget({
             sessionId: managerSessionId,
-            agentConfig: agentConfig.value,
+            agentConfig: requestConfig,
             assistantPreset: activeAssistantPreset.value,
             contextSnapshot: managerContextSnapshot,
             question,
@@ -4690,7 +4694,7 @@ async function runManagerQuestion(
             assistantChatBudgetPending.value = false;
         }
         if (!budget.canProceed) {
-            throw new Error('助手上下文超过 258k，当前请求没有发送。');
+            throw new Error('助手上下文超过当前模型的可用输入上限，当前请求没有发送。');
         }
         const compactedOrders = budget.removedOrders || [];
         if (replaceOrders.length) {
@@ -4719,7 +4723,7 @@ async function runManagerQuestion(
         liveRun = managerAssistantLiveController.startRun(managerSessionId);
         const result = await runXbTavernAssistantChat({
             sessionId: managerSessionId,
-            agentConfig: agentConfig.value,
+            agentConfig: requestConfig,
             assistantPreset: activeAssistantPreset.value,
             contextSnapshot: managerContextSnapshot,
             question,

@@ -78,14 +78,14 @@ function json(value, status = 200) {
     return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-test('sessions snapshot shared settings once, resolve explicit roles and lazily reuse adapters/core', async () => {
+test('sessions snapshot shared settings once, resolve explicit models and lazily reuse adapters/core', async () => {
     const saved = settings();
     const h = harness({ settings: saved });
     const session = await h.api.openSession();
     assert.equal(h.settingsReads(), 1);
     assert.equal(h.coreLoads(), 0);
-    saved.presets.main.model = 'changed-after-open';
-    saved.presets.main.reasoning.output = 'show';
+    saved.services[0].models[0].model = 'changed-after-open';
+    saved.services[0].models[0].reasoning.output = 'show';
     await session.chat(input());
     await session.chat(input());
     assert.equal(h.settingsReads(), 1);
@@ -97,13 +97,13 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     assert.equal(h.tasks[0].maxTokens, 4321);
     assert.deepEqual(h.tasks[0].reasoning, h.configs[0].reasoning);
     assert.equal(h.tasks[0].reasoning.output, 'hide');
-    const delegate = await h.api.openSession({ api: 'delegate' });
+    const delegate = await h.api.openSession({ modelId: saved.services[1].models[0].id });
     await delegate.chat(input());
     assert.equal(h.configs[1].provider, 'google');
     assert.equal(h.configs[1].model, 'gemini-2.5-pro');
     assert.equal(h.coreLoads(), 1);
-    const logistics = await h.api.openSession({ api: 'logistics' });
-    saved.logisticsPresetName = saved.currentPresetName;
+    const logistics = await h.api.openSession({ modelId: saved.services[2].models[0].id });
+    saved.services.pop();
     await logistics.chat(input());
     assert.equal(h.configs[2].baseUrl, 'https://logistics.invalid');
     assert.equal(h.configs[2].apiKey, 'logistics-secret-fixture');
@@ -111,25 +111,21 @@ test('sessions snapshot shared settings once, resolve explicit roles and lazily 
     session.dispose(); delegate.dispose(); logistics.dispose();
 });
 
-test('an unconfigured form never uses another API', async () => {
-    for (const [role, key, code] of [
-        ['delegate', 'delegatePresetName', 'AGENT_DELEGATE_NOT_CONFIGURED'],
-        ['logistics', 'logisticsPresetName', 'AGENT_LOGISTICS_NOT_CONFIGURED'],
+test('stale model choices and obsolete options cannot dispatch via the main account', async () => {
+    const h = harness();
+    for (const [options, code] of [
+        [{ api: 'delegate' }, 'AGENT_INVALID_INPUT'], [{ modelId: '' }, 'AGENT_INVALID_INPUT'],
+        [{ modelId: 'deleted' }, 'AGENT_NOT_CONFIGURED'],
     ]) {
-        const saved = settings();
-        saved[key] = '';
-        const h = harness({ settings: saved });
-        await rejectsCode(h.api.openSession({ api: role }), code);
-        await rejectsCode(h.api.previewWireTools(input(), { api: role }), code);
-        assert.equal(h.coreLoads(), 0);
-        const main = await h.api.openSession({ api: 'main' });
-        main.dispose();
+        await rejectsCode(h.api.openSession(options), code);
+        await rejectsCode(h.api.previewWireTools(input(), options), code);
     }
+    assert.equal(h.coreLoads(), 0);
 });
 
 test('inherited sendTemperature false suppresses temperature and caller model settings are rejected', async () => {
     const saved = settings();
-    saved.presets.main.sendTemperature = false;
+    saved.services[0].models[0].sendTemperature = false;
     const h = harness({ settings: saved });
     const session = await h.api.openSession();
     await session.chat(input());
@@ -194,7 +190,7 @@ test('native replay survives JSON copy even for assistant turns without tool cal
 
 test('same-origin iframe JSON objects and replay messages cross realms without hidden handles', async () => {
     const h = harness({ chat: () => ({ text: 'answer', toolCalls: [call], providerPayload: { googleContent: { role: 'model', parts: [{ text: 'answer', thoughtSignature: 'signed' }] } } }) });
-    const session = await h.api.openSession(runInNewContext('({api: "main"})'));
+    const session = await h.api.openSession(runInNewContext('({})'));
     const result = await session.chat(runInNewContext('({messages: [{role: "user", content: "fixture"}]})'));
     const replay = runInNewContext('JSON.parse(serialized)', { serialized: JSON.stringify(result.reply) });
     const toolResult = session.toolResult(runInNewContext('({id: "internal-1", name: "lookup", arguments: "{}"})'),
@@ -401,7 +397,7 @@ test('session lifetime signals close sessions and request signal listeners are r
 
 test('public errors retain useful diagnostics/status but only expose code/message/status and scrub every configured key', async () => {
     const saved = settings();
-    saved.presets.main.apiKey = 'selected-secret-fixture';
+    saved.services[0].apiKey = 'selected-secret-fixture';
     const raw = Object.assign(new Error('Quota exceeded for selected-secret-fixture, delegate-secret-fixture, tavily-secret-fixture and exa-secret-fixture; request fixture-123'), {
         code: 'provider_quota', status: 429, cause: { config: saved }, config: saved, requestInspection: { config: saved },
     });
@@ -427,9 +423,9 @@ test('status is a sanitized settings-only projection without provider probes or 
     const status = await h.api.getStatus();
     assert.deepEqual(status, {
         enabled: true,
-        main: { configured: true, provider: 'openai-compatible', model: 'fixture-main' },
-        delegate: { configured: true, provider: 'google', model: 'gemini-2.5-pro' },
-        logistics: { configured: true, provider: 'anthropic', model: 'budget' },
+        main: { configured: true, provider: 'openai-compatible', model: 'fixture-main', id: status.models[0].id },
+        models: settings().services.map(({ name: service, provider, models: [{ id, model }] }) =>
+            ({ service, provider, id, model, displayName: model })),
         web: { configured: true, provider: 'tavily' },
     });
     assert.equal(h.coreLoads(), 0);

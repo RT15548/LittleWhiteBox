@@ -206,6 +206,16 @@ function resolveOpenAICompatibleCapability(model = '') {
     }
 }
 
+// The Responses effort profile is channel-wide; neither it nor a per-call
+// effort of "none" tells us whether the model takes developer instructions.
+export function resolveResponsesInstructionRole({ model = '', responsesInstructionRole } = {}) {
+    if (responsesInstructionRole === 'system' || responsesInstructionRole === 'developer') return responsesInstructionRole;
+    const name = String(model).trim().toLowerCase();
+    if (resolveModelFamily(name) !== 'openai') return 'system';
+    const reasoning = /(?:^|[/_.-])(?:o[1-9]\d*|gpt-?(?:[5-9]|[1-9]\d+))(?=$|[/_.:@-])/.test(name);
+    return reasoning ? 'developer' : 'system';
+}
+
 export function resolveReasoningCapability(context = {}) {
     const provider = String(context.provider || '').trim();
     const model = String(context.model || '').trim().toLowerCase();

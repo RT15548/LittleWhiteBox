@@ -1,6 +1,5 @@
 import { normalizeAgentConfig } from '../../agent-core/config.js';
 import { DRAW_AGENT_SCOPE } from './agent-execution.js';
-import { getProviderLabel } from '../../agent-core/provider-resolution.js';
 import {
     loadSharedAgentSettings,
     saveSharedAgentSettings,
@@ -40,11 +39,6 @@ function escapeHtml(text = '') {
         .replace(/'/g, '&#39;');
 }
 
-function buildRuntimeSummary({ draft = {}, roleLabel, providerLabel = '' } = {}) {
-    const model = String(draft.model || '').trim() || '未选择模型';
-    return `${roleLabel} · ${providerLabel || getProviderLabel(draft.provider)} / ${model}`;
-}
-
 export function buildDrawAgentSettingsSurfaceMarkup(state = {}) {
     if (state.loading) {
         return '<div class="draw-agent-settings-state"><i class="fa-solid fa-spinner fa-spin"></i><span>正在读取共享 Agent API 配置…</span></div>';
@@ -55,7 +49,6 @@ export function buildDrawAgentSettingsSurfaceMarkup(state = {}) {
     return buildAgentSettingsPanelMarkup({
             directProviderLabel: '直连 API',
             configSave: state.configSave,
-            runtimeText: '',
             inlineToastText: state.inlineToastText,
             showInlineToast: true,
             showAssistantPermissions: false,
@@ -132,7 +125,6 @@ export function createDrawAgentSettingsSurface(options = {}) {
             options.onSaved?.(confirmed);
             return { ok: true, config: confirmed };
         },
-        getRuntimeSummaryText: buildRuntimeSummary,
     });
 
     const unsubscribe = !options.loadSettings && !options.saveSettings && onSharedAgentSettingsSaved((config, sender) => {
@@ -173,7 +165,7 @@ export function createDrawAgentSettingsSurface(options = {}) {
             requestId: requestId || state.configSave.requestId || '',
             error: ok ? '' : String(error || '保存失败'),
         };
-        state.inlineToastText = ok ? '配置已保存' : state.configSave.error;
+        state.inlineToastText = ok ? settingsPanel.savedMessage : state.configSave.error;
         render();
         scheduleSaveStateReset();
     }
