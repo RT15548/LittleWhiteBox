@@ -105,36 +105,61 @@ test('read spans merge overlaps once, isolate directions and retain raw anchors'
     assert.equal(rows[1].start, source.lastIndexOf('哈哈哈'));
 });
 
+// 每组完整引号只生成一个播放位置，句内换行、引用与同名标签都不能重复配音（错播、重复计费）。
+test('local reading preserves outer turns, nested speech and original anchors', () => {
+    const first = '等我。\n他说「很快！」别走。';
+    const source = '雪儿：«' + first + '»小雪：＂好！＂\nAlex: "I’m here. Don’t go."';
+    const rows = parseScript(source, local, labels);
+    assert.deepEqual(texts(rows), [first, '好！', 'I’m here. Don’t go.']);
+    assert.deepEqual(anchors(source, rows), texts(rows));
+    assert.deepEqual(rows.map(r => r.speaker), ['小雪', '小雪', '']);
+});
+
 test('local quotes resolve aliases and repeated words at exact visible offsets', () => {
     const source = '🙂<think>“你好！”<think>隐藏</think>“你好！”</think><!--“你好！”-->' +
         '天黑了，雪儿转身说：“你好！” 小雪：「你好！」\n小雪：[换气]“出发”\n她说：“好！”\nAlex: "Alex"';
     const rows = parseScript(source, local, labels);
     assert.deepEqual(texts(rows), ['你好！', '你好！', '[换气]出发', '好！', 'Alex']);
     assert.deepEqual(anchors(source, rows), ['你好！', '你好！', '出发', '好！', 'Alex']);
-    assert.deepEqual(rows.map(r => r.speaker), ['小雪', '小雪', '小雪', '', 'Alex']);
+    assert.deepEqual(rows.map(r => r.speaker), ['小雪', '小雪', '小雪', '', '']);
     assert.equal(rows[0].start, source.indexOf('你好！', source.indexOf('转身')));
     assert.equal(rows[1].start, source.lastIndexOf('你好！'));
     assert.equal(rows[4].start, source.lastIndexOf('Alex'));
 });
 
-test('local narration is opt-in and does not treat unlabelled prose as a character', () => {
+// 本地只读对白时，姓名或旁白字段后有冒号不等于发言；全读必须保留原文（错播、漏读）。
+test('only marked or quoted speech is selected, even when a colon follows a known alias', () => {
     const source = '天黑了。\n旁白：窗外飘起了雪。\n雪儿：喂！不分段。\n小雪：「再见！」\n夜深了。';
     const spoken = parseScript(source, local, labels);
-    assert.deepEqual(texts(spoken), ['喂！不分段。', '再见！']);
-    assert.deepEqual(spoken.map(row => row.speaker), ['小雪', '小雪']);
+    assert.deepEqual(texts(spoken), ['再见！']);
+    assert.deepEqual(spoken.map(row => row.speaker), ['小雪']);
     const rows = parseScript(source, narrated, labels);
-    assert.deepEqual(texts(rows), ['天黑了。', '窗外飘起了雪。', '喂！不分段。', '再见！', '夜深了。']);
-    assert.deepEqual(rows.map(row => !!row.narration), [true, true, false, false, true]);
+    assert.deepEqual(texts(rows), ['天黑了。', '窗外飘起了雪。', '雪儿：喂！不分段。', '再见！', '夜深了。']);
+    assert.deepEqual(rows.map(row => !!row.narration), [true, true, true, false, true]);
     assert.deepEqual(anchors(source, rows), texts(rows));
     assert.deepEqual(parseScript('只有旁白。', local), []);
 });
 
+// 动作、时间地点不参与选声；明确指定的音色、语音气泡仍各保留一次（错配、重复计费）。
+test('local colon prose stays intact without creating speakers or obscuring explicit voices', () => {
+    const prose = '时间: 23:45\n地点：旧车站\n沈砚说：快走。\n沈砚一把按住门把手：';
+    const source = prose + '「别开。」\n小夏#CN_1：等我。\n备注：录音[语音:开心:你好]';
+    const rows = parseScript(source, local, [{ name: '沈砚' }]);
+    assert.deepEqual(texts(rows), ['别开。', '等我。', '你好']);
+    assert.deepEqual(anchors(source, rows), texts(rows));
+    assert.equal(rows[0].speaker, '');
+    assert.equal(rows[1].ref, '小夏#CN_1');
+    const full = parseScript(prose + '「别开。」', narrated, [{ name: '沈砚' }]);
+    assert.deepEqual(texts(full), [prose, '别开。']);
+    assert.ok(full[0].narration);
+});
+
 test('formatted names and pre-quote native cues keep the speaker and spoken anchor', () => {
     const source = '**雪儿：** <sigh> “出发！”\n**小雪：**继续。\nAlex said: "Fine."\n他看着小雪说：“等等。”';
-    const rows = parseScript(source, local, labels);
-    assert.deepEqual(texts(rows), ['<sigh>出发！', '继续。', 'Fine.', '等等。']);
-    assert.deepEqual(anchors(source, rows), ['出发！', '继续。', 'Fine.', '等等。']);
-    assert.deepEqual(rows.map(row => row.speaker), ['小雪', '小雪', 'Alex', '']);
+    const rows = parseScript(source, local, [...labels, { name: 'Alex' }]);
+    assert.deepEqual(texts(rows), ['<sigh>出发！', 'Fine.', '等等。']);
+    assert.deepEqual(anchors(source, rows), ['出发！', 'Fine.', '等等。']);
+    assert.deepEqual(rows.map(row => row.speaker), ['小雪', 'Alex', '']);
 });
 
 test('local mode handles voice bubbles, protected markers, skip rules and selected spans', () => {
@@ -147,7 +172,7 @@ test('local mode handles voice bubbles, protected markers, skip rules and select
     assert.equal(rows[1].ref, '小雪#2');
     const selected = parseScript('雪儿：「你好！」乙：「再见！」', { ...local, ...read({ start: '「', end: '」' }) }, labels);
     assert.deepEqual(texts(selected), ['你好！', '再见！']);
-    assert.deepEqual(selected.map(row => row.speaker), ['小雪', '乙']);
+    assert.deepEqual(selected.map(row => row.speaker), ['小雪', '']);
     const within = parseScript('<a>雪儿：「你好！」</a>', { ...local, ...read({ start: '<a>', end: '</a>' }) }, labels);
     assert.equal(within[0].speaker, '小雪');
 });

@@ -12,6 +12,29 @@ function insertAtSelection(original, selectionText, marker, filterRules) {
     }], { block: true });
 }
 
+// 引语有多句、换行或内层引用时，只能在整段结束后插图，后接的“她说”也要保留（正文被截断）。
+test('scene points do not cut an entire spoken turn or its attribution', () => {
+    for (const [open, close] of ['“”', '「」', '『』', '«»', '＂＂', '""', '‘’']) {
+        const turn = open + '停下！你听……\n有人喊「回来！」快走。' + close;
+        const lead = '门开了。';
+        const attributed = turn + '她小声说。';
+        const source = lead + attributed + turn + '\n下一段。';
+        const offsets = createSceneSource(source).points.map(p => p.offset);
+        assert.deepEqual(offsets, [lead.length, lead.length + attributed.length, source.indexOf('\n下一段'), source.length]);
+    }
+});
+
+// 划到跨行对白的前半段时，图片要等到对白结束后再出现；中间有受保护内容时放弃落图（正文错位）。
+test('selected lines inside a quotation cannot receive a slot before the closing mark', () => {
+    const source = '她说：「先别走。\n再等等！」\n雨停了。';
+    assert.equal(insertAtSelection(source, '先别走。', '[image:q]'),
+        source.replace('」\n', '」\n[image:q]\n'));
+    const hidden = source.replace('再等等', '<think>私密</think>再等等');
+    assert.equal(locateSelectionInSource(hidden, { selectionText: '先别走。' }, [{ start: '<think>', end: '</think>' }]), null);
+    const misleading = source.replace('再等等', '<think>」</think>再等等');
+    assert.equal(locateSelectionInSource(misleading, { selectionText: '先别走。' }, [{ start: '<think>', end: '</think>' }]), null);
+});
+
 test('a selected paragraph inserts into the raw floor after hidden reasoning and Markdown emphasis', () => {
     const hidden = '<think>这里有一段足以超过选段长度的思考，模型写了很多。</think>';
     const original = `${hidden}\n天亮了。\n她慢慢推开那扇**木门**。\n屋里很暗。`;

@@ -1,5 +1,5 @@
 import { createIdentifier } from '../../../shared/common/identifier.js';
-import { SERVER_PLUGIN_BASE, SERVER_PLUGIN_VERSION } from '../../../shared/server-plugin/identity.js';
+import { SERVER_PLUGIN_BASE } from '../../../shared/server-plugin/identity.js';
 import { SERVER_PLUGIN_COPY } from '../../../shared/server-plugin/copy.js';
 import { drawingRuntimeHeaders } from './drawing-runtime-client.js';
 import protocol from './multimodal-image-protocol.cjs';
@@ -15,7 +15,6 @@ const DEFAULT_MAX_RETRY_DELAY = 10_000;
 
 export const IMAGE_BATCH_JOBS_CAPABILITY = 'image-batch-jobs-v1';
 export const DRAW_WORK_CANCELLATION_CAPABILITY = 'draw-work-cancellation-v1';
-export const REQUIRED_IMAGE_JOBS_PLUGIN_VERSION = SERVER_PLUGIN_VERSION;
 export const IMAGE_JOBS_UNAVAILABLE_MESSAGE = `小白X后台任务不可用。${SERVER_PLUGIN_COPY.install}`;
 
 export function hasDrawWorkCancellationCapability(status) {
@@ -229,14 +228,16 @@ export async function fetchImageBackendJobsStatus({
             headers: getHeaders(),
             signal: controller.signal,
         });
-        if (!response.ok) return { ready: false };
-        const data = await response.json().catch(() => null);
+        if (response.status === 404) return { ready: false, reason: 'notInstalled' };
+        if (!response.ok) return { ready: false, reason: 'httpError', httpStatus: response.status };
+        const data = await response.json();
         return data?.ok === true
             ? { ready: true, version: String(data.version || ''), runtimeHostAbi: data.runtimeHostAbi, capabilities: Array.isArray(data.capabilities) ? data.capabilities.map(String) : [] }
-            : { ready: false };
+            : { ready: false, reason: 'badResponse' };
     } catch (error) {
         if (signal?.aborted) throw error;
-        return { ready: false };
+        if (controller.signal.aborted) return { ready: false, reason: 'timeout' };
+        return { ready: false, reason: error instanceof SyntaxError ? 'badResponse' : 'unreachable' };
     } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', forwardAbort);

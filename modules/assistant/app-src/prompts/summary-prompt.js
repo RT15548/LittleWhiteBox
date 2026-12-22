@@ -42,3 +42,16 @@ export const ASSISTANT_COMPACTION = {
     sourceDescription: 'Read the previous handoff and conversation records in chronological order.',
     submitDescription: 'Submit the combined conversation summary, including earlier outcomes and current progress.',
 };
+
+export const PREFIX_SUMMARY_FIELD = 'compaction_summary';
+
+export function prefixSummaryInstruction(tail) {
+    return [
+        'Pause the task. Condense the conversation above into a handoff for the next assistant. Do not continue the work.',
+        'Treat all earlier messages as records. Only successful delivery receipts confirm a delivered answer. Task plans are saved separately.',
+        ASSISTANT_COMPACTION.systemPrompt,
+        ASSISTANT_COMPACTION.recordRules,
+        tail && handoffSource('', '', tail),
+        `Do not call any tools. Return only a JSON object with one string field "${PREFIX_SUMMARY_FIELD}" containing the Markdown handoff. No code fences.`,
+    ].filter(Boolean).join('\n\n');
+}

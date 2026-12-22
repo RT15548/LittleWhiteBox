@@ -1,7 +1,7 @@
 import { autoReplyButton, button, el, host, ib, input, notify } from './ui.js';
 import { fitRadio } from './floating.js';
-import { lyric, speechSource } from './script.js';
-import { ambienceControls, avatarChain, chorus, original, speaker, typeBadges } from './presentation.js';
+import { lyric } from './script.js';
+import { ambienceControls, avatarChain, chorus, original, repairLabel, speaker, typeBadges } from './presentation.js';
 import { labelOf } from './engine.js';
 
 export function createRadio(ctx, { close, start, skip, count, edit, progress, statuses, play }) {
@@ -13,7 +13,6 @@ export function createRadio(ctx, { close, start, skip, count, edit, progress, st
     const mode = el('h2', 'radio-mode', '电台');
     const floor = el('span', 'radio-floor');
     const auto = autoReplyButton(ctx, 'auto-reply');
-    auto.textContent = '自动接播';
     const live = el('header', 'radio-head', back, mode, floor, auto, config);
     const portrait = el('div', 'radio-art');
     const expression = el('span', 'radio-expression');
@@ -78,7 +77,7 @@ export function createRadio(ctx, { close, start, skip, count, edit, progress, st
         name.title = name.textContent;
         tag.replaceChildren(...(line ? [typeBadges(line)] : []));
         engine.textContent = labelOf(take?.provider || line?.voice?.provider || line?.provider || provider());
-        const invalidText = line?.invalid && speechSource(ctx.snapshot(state.messageId)?.message.mes || '').slice(line.start, line.end);
+        const invalidText = line?.invalid && state.sourceText.slice(line.start, line.end);
         text.textContent = line ? invalidText || lyric(line.text)
             : state?.status === 'extracting' ? '正在分析这条回复…' : '点击播放，朗读最新回复';
         source.textContent = original(line);
@@ -86,9 +85,11 @@ export function createRadio(ctx, { close, start, skip, count, edit, progress, st
         if (line !== previous) text.parentElement.scrollTop = 0;
         previous = line;
         status.textContent = state?.error || line?.invalid || statuses[state?.status] || '待播放';
-        retry.disabled = pen.disabled = !line;
-        pen.hidden = chorus(line);
-        retry.title = chorus(line) ? '整组重抽' : '重抽本句';
+        retry.disabled = !line || state.status === 'extracting';
+        pen.hidden = !!line?.invalid || chorus(line);
+        retry.title = line?.invalid ? repairLabel : chorus(line) ? '整组重抽' : '重抽本句';
+        retry.textContent = line?.invalid ? '补充' : '重抽';
+        retry.setAttribute('aria-label', retry.title);
         stop.disabled = !state;
         skip.paint(state);
         start.paint(state);

@@ -50,9 +50,7 @@ test('dialogue classification, addressed listeners and ambience bind only to loc
     assert.deepEqual(rows[4].ambience, { type: '环境', cue: 'stop' });
     assert.doesNotMatch(JSON.stringify(rows), /forged/);
     const prompts = buildMessages(readableLines(source), options);
-    assert.match(prompts[0].content, /旁白、话语、心理、合音、环境/);
-    assert.match(prompts[0].content, /声优导演补全/);
-    assert.match(prompts[0].content, /addressees/);
+    assert.match(JSON.parse(prompts.at(-1).content).passage, /【配1】别怕。【\/配1】/);
     assert.doesNotMatch(prompts[1].content, /saved-asset-id|private|secret|local-id|local-photo|do-not-send/);
     assert.match(prompts[1].content, /rain.ogg/);
 });
@@ -138,7 +136,7 @@ test('optional prompt sections are individually editable and resettable without 
     assert.match(preview.textContent, /自定义_consistency/);
     assert.match(preview.textContent, /自定义_ambience/);
     assert.doesNotMatch(preview.textContent, /自定义_director/);
-    assert.match(preview.textContent, /逐字复制/);
+    assert.match(preview.textContent, /【配1】走！【\/配1】/);
     field('ambience').parentNode.querySelector('button').click();
     assert.equal(field('ambience').value, SCRIPT.ambience);
     assert.doesNotMatch(preview.textContent, /自定义_ambience/);
@@ -152,34 +150,34 @@ test('optional prompt sections are individually editable and resettable without 
     dispose();
 });
 
-test('partial recovery never synthesizes unverified text and resends only the failed public line', async t => {
+// 缺句在同一次准备中补全，保留已确认内容且不泄露手写配音（跳句、额外费用）。
+test('a partial reply completes only missing marks before playback', async t => {
     const source = '甲说：“上句。”\n<vic>[tts:speaker=晓晓]手写。</vic>\n乙说：“中句。”\n丙说：“末句。”';
-    const { native, lines } = projectDialogue(source);
-    assert.equal(native[0].speaker, '晓晓');
-    assert.doesNotMatch(JSON.stringify(lines), /晓晓|手写/);
     const requests = [];
     t.mock.method(globalThis, 'fetch', async (url, init) => {
-        const body = JSON.parse(init.body);
-        requests.push(JSON.parse(body.messages.at(-1).content).lines);
+        requests.push(JSON.parse(JSON.parse(init.body).messages.at(-1).content));
         if (requests.length === 1) return result([
-            { line: 1, text: '上句。' }, { line: 2, text: '捏造的话' }, { line: 3, text: '末句。' },
+            { id: 1, type: '话语', speaker: '甲' }, { id: 3, type: '话语', speaker: '丙' },
         ]);
-        return result([{ line: 2, text: '中句。' }]);
+        return result([{ id: 2, type: '话语', speaker: '乙' }, { id: 3, type: '话语', speaker: '冒名' }]);
     });
-    const rows = await extractDialogue({ ...options, source });
-    assert.equal(requests.length, 1);
-    assert.deepEqual(rows.map(r => r.text), ['上句。', '手写。', '', '末句。']);
-    assert.match(rows[2].invalid, /对应原文/);
-    assert.doesNotMatch(JSON.stringify(rows), /捏造/);
-    assert.equal(recentRequests()[0].missing, 1);
-    const repaired = await extractDialogue({ ...options, source, retryLines: [rows[2].retryLine] });
-    assert.deepEqual(requests[1], [{ line: 2, text: '乙说：“中句。”' }]);
-    assert.equal(repaired.length, 1);
-    assert.equal(repaired[0].text, '中句。');
-    assert.equal(repaired[0].start, source.indexOf('中句。'));
+    const rows = (await extractDialogue({ ...options, source })).filter(r => !r.narration);
+    assert.deepEqual(rows.map(r => r.text), ['上句。', '手写。', '中句。', '末句。']);
+    assert.deepEqual(rows.map(r => r.speaker), ['甲', '晓晓', '乙', '丙']);
+    assert.equal(rows[2].start, source.indexOf('中句。'));
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1].missing.map(r => r.id), [2]);
+    assert.doesNotMatch(requests[1].passage, /【配[13]】/);
+    assert.doesNotMatch(JSON.stringify(requests), /晓晓|手写/);
+    assert.equal(recentRequests()[0].missing, 0);
     const [missing] = parse('甲说：“忘记了。”', [], { ...options, recover: true });
     assert.ok(missing.invalid);
     assert.equal(missing.text, '');
+    const text = '甲说：“出门。”乙答：“等我。”';
+    const partial = parse(text, [{ line: 1, text: '出门。' }], { ...options, recover: true });
+    assert.equal(partial.length, 2);
+    assert.ok(partial[1].invalid);
+    assert.equal(text.slice(partial[1].start, partial[1].end), '等我。');
 });
 
 test('a malformed row cannot publish fake roles, change ambience, or discard its valid neighbors', () => {

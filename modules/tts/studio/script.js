@@ -4,6 +4,7 @@ import { sha256 } from '../../../libs/js-sha256.mjs';
 import { createDrawImageSlotRegex } from '../../draw/shared/image-marker-syntax.js';
 import { isFishCue } from './fish-cues.js';
 import { languageOf, rankedName, referenceOf } from './voices/languages.js';
+import { quotationSpans, quoteOpeners, quoteClosers } from '../../../shared/quotation-spans.js';
 
 export const digest = data => sha256(JSON.stringify(data));
 
@@ -26,12 +27,51 @@ export function speechSource(source) {
 // renderer surrounds the slot with TWO newlines. After removing the slot
 // its line break is indistinguishable from a pre-existing sentence break.
 // Fold that boundary only for identity, never in the text sent to the Agent.
-const sentenceBreak = /([。！？!?….][”’」』】）》〉〕\]})"'*_~～]*[ \t\u00a0]*)\r?\n/g;
+const sentenceBreak = new RegExp(String.raw`([。！？!?….][${quoteClosers}】）》〉〕\]})'*_~～]*[ \t\u00a0]*)\r?\n`, 'g');
 export const speechIdentity = source => speechSource(source).replace(sentenceBreak, '$1');
+
+// Draft offsets belong to the layout used at extraction. Store only the
+// ambiguous line endings, indexed in the folded text shared by both layouts.
+export function speechBreaks(source) {
+    const breaks = [];
+    let removed = 0;
+    for (const match of source.matchAll(sentenceBreak)) {
+        const size = match[0].length - match[1].length;
+        breaks.push([match.index + match[1].length - removed, size]);
+        removed += size;
+    }
+    return breaks;
+}
+
+export function draftSource(source, breaks) {
+    if (!breaks) return speechSource(source);
+    const text = speechIdentity(source);
+    const parts = [];
+    let cursor = 0;
+    for (const [at, size] of breaks) {
+        parts.push(text.slice(cursor, at), size === 2 ? '\r\n' : '\n');
+        cursor = at;
+    }
+    parts.push(text.slice(cursor));
+    return parts.join('');
+}
 const messageKeys = new WeakMap();
-export const historyKey = ({ chatId, characterId, groupId }) => digest([chatId, characterId, groupId]);
-export function sourceKey({ chatId, characterId, groupId, messageId, message }, text) {
-    const ids = [chatId, characterId, groupId, messageId, message.swipe_id ?? 0, message.send_date];
+function owner({ chatId, characterId, characters, groupId }) {
+    // The Tavern changes characterId for each turn in a group. For a
+    // one-to-one chat the avatar, not the roster position, owns the chat.
+    const group = groupId != null && groupId !== '';
+    return [chatId, group ? null : characters?.[characterId]?.avatar || characterId, groupId];
+}
+export const historyKey = context => digest(owner(context));
+export function stableFloor({ messageId, message, chat }) {
+    // A unique send date survives renumbering. Keep identical imported timestamps separate.
+    const stable = message.send_date && chat && !chat.some((other, i) =>
+        i !== messageId && other?.send_date === message.send_date);
+    return stable ? null : messageId;
+}
+export function sourceKey(context, text) {
+    const { message } = context;
+    const ids = [...owner(context), stableFloor(context), message.swipe_id ?? 0, message.send_date];
     if (text !== undefined) return digest([...ids, text]);
     const old = messageKeys.get(message);
     if (old?.raw === message.mes && ids.every((id, i) => id === old.ids[i])) return old.key;
@@ -161,7 +201,7 @@ function sections(source, config) {
         text: clean.slice(from, to), offset: from,
         // A quote selected as a read delimiter has already lost its label.
         // Keep only enough preceding text to resolve it, never to read aloud.
-        beforeQuote: /^[“「『‘"]$/.test(clean.slice(a, from)) ? clean.slice(Math.max(0, a - 64), a).replaceAll('\x00', '') : '',
+        beforeQuote: from === a + 1 && quoteOpeners.includes(clean[a]) ? clean.slice(Math.max(0, a - 64), a).replaceAll('\x00', '') : '',
     }));
 }
 
@@ -174,34 +214,55 @@ function add(rows, part, offset, meta, cues = '') {
     rows.push({ ...meta, start, end, text });
 }
 
-const narrators = /^(?:旁白|叙述|narrator|narration)$/i;
+const narratorName = '(?:旁白|叙述|narrator|narration)';
+const narrators = new RegExp('^' + narratorName + '$', 'i');
 const spokenVerb = /(?:轻声|低声|大声|小声|笑着|轻轻|缓缓|悄悄|冷冷|轻|低|反|追|回|又|继续|突然|高声|轻轻地|转身|回头)?(?:说|问|答|喊|叫|回应|回答|开口|补充|道)(?:道|着|了句)?$|\s+(?:said|says|asked|replied|whispered|shouted)$/i;
 function canonicalName(name, characters) {
     return characters.find(c => c.name === name)?.name ||
         characters.find(c => c.aliases?.includes(name))?.name || name;
 }
 
-function quoteSpeaker(prefix, characters) {
-    const label = /([^\n，,。！!？?、；;“”「」『』"：:]{1,48}?)([：:]?)\*{0,2}\s*$/.exec(prefix);
-    if (!label) return { speaker: '', narration: prefix };
+const labelSuffix = new RegExp(String.raw`([^\n，,。！!？?、；;${quoteOpeners}${quoteClosers}：:]{1,48}?)([：:]?)\*{0,2}\s*$`, 'u');
+export function speakerLabel(prefix) {
+    const label = labelSuffix.exec(prefix);
+    if (!label) return;
     const phrase = label[1].trim().replace(/^\*+|\*+$/g, '').trim();
+    return { phrase, start: label.index, colon: !!label[2] };
+}
+
+function quoteSpeaker(prefix, characters) {
+    const label = speakerLabel(prefix);
+    if (!label) return { speaker: '', narration: prefix };
+    const { phrase } = label;
     const name = characters.some(c => c.name === phrase || c.aliases?.includes(phrase))
         ? phrase : phrase.replace(spokenVerb, '').trim();
     const speaker = canonicalName(name, characters);
     const known = characters.some(c => c.name === speaker);
-    const labelled = Boolean(label[2]);
+    const explicit = narrators.test(speaker) || referenceOf(speaker, false);
     const hasVerb = phrase !== name;
     // Don't turn a narrative phrase or a pronoun into a paid directory lookup.
-    if (!known && ((!labelled && !hasVerb) || /^(?:他|她|我|你|它|有人|对方|大家|he|she|they|we|you|I)$/i.test(speaker)
-        || (hasVerb && /(?:看着|望着|对着|盯着|走到|转向)/.test(speaker))
-        || !/^[\p{L}\p{M}\d·・_ -]{1,24}(?:#(?:[a-z]{2,3}_)?\d+)?$/iu.test(speaker))) return { speaker: '', narration: prefix };
-    return { speaker, narration: hasVerb ? prefix : prefix.slice(0, label.index) };
+    if (!known && !explicit && (label.colon || !hasVerb || /^(?:他|她|我|你|它|有人|对方|大家|he|she|they|we|you|I)$/i.test(speaker)
+        || /(?:看着|望着|对着|盯着|走到|转向)/.test(speaker)
+        || !/^[\p{L}\p{M}\d·・_ -]{1,24}$/u.test(speaker))) return { speaker: '', narration: prefix };
+    return { speaker, narration: hasVerb ? prefix : prefix.slice(0, label.start) };
 }
 
-const quotes = /“([^”]*)”|「([^」]*)」|『([^』]*)』|‘([^’]*)’|"([^"\r\n]*)"/;
-const labelled = /^[ \t]*\*{0,2}(?<name>[\p{L}][\p{L}\p{M}\d·・_ -]{0,23}(?:#(?:[a-z]{2,3}_)?\d+)?)\*{0,2}[ \t]*[：:](?!\*{0,2}[ \t]*(?:\/\/|\[(?:voice|语音)\s*:))\*{0,2}(?<body>[^\r\n“「『‘"]+)$/u;
+const labelled = new RegExp(String.raw`^[ \t]*\*{0,2}(?<name>${narratorName}|[\p{L}][\p{L}\p{M}\d·・_ -]{0,23}#(?:[a-z]{2,3}_)?\d+)\*{0,2}[ \t]*[：:](?!\*{0,2}[ \t]*(?:\/\/|\[(?:voice|语音)\s*:))\*{0,2}(?<body>[^\r\n${quoteOpeners}]+)$`, 'u');
 const bubbles = /\[(?:voice|语音)\s*:(?:(?<emotion>[^:\]\n]*):)?(?<speech>[^\]\n]+)\]/;
-const dialoguePattern = new RegExp([quotes, labelled, bubbles].map(re => re.source).join('|'), 'dgimu');
+const dialoguePattern = new RegExp([labelled, bubbles].map(re => re.source).join('|'), 'dgimu');
+
+function localTurns(text) {
+    const turns = quotationSpans(text).map(({ start, end }) => ({
+        from: start, to: end, range: [start + 1, end - 1],
+    }));
+    for (const match of text.matchAll(dialoguePattern)) {
+        const { speech, body } = match.indices.groups;
+        const { name } = match.groups;
+        if (body && !narrators.test(name) && !referenceOf(name, false)) continue;
+        turns.push({ from: match.index, to: match.index + match[0].length, range: speech ?? body, ...match.groups });
+    }
+    return turns.sort((a, b) => a.from - b.from);
+}
 
 // Match the body itself, rather than finding it again by text. Two
 // identical replies (or a name repeated as dialogue) have distinct anchors.
@@ -219,9 +280,9 @@ function dialogue(rows, text, characters, includeNarration, selected, beforeQuot
         add(rows, text.slice(start, end), start, meta, cues);
     }
     let prev = 0;
-    for (const match of text.matchAll(dialoguePattern)) {
-        const { name, emotion } = match.groups;
-        let prefix = text.slice(prev, match.index);
+    for (const { from, to, range, name, emotion } of localTurns(text)) {
+        if (from < prev) continue;
+        let prefix = text.slice(prev, from);
         let cues = '';
         if (!name) {
             const last = /(?:(?:\[[^[\]\r\n]{1,180}\]|<[a-z][^<>\r\n]*>)[ \t]*)+$/i.exec(prefix);
@@ -230,14 +291,10 @@ function dialogue(rows, text, characters, includeNarration, selected, beforeQuot
                 prefix = prefix.slice(0, last.index);
             }
         }
-        const { speaker, narration } = name
-            ? { speaker: quoteSpeaker(name + '：', characters).speaker, narration: prefix }
-            : quoteSpeaker(prefix, characters);
+        const { speaker, narration } = name ? { speaker: name, narration: prefix } : quoteSpeaker(prefix, characters);
         if (includeNarration) add(rows, narration, prev, { narration: true });
-        const { speech, body } = match.indices.groups;
-        const [start, end] = speech ?? body ?? match.indices.slice(1).find(Boolean);
-        spoken(start, end, speaker, emotion, cues);
-        prev = match.index + match[0].length;
+        spoken(range[0], range[1], speaker, emotion, cues);
+        prev = to;
     }
     // A read delimiter may itself be the quote removed by sections().
     if (selected && !prev) {

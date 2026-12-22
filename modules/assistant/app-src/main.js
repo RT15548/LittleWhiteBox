@@ -8,7 +8,7 @@ import { IMAGE_ERRORS } from '../shared/image-tools.js';
 import { DRAW_COPY } from '../../draw/assistant/contract.js';
 import { createDrawingRecovery } from '../../draw/assistant/recovery.js';
 import { createAssistantRuntime } from './runtime.js';
-import { invalidateContextUsage, reportedContextTokens } from './runtime/context-stats.js';
+import { invalidateContextUsage } from './runtime/context-stats.js';
 import { isModelRefusal } from './runtime/model-retry.js';
 import { settleAssistantRunFailure } from './runtime/run-failure.js';
 import { mergeThoughtBlocks } from '../../agent-core/runtime/protocol.js';
@@ -1284,6 +1284,7 @@ async function reloadCurrentCard(run) {
 async function executeComposerAction(action) {
     if (state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant) return;
     const run = { id: createRequestId('composer'), controller: new AbortController(), toolRequestIds: new Set(),
+        deliverySettings: deliveryPanel.savedSettings,
         workspaceBaseline: captureRunWorkspaceBaseline() };
     state.activeRun = run;
     state.isBusy = true;
@@ -1383,17 +1384,14 @@ function buildSanitizedHtmlFragment(html) {
 
 function renderCurrentContextMeter(root = document.getElementById(ROOT_ID)) {
     if (!root?.firstChild) return;
-    renderContextMeter(root, state, {
-        summaryTriggerTokens: compactionThreshold(),
-        reportedTokens: !state.activeRun && root.querySelector('#xb-assistant-input').value.trim()
-            ? undefined : reportedContextTokens(state, state.activeRun?.providerConfig ?? getActiveProviderConfig()),
-    });
+    renderContextMeter(root, state, { summaryTriggerTokens: compactionThreshold() });
 }
 
 function runContextStatsUpdateForRender() {
     contextStatsRenderTimer = null;
     lastContextStatsRenderAt = Date.now();
-    updateDisplayContextStats(deliveryPanel?.savedSettings, document.getElementById('xb-assistant-input').value.trim());
+    const draft = !state.activeRun && sendWorkflow.previewDraft(document.getElementById('xb-assistant-input'));
+    updateDisplayContextStats(deliveryPanel?.savedSettings, draft);
     renderCurrentContextMeter();
 }
 

@@ -52,7 +52,7 @@ async function seed() {
     await db.sessions.put({ id: 'first', compactions: [{ summary: 'summary',
         plan: { steps: [{ content: '起草开场', status: 'in_progress' }], throughUser: true },
         turnStart: { planSteps: [{ content: '核对设定', status: 'in_progress' }], archivedSkillIds: [] },
-    }], archivedSkillIds: ['skill'] });
+    }], archivedSkillIds: ['skill'], mainUsage: { total: { inputTokens: 1000, cachedInputTokens: 800, reportedInputTokens: 1000 } } });
     await db.messages.bulkPut([
         { role: 'user', content: '资料', handoff: '位置' },
         { role: 'assistant', content: '', thoughts: [{label:'思考',text:'考虑'}],
@@ -73,6 +73,7 @@ async function seed() {
 test('cross-device archive replaces exactly the assistant documents, survives reopen, and rejects late session saves', async () => {
     await seed();
     const source = await readBackup('first'), archive = await encodeBackup(source);
+    assert.equal(source.data.mainUsage.total.cachedInputTokens, 800);
     assert.ok(!JSON.stringify(source.data).includes('workspaceWidth'));
     const state = { messages:[] };
     const stale = createSessionStore({state,createRequestId:()=>'',normalizeAttachments:x=>x||[],normalizeThoughtBlocks:x=>x||[],getActiveContextMessages:()=>state.messages});

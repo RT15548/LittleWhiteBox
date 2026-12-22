@@ -1,3 +1,5 @@
+import { replyAction } from '../tts-config.js';
+
 const paths = {
     audio: 'M3 10v4m4-9v14m5-17v20m5-15v10m4-7v4',
     users: 'M15 21v-2a6 6 0 0 0-12 0v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8m7-7a4 4 0 0 1 0 7m1 3a6 6 0 0 1 4 6',
@@ -63,18 +65,25 @@ export const ib = (name, text, action, primary = '') => button(text, action, nam
 
 // This switch controls AI replies, independently of playback pacing or prefetch.
 export function autoReplyButton({ getConfig, setAuto }, className = 'dot') {
+    const current = () => {
+        const config = getConfig();
+        return config?.replyAction ?? replyAction(config?.studio);
+    };
     const dot = button('', async event => {
         event.stopPropagation();
         if (!setAuto || dot.disabled) return;
         dot.disabled = true;
-        try { await setAuto(getConfig().autoSpeak !== true); }
+        try { await setAuto(current() === 'manual'); }
         finally { dot.disabled = false; dot.paint(); }
     }, '', className);
-    dot.setAttribute('aria-label', '自动朗读新回复');
     dot.paint = () => {
-        const auto = getConfig()?.autoSpeak === true;
-        dot.setAttribute('aria-pressed', String(auto));
-        dot.title = auto ? '已开启自动朗读新回复，点击关闭' : '自动分析并朗读新回复，可能产生费用';
+        const action = current();
+        const label = action === 'prepare' ? '自动准备台词' : '自动朗读新回复';
+        dot.dataset.action = action;
+        dot.setAttribute('aria-label', label);
+        if (className === 'auto-reply') dot.textContent = label;
+        dot.setAttribute('aria-pressed', String(action !== 'manual'));
+        dot.title = action === 'manual' ? '自动分析并朗读新回复，可能产生费用' : '已开启' + label + '，点击关闭';
     };
     dot.paint();
     return dot;

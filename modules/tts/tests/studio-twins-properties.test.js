@@ -69,8 +69,9 @@ test('obsolete lead-ins stay out of all engines, explicit loop presets each reus
         assert.equal(lyric(row.text), '停一下。');
     }
     const sent = [];
+    const ambience = { enabled: true, intimateAmbience: false };
     const manager = createAmbience({
-        getConfig: () => ({ studio: { ambience: { enabled: true } } }),
+        getConfig: () => ({ studio: { ambience } }),
         characters: () => [{ id: 'a', name: '兰' }],
         resolve: async () => ({ provider: 'fish', voiceId: 'a'.repeat(32) }),
         async request(line, voice) {
@@ -89,8 +90,10 @@ test('obsolete lead-ins stay out of all engines, explicit loop presets each reus
     }
     assert.equal(sent.length, Object.keys(cues).length);
     await storeSound({ roleId: 'other', name: '禁用角色' }, new Blob(['test']));
+    assert.equal((await manager.context()).ambienceAssets.length, 0);
+    ambience.intimateAmbience = true;
     const catalog = await manager.context();
-    assert.deepEqual(catalog.ambienceAssets.map(a => a.cue), ['breath']);
+    assert.deepEqual(new Set(catalog.ambienceAssets.map(a => a.cue)), new Set(Object.keys(cues)));
     assert.doesNotMatch(JSON.stringify(catalog), /禁用角色|phoneme_start|https:|apiKey/);
 });
 

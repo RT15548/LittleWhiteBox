@@ -2051,10 +2051,14 @@ export function injectAssistantStyles(rootId) {
             max-width: none;
             min-width: 0;
         }
-        .xb-assistant-model-picker .xb-assistant-compose-menu-item span { overflow-wrap: anywhere; }
-        .xb-assistant-model-picker .xb-assistant-compose-menu-item span[aria-hidden] { margin-inline-start: auto; color: var(--xb-assistant-accent-strong); }
-        .xb-assistant-model-picker small, .xb-assistant-model-picker .xb-assistant-picker-back { color: var(--xb-assistant-text-soft); }
-        .xb-assistant-model-picker small { flex: none; }
+        .xb-assistant-compose .xb-assistant-model-picker .xb-assistant-compose-menu-item {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px;
+            padding-block: 8px; overflow-wrap: anywhere; font-weight: 600;
+        }
+        .xb-assistant-model-picker small { color: var(--xb-assistant-text-soft); font-size: 12px; font-weight: 400; }
+        .xb-assistant-model-picker .xb-assistant-compose-menu-item span[aria-hidden] {
+            grid-area: 1 / 2 / 3 / 3; font-size: 18px; color: var(--xb-assistant-text-soft);
+        }
         .xb-assistant-picker-list { max-height: min(45vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
         .xb-assistant-picker-list.is-provider { max-height: min(58vh, 420px); }
         .xb-assistant-picker-list > small { display: block; padding: 8px 10px; }

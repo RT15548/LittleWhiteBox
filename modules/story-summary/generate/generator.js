@@ -25,6 +25,7 @@ import { getTextFilterRules } from '../data/config.js';
 import { memoryPolicy } from '../data/memory-policy.js';
 import { getSummarySourceEnd } from './source-boundary.js';
 import { normalizeSummaryDelayFloors } from '../data/summary-delay.js';
+import { getSummarySourceStart } from '../data/summary-opening.js';
 import { prepareSummaryResult } from './summary-result.js';
 import { rebaseGeneratedEvents } from './rebase-events.js';
 import { formatModelArcProgress } from './arc-progress.js';
@@ -73,9 +74,9 @@ export function formatExistingSummaryForAI(store) {
 }
 
 export function buildIncrementalSlice(targetMesId, lastSummarizedMesId, maxPerRun = 100, delayFloors = 0, filterRules = getTextFilterRules(), sourceFloors = null) {
-    const { chat, name1, name2 } = getContext();
+    const { chat, name1, name2, chatMetadata } = getContext();
 
-    const start = Math.max(0, (lastSummarizedMesId ?? -1) + 1);
+    const start = getSummarySourceStart(lastSummarizedMesId, chatMetadata);
     const rawEnd = getSummarySourceEnd(chat, targetMesId, delayFloors);
     // A run revalidates its original input floors, not subsequent hide/unhide changes.
     const selected = sourceFloors === null ? null : new Set(sourceFloors);
@@ -270,7 +271,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
     onProgress?.({ stage: 'followup' });
     xbLog.info(MODULE_ID, `总结完成，已更新至 ${slice.endMesId + 1} 楼`);
     if (!signal?.aborted && getChatIdentity(getContext()) === targetIdentity) {
-        notifySummaryCommitted({ chatId: targetChatId, identity: targetIdentity, start: lastSummarized + 1, cutoff: slice.endMesId });
+        notifySummaryCommitted({ chatId: targetChatId, identity: targetIdentity, start: slice.endMesId - slice.count + 1, cutoff: slice.endMesId });
     }
 
     if (parsed.factUpdates?.length) {

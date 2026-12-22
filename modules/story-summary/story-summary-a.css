@@ -363,7 +363,7 @@ h1 {
     color: var(--hl);
 }
 
-#keep-visible-count {
+.archive-setting input.summary-floor-count[type="number"] {
     width: 3.5em;
     min-width: 3em;
     max-width: 4em;
@@ -382,13 +382,13 @@ h1 {
     appearance: textfield;
 }
 
-#keep-visible-count::-webkit-outer-spin-button,
-#keep-visible-count::-webkit-inner-spin-button {
+.summary-floor-count::-webkit-outer-spin-button,
+.summary-floor-count::-webkit-inner-spin-button {
     -webkit-appearance: none;
     margin: 0;
 }
 
-#keep-visible-count:focus {
+.archive-setting input.summary-floor-count[type="number"]:focus {
     border-color: var(--acc);
     outline: none;
 }

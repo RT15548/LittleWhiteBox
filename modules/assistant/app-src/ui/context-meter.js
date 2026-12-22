@@ -24,14 +24,13 @@ export function contextMeterMarkup() {
     </details>`;
 }
 
-export function renderContextMeter(root, state, { summaryTriggerTokens, reportedTokens }) {
+export function renderContextMeter(root, state, { summaryTriggerTokens }) {
     const meter = root.querySelector('#xb-assistant-context-meter');
-    const { budgetTokens } = state.contextStats;
-    const usedTokens = reportedTokens ?? state.contextStats.usedTokens;
+    const { budgetTokens, usedTokens, source } = state.contextStats;
     const percent = budgetTokens > 0 ? Math.min(100, Math.max(0, usedTokens / budgetTokens * 100)) : 100;
     meter.style.setProperty('--context-fill', `${percent}`);
     meter.classList.toggle('is-warning', usedTokens >= budgetTokens || (summaryTriggerTokens !== null && usedTokens > summaryTriggerTokens));
-    const usage = C.contextUsage(formatTokenCount(usedTokens), formatTokenCount(budgetTokens), reportedTokens === undefined);
+    const usage = C.contextUsage(formatTokenCount(usedTokens), formatTokenCount(budgetTokens), source !== 'reported');
     meter.setAttribute('aria-label', `${C.context}：${usage}`);
     root.querySelector('#xb-assistant-context-total').textContent = usage;
     const table = root.querySelector('.xb-assistant-model-usage');

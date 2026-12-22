@@ -112,12 +112,13 @@ test('Vibe browser requests use the existing host with the distributed runtime',
     const source = readFileSync(path.resolve(__dirname, '../../../modules/draw/providers/novelai/novel-draw.js'), 'utf8');
     const { resolveNovelAIEncodeVibeApi } = await import('../../../modules/draw/providers/novelai/novel-request-config.js');
     const { clampVibeInfoExtracted } = await import('../../../modules/draw/providers/novelai/vibe.js');
-    const { drawingRuntimeHeaders, DRAWING_RUNTIME_ABI } = await import('../../../modules/draw/shared/drawing-runtime-client.js');
+    const { drawingRuntimeHeaders } = await import('../../../modules/draw/shared/drawing-runtime-client.js');
+    const { describeNovelBackend } = await import('../../../modules/draw/providers/novelai/novel-backend-status.js');
     const context = {
         URL, Uint8Array, btoa, location: { href: backend },
         NAI_BACKEND_BASE: backend, NAI_BACKEND_GENERATE_V2: `${backend}/v2/generate-image`,
         NovelDrawError: Error, ErrorType: {}, SERVER_PLUGIN_COPY: { install: '', update: '' },
-        resolveNovelAIEncodeVibeApi, clampVibeInfoExtracted, drawingRuntimeHeaders, DRAWING_RUNTIME_ABI, novelBackendTransport,
+        resolveNovelAIEncodeVibeApi, clampVibeInfoExtracted, drawingRuntimeHeaders, describeNovelBackend, novelBackendTransport,
         getRequestHeaders: () => ({ 'Content-Type': 'application/json', 'X-CSRF-Token': 'isolated' }),
         checkBackendPluginStatus: async () => ({ ...await (await fetch(`${backend}/status`)).json(), ready: true }),
         fetch: (url, options) => { browserCalls.push({ url, options }); return fetch(url, options); },

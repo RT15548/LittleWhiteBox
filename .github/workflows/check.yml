@@ -9,6 +9,7 @@ permissions:
 jobs:
   standalone:
     name: Developer checkout
+    needs: references
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,27 +17,83 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: ./.github/actions/install-candidate
+        if: needs.references.outputs.candidate
+        with:
+          name: ${{ needs.references.outputs.candidate }}
       - run: npm ci
       - run: npm test -- standalone
         env:
           # Use the runner's installed Chrome, not Ubuntu's chromium snap launcher.
           LWB_TEST_CHROMIUM: /usr/bin/google-chrome
   references:
+    # All pushes and pull requests check committed artifacts by default.
+    # LWB_BUILD opts main into source compilation and verified output delivery.
     runs-on: ubuntu-latest
     outputs:
+      candidate: ${{ steps.build.outputs.name }}
       hosts: ${{ steps.references.outputs.hosts }}
       repository: ${{ steps.references.outputs.repository }}
       defaultVerificationVersion: ${{ steps.references.outputs.defaultVerificationVersion }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - id: references
         shell: bash
         run: |
           node --input-type=module -e '
             import fs from "node:fs";
             const config = JSON.parse(fs.readFileSync("scripts/host/official.json"));
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `repository=${config.repository}\ndefaultVerificationVersion=${config.defaultVerificationVersion}\nhosts=${JSON.stringify(Object.entries(config.verificationVersions).map(([version, commit]) => ({version, commit})))}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `repository=${config.repository}\ndefaultVerificationVersion=${config.defaultVerificationVersion}\ndefaultVerificationCommit=${config.verificationVersions[config.defaultVerificationVersion]}\nhosts=${JSON.stringify(Object.entries(config.verificationVersions).map(([version, commit]) => ({version, commit})))}\n`);
           '
+      - id: development
+        if: >-
+          github.event_name == 'push' &&
+          vars.LWB_BUILD == 'true' &&
+          github.ref == 'refs/heads/main'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.references.outputs.repository }}
+          ref: ${{ steps.references.outputs.defaultVerificationCommit }}
+          path: host
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: steps.development.outcome == 'success'
+        with:
+          path: host/public/scripts/extensions/third-party/LittleWhiteBox
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.development.outcome == 'success'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: host/public/scripts/extensions/third-party/LittleWhiteBox/package-lock.json
+      - run: npm ci
+        if: steps.development.outcome == 'success'
+        working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
+      - id: build
+        if: steps.development.outcome == 'success'
+        working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
+        run: |
+          export LWB_CLOUD_CANDIDATE=1
+          export LWB_CANDIDATE_SIGNATURE="$(git log -1 --format='%(trailers:key=Runtime-signature,valueonly)')"
+          npm run build -- --candidate
+          echo "name=candidate-${GITHUB_SHA}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.build.outcome == 'failure'
+        with:
+          name: signature-required-${{ github.sha }}-${{ github.run_attempt }}
+          path: host/public/scripts/extensions/third-party/LittleWhiteBox/output/signature-required
+          if-no-files-found: ignore
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.name
+        with:
+          name: ${{ steps.build.outputs.name }}
+          path: host/public/scripts/extensions/third-party/LittleWhiteBox/output/cloud-package/
+          if-no-files-found: error
+          retention-days: 3
   check:
     needs: references
     runs-on: ubuntu-latest
@@ -59,9 +116,13 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: host/public/scripts/extensions/third-party/LittleWhiteBox/package-lock.json
+      - uses: ./host/public/scripts/extensions/third-party/LittleWhiteBox/.github/actions/install-candidate
+        if: needs.references.outputs.candidate
+        with:
+          name: ${{ needs.references.outputs.candidate }}
       - run: npm ci
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
-      # Do not build first: doing so would hide stale committed artifacts.
+      # Compare with the received candidate or, for normal CI, the committed files.
       - run: npm run check -- build
         if: matrix.host.version == needs.references.outputs.defaultVerificationVersion
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
@@ -72,37 +133,35 @@ jobs:
       - run: npm run check -- host
         working-directory: host/public/scripts/extensions/third-party/LittleWhiteBox
 
-  release:
-    name: Publish 小白X
-    needs: [standalone, check]
+  verified:
+    needs: [references, standalone, check]
     if: >-
+      needs.references.outputs.candidate &&
       github.event_name == 'push' &&
-      github.repository == 'RT15548/LittleWhiteBox' &&
-      github.ref == 'refs/heads/main' &&
-      contains(github.event.head_commit.message, 'Development-tip: ')
+      vars.LWB_BUILD == 'true' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - name: Publish the prepared release notes
-        shell: bash
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/install-candidate
+        with:
+          name: ${{ needs.references.outputs.candidate }}
+      # The checkout token does not trigger another push workflow. A newer
+      # main makes this normal, non-forced push fail rather than overwrite it.
+      - name: Commit verified files
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(node -p "require('./manifest.json').version")
-          tag="v$version"
-          # prepare-release.mjs puts the hand-written Markdown between the subject and the Git trailer.
-          notes=$(git show -s --format=format:%b | sed '$d')
-          if [[ "$(git show -s --format=%s)" != "Release $version" || ! "$notes" =~ [^[:space:]] ]]; then
-            echo "::error::正式提交的版本号与 manifest.json 不符，或缺少更新说明。"
-            exit 1
-          fi
-
-          # Re-running acceptance must preserve subsequent edits on GitHub.
-          if gh release view "$tag" --json url --jq .url; then
-            exit 0
-          fi
-          gh release create "$tag" --target "$GITHUB_SHA" --title "小白X $version" --notes-file - <<< "$notes"
+          LWB_BUILD: ${{ vars.LWB_BUILD }}
+        run: node scripts/cloud-deliver.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: littlewhitebox-${{ github.sha }}-${{ github.run_attempt }}
+          path: output/cloud-package/delivery.json
+          if-no-files-found: error
+          retention-days: 3

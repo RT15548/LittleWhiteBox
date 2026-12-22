@@ -5,10 +5,17 @@ export function readingMode(studio) {
     return readingModes.includes(studio?.mode) ? studio.mode : 'agent';
 }
 
-// The old global default was true even in modes with no automatic extraction.
-// Never let an upgrade start sending replies to an Agent without a click.
-export function supportsAutoSpeak(studio) {
-    return studio?.autoAfterReply === true || ['script', 'legacy'].includes(readingMode(studio));
+// Each method owns its consent. In particular, a local reader must never
+// authorise sending the next reply to the scene Agent.
+export function replyAction(studio) {
+    const mode = readingMode(studio);
+    const action = studio?.onReply?.[mode];
+    if (action === 'play' || (action === 'prepare' && mode !== 'legacy')) return action;
+    return 'manual';
+}
+
+export function withReplyAction(studio, action, mode = readingMode(studio)) {
+    return { ...studio, onReply: { ...studio.onReply, [mode]: action } };
 }
 
 // Import boundary for the original TTS file. Audio entries and keys stay untouched.
@@ -20,21 +27,18 @@ export function readTtsConfig(stored, provider) {
     // Apply the new default once, then respect explicit choices across restarts and providers.
     const studio = nextConfig.studio;
     if (studio?.modeVersion !== 1 || studio.mode !== readingMode(studio)) {
-        nextConfig.studio = { ...studio, mode: 'agent', modeVersion: 1 };
+        const upgrading = !studio && Object.keys(stored).length > 0;
+        nextConfig.studio = { ...studio, mode: upgrading ? 'legacy' : readingMode(studio), modeVersion: 1 };
         migrated = true;
     }
     // Do not turn on the host's disabled TTS module, change character bindings,
     // or replace a later manual selection on the next settings load.
     if (!nextConfig.studio.fishDefaultsApplied) {
-        nextConfig.studio = { ...nextConfig.studio, provider: 'fish', fishAuto: false, fishDefaultsApplied: true };
-        // Remove the old preset default so the Agent editor and runtime use
-        // their common 20k default. Leave shared presets and other limits alone.
-        const presets = nextConfig.studio.agent?.apiPresets;
-        if (Array.isArray(presets)) for (const preset of presets) {
-            if (preset?.provider !== 'shared' && preset?.maxTokens === 4096) delete preset.maxTokens;
-        }
-        nextConfig.fish = { ...nextConfig.fish, model: DEFAULT_MODEL };
-        nextConfig.showFloatingButton ??= true;
+        const native = provider.settingsKey === 'volc' ? 'doubao' : provider.settingsKey;
+        const legacy = nextConfig.studio.mode === 'legacy';
+        nextConfig.studio = { provider: legacy ? native : 'fish', fishAuto: false, ...nextConfig.studio, fishDefaultsApplied: true };
+        nextConfig.fish = { model: DEFAULT_MODEL, ...nextConfig.fish };
+        nextConfig.showFloatingButton ??= !legacy;
         migrated = true;
     }
     for (const [key, legacy, min, initial] of [['days', 'cacheDays', 1, 7], ['maxEntries', 'cacheMaxEntries', 10, 200], ['maxMB', 'cacheMaxMB', 10, 200]]) {
@@ -45,7 +49,16 @@ export function readTtsConfig(stored, provider) {
     if (old && Object.hasOwn(old, 'localCacheEnabled')) { delete old.localCacheEnabled; migrated = true; }
     nextConfig.cache = cache;
     const normalized = provider.normalizeSettings(nextConfig[provider.settingsKey] ??= {});
-    nextConfig.autoSpeak = supportsAutoSpeak(nextConfig.studio) && nextConfig.autoSpeak !== false;
+    // Original autoSpeak belongs to the original reader. The experimental
+    // autoAfterReply bit was shared across methods and has no consent scope.
+    if (!nextConfig.studio.onReply) {
+        const mode = nextConfig.studio.mode;
+        const resume = mode === 'legacy' ? nextConfig.autoSpeak !== false : mode === 'script' && nextConfig.autoSpeak === true;
+        nextConfig.studio = withReplyAction(nextConfig.studio, resume ? 'play' : 'manual');
+        delete nextConfig.autoSpeak;
+        delete nextConfig.studio.autoAfterReply;
+        migrated = true;
+    }
     // Retire fields that the chat text extractor never reads; preserve the active range rules.
     for (const key of ['skipTags', 'skipCodeBlocks']) {
         if (!Object.hasOwn(nextConfig, key)) continue;
@@ -63,6 +76,14 @@ export function readTtsConfig(stored, provider) {
 
 export function mergeTtsConfig(current, patch, settingsKey) {
     const next = { ...current, ...patch };
+    // The original settings frame submits all checkboxes even when just
+    // changing speed. An unchecked box must not discard a prepare-only choice.
+    if (Object.hasOwn(patch, 'autoSpeak')) {
+        if (patch.autoSpeak !== (replyAction(next.studio) === 'play')) {
+            next.studio = withReplyAction(next.studio, patch.autoSpeak ? 'play' : 'manual');
+        }
+        delete next.autoSpeak;
+    }
     if (patch[settingsKey]) next[settingsKey] = { ...current[settingsKey], ...patch[settingsKey] };
     if (patch.cache) next.cache = { ...current.cache, ...patch.cache };
     return next;
@@ -72,5 +93,7 @@ const commonSettings = ['autoSpeak', 'readRanges', 'skipRanges', 'readRangesEnab
 
 // The settings frame can read and patch only its own backend and the shared controls.
 export function settingsView(config, settingsKey) {
-    return Object.fromEntries([...commonSettings, settingsKey].filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
+    const view = Object.fromEntries([...commonSettings, settingsKey].filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
+    if (config.studio) view.autoSpeak = replyAction(config.studio) === 'play';
+    return view;
 }

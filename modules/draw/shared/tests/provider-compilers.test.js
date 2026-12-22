@@ -200,6 +200,7 @@ test('NovelAI compiler emits deterministic V5 stream requests without browser gl
         negativePrefix: 'bad',
         knownCharacters: KNOWN_CHARACTERS,
         autoLearnEnabled: true,
+        generationAvatars: ['initial-card.png'],
         autoLearnMode: 'auto_update',
         seeds: [987654321, 123456789],
     });
@@ -216,6 +217,8 @@ test('NovelAI compiler emits deterministic V5 stream requests without browser gl
     assert.match(item.request.payload.parameters.negative_prompt, /bad/);
     assert.deepEqual(compiled.artifacts[0].providerMetadata.autoLearnCharacters, SCENE_PLAN[0].chars);
     assert.equal(compiled.artifacts[0].providerMetadata.autoLearnMode, 'auto_update');
+    assert.deepEqual(compiled.artifacts[0].providerMetadata.generationAvatars, ['initial-card.png']);
+    assert.doesNotMatch(JSON.stringify(item.request), /initial-card/);
 });
 
 test('NovelAI compiler keeps the released V4.5 JSON payload contract', () => {

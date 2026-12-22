@@ -18,12 +18,18 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
     // clears the conversation, the next message freezes the current position instead.
     let failed = null;
 
-    function takeHandoff(draft) {
+    function draftHandoff(draft) {
         const retry = failed && failed.sessionId === state.assistantSessionId
             && draft.content.trimStart().startsWith(failed.content.trim())
             && failed.attachments.every(attachment => draft.attachments.includes(attachment)) ? failed.handoff : null;
-        failed = null;
         return retry ?? freezeHandoff();
+    }
+
+    function previewDraft(input) {
+        const content = input.value.trim();
+        const attachments = state.draftAttachments;
+        if (!content && !attachments.length) return;
+        return { role: 'user', content, attachments, handoff: draftHandoff({ content, attachments }).text };
     }
 
     function closeWith(attemptClose) {
@@ -63,7 +69,8 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
         if (!draft.content.trim() && !attachments.length) return;
         const run = prepareRun();
         if (!run) return;
-        const handoff = takeHandoff(draft);
+        const handoff = draftHandoff(draft);
+        failed = null;
         input.value = '';
         state.draftAttachments = [];
         state.composeMenuOpen = false;
@@ -112,6 +119,6 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
         else render();
     }
 
-    return { submit, continueFromNotice, reroll, closeWith, waitForPendingSend: () => pendingSend?.saving,
+    return { submit, previewDraft, continueFromNotice, reroll, closeWith, waitForPendingSend: () => pendingSend?.saving,
         reservedAttachmentSlots: () => pendingSend?.attachmentSlots ?? 0 };
 }

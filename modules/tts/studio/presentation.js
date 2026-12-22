@@ -3,6 +3,7 @@ import { lyric } from './script.js';
 import { roleCues as cues } from './sound-presets.js';
 import { builtinFor } from './builtin-sounds.js';
 
+export const repairLabel = '继续补充台词（可能计费）';
 export const chorus = line => line?.parts?.length > 1 && !line.voice;
 export const speaker = (line, take) => chorus(line) ? '合唱' :
     line?.speaker || (line?.narration ? '旁白' : line?.voice?.name || take?.speaker || '默认');
@@ -27,7 +28,7 @@ export function soundEditor(ambience, index) {
     const more = el('small', '');
     edit.append(label, more, icon('forward'));
     edit.paint = line => {
-        edit.hidden = !line || !ambience?.open;
+        edit.hidden = !line || line.invalid || !ambience?.open;
         const events = soundEvents(line).map(soundLabel);
         edit.classList.toggle('assigned', !!events.length);
         label.textContent = '本句环境音 · ' + (events.join(' / ') || '添加音效');

@@ -14,7 +14,7 @@ import { createDelegateRunner } from '../../agent-core/runtime/delegate-runner.j
 import { parseToolCallArguments } from '../../agent-core/runtime/tool-arguments.js';
 import { continuationPrompt, createSuccessReminder, createToolBatchFeedback } from './runtime/tool-batch-feedback.js';
 import { agentErrorGuidance } from '../../agent-core/runtime/error-guidance.js';
-import { chatWithUsage, recordModelUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
+import { chatWithUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
 import { assistantWebParameters, runAssistantWebTool } from '../web/tools.js';
 import { isWebTool } from './tooling.js';
 import { createWebResults } from '../../agent-core/runtime/web-results.js';
@@ -24,7 +24,7 @@ import {
     hasVisibleText,
 } from '../../agent-core/runtime/protocol.js';
 import { createApprovalController } from './runtime/approvals.js';
-import { createContextStatsController, recordMainUsage } from './runtime/context-stats.js';
+import { createContextStatsController, measureContextInput, recordMainUsage } from './runtime/context-stats.js';
 import { createHostToolRequestController } from './runtime/host-tool-requests.js';
 import { assistantToolInputFailure } from './runtime/tool-input.js';
 import { projectDelegateHandoff, projectToolFailure } from './runtime/tool-failure.js';
@@ -743,24 +743,20 @@ export function createAssistantRuntime(deps) {
     function mainRequestContext(delivery, options = {}) {
         const imageInput = state.activeRun?.imagePolicy?.enabled() ?? imageInputEnabled('main');
         const tools = resolveToolDefinitions({ role: 'main', imageInput, providerConfig: mainProvider() });
-        return { ...options, imageInput, delivery, requestTools: delivery ? [...tools, ...delivery.definitions] : tools };
+        return { ...options, imageInput, delivery, requestTools: delivery ? [...tools, ...delivery.definitions] : tools,
+            ...(mainProvider().provider === 'anthropic' && { anthropicPromptCache }) };
     }
 
-    function updateDisplayContextStats(savedSettings, draft = '') {
+    function updateDisplayContextStats(savedSettings, draft) {
         const run = state.activeRun;
         const options = mainRequestContext(run?.requestContext?.delivery ?? createResponseDelivery(run?.deliverySettings ?? savedSettings, mainProvider()), run?.requestContext);
         const messages = getActiveContextMessages();
-        if (!run && (draft || state.draftAttachments?.length)) messages.push({ role: 'user', content: draft, attachments: state.draftAttachments ?? [] });
+        if (draft) messages.push(draft);
         return updateContextStats(toProviderMessages(messages, { ...options, estimateImages: true }), options.requestTools);
     }
 
     async function runAssistantLoop(run, retry) {
         let deliveredMessage;
-        run.onDelegateUsage = usage => {
-            recordModelUsage(state, run, usage, { auxiliary: true });
-            // A delegate can follow delivery in the same batch. Its receipt saves both updates.
-            if (deliveredMessage) deliveredMessage.turnUsage = run.turnUsage;
-        };
         const webResults = createWebResults(createRequestId);
         run.imagePolicy ??= bindImages('main');
         const providerConfig = run.providerConfig ??= getActiveProviderConfig();
@@ -826,6 +822,7 @@ export function createAssistantRuntime(deps) {
             let resolvedToolCalls;
             try {
                 const requestTask = {
+                    promptCacheKey: state.assistantSessionId,
                     tools: requestTools,
                     toolChoice: 'auto',
                     temperature: providerConfig.temperature,
@@ -894,10 +891,12 @@ export function createAssistantRuntime(deps) {
                 if (run.requestHadImages) requestTask.retainSession = false;
                 // The adapter may await before dispatch; it must not send a request built for an old image setting.
                 requestTask.isCurrent = () => imageInput === run.imagePolicy.enabled();
+                // Streaming renders may already include part of the answer by the time usage arrives.
+                const measurement = measureContextInput(budgetMessages, requestTools, providerConfig);
                 let promptCache;
                 try {
                     result = await chatWithUsage(adapter, requestTask, usage => {
-                        promptCache = recordMainUsage(state, run, usage);
+                        promptCache = recordMainUsage(state, run, usage, measurement);
                     }, retry.transport);
                 } catch (error) {
                     if (error?.code === 'AGENT_REQUEST_STALE') {
@@ -1100,7 +1099,7 @@ export function createAssistantRuntime(deps) {
             try {
                 const previousCount = state.compactions?.length || 0;
                 await ensureContextBudget(null, run.controller.signal,
-                    { ...mainRequestContext(null), manual: true, estimateImages: true });
+                    { ...mainRequestContext(createResponseDelivery(run.deliverySettings, run.providerConfig)), manual: true, estimateImages: true });
                 if ((state.compactions?.length || 0) === previousCount) showToast(COMPOSER_COPY.noHistory);
                 else if (!state.messages.length) showToast(ACTIVITY_COPY.contextSummarized);
             } finally {

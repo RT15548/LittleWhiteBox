@@ -1,0 +1,20 @@
+name: Install development build
+description: Stage the same generated files in each clean acceptance checkout.
+inputs:
+  name:
+    description: Artifact from this workflow's build job
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ github.action_path }}/../../../output/cloud-package
+    - shell: bash
+      working-directory: ${{ github.action_path }}/../../..
+      run: |
+        node --input-type=module -e '
+          import { installCandidate } from "./scripts/build/cloud-package.mjs";
+          installCandidate(process.cwd(), "output/cloud-package", process.env.GITHUB_SHA);
+        '

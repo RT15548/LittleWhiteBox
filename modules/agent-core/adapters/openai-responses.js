@@ -291,6 +291,7 @@ export class OpenAIResponsesAdapter {
         const body = {
             model: this.config.model,
             input: buildInputMessages(task, resolveResponsesInstructionRole(this.config)),
+            ...(task.promptCacheKey ? { prompt_cache_key: task.promptCacheKey } : {}),
             ...(Array.isArray(task.tools) && task.tools.length
                 ? {
                     tools: task.tools.map((tool) => ({

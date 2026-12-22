@@ -1,8 +1,11 @@
 import { TTS_PROVIDER_OPTIONS } from '../../providers/registry.js';
-import { deleteTakes, getRetention, pruneTakes, readReply, readStem, readTakes, selectTake, watchPage } from './store.js';
+import { deleteTakes, getRetention, pruneTakes, readOrder, readReply, readStem, readTakes, selectTake, watchPage } from './store.js';
 import { exportAudio } from './export.js';
+import { getDraft, replyKey } from '../drafts.js';
+import { identify, lineKey, matchesMetadata, orderedTakes, visibleRows } from '../timeline.js';
+import { digest, lyric } from '../script.js';
 
-export { saveTake, listTakes, getActiveTake, selectTake, pruneTakes, readReply, readStem } from './store.js';
+export { saveTake, onRemoved, syncOrder, listTakes, getActiveTake, selectTake, pruneTakes, readReply, readStem } from './store.js';
 export { exportAudio, playbackBlob } from './export.js';
 
 const paths = {
@@ -15,6 +18,43 @@ const engines = TTS_PROVIDER_OPTIONS.filter(option => option.load);
 const mb = 1024 * 1024;
 const sizeText = bytes => bytes < mb ? Math.ceil(bytes / 1024) + ' KB' : (bytes / mb).toFixed(1) + ' MB';
 const timeText = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
+
+// A recording can outlive the draft that defined its playback order.
+async function scriptFor(row) {
+    const saved = row.draftId && await getDraft(row.draftId);
+    if (saved && (saved.sourceId || replyKey(saved.id, saved.rows)) === row.sourceId) {
+        return saved.rows.map((line, i) => identify(line, saved.id, i));
+    }
+    return readOrder(row.sourceId);
+}
+
+function canAdopt(line, row) {
+    if (!line || line.invalid) return false;
+    if (!line.rowKey) return lyric(line.text) === row.text;
+    return line.rowKey === row.rowKey || line.textKey === digest(row.text);
+}
+
+export async function adoptTake(row) {
+    const script = await scriptFor(row);
+    const line = script?.find(r => r.slot === row.index);
+    if (script && !canAdopt(line, row)) {
+        throw new Error('台词内容已改变，这版录音可试听或下载，无法替换当前台词');
+    }
+    return selectTake(row.sourceId, row.index, row.requestKey, row.id, line && (line.rowKey ?? lineKey(line)));
+}
+
+export async function exportReply(row, studio) {
+    const script = await scriptFor(row);
+    const takes = await readReply(row.sourceId);
+    if (script) return orderedTakes(visibleRows(script, studio), takes);
+    // Early recordings only have monotonically allocated slots. Supplementing
+    // appended slots but did not rewrite total on already recorded takes.
+    const total = Math.max(0, ...takes.map(t => t.total));
+    if (total !== takes.length || new Set(takes.map(t => t.index)).size !== total ||
+        takes.some(t => t.index < 0 || t.index >= total)) throw new Error('录音不完整，请检查缺少的分段');
+    const ordered = visibleRows(takes.map(t => ({ ...t, narration: t.category === '旁白', thought: t.category === '心理' })), studio);
+    return ordered.map((t, index) => ({ ...t, index, total: ordered.length }));
+}
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 
 export function mountRecordings(root, { preview, stop, notify, onSelect, getConfig, chatKey } = {}) {
@@ -190,7 +230,7 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         const sourceId = row?.sourceId || '';
         if (row) {
             const label = row.label || '同一条回复';
-            const read = () => readReply(sourceId);
+            const read = () => exportReply(row, getConfig?.()?.studio);
             reply.append(button('返回全部', () => focusReply(null)), el('strong', '', label),
                 button('整条 ZIP', () => runExport(read, 'zip', label)),
                 button('合并 WAV', () => runExport(read, 'wav', label), 'primary'));
@@ -303,7 +343,13 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
     const next = iconButton('next', '下一页', () => load({ page: state.page + 1 }));
     const pages = el('span', 'muted');
     footer.append(prev, pages, next);
-    function renderRow(row) {
+    function renderRow(row, script) {
+        // Display the current position in the complete script. The stored
+        // index is a recording slot and never moves when lines are inserted.
+        const index = script ? script.findIndex(line => line.slot === row.index) : row.index;
+        const line = script?.[index];
+        const selectedTake = row.chosen && (!script || matchesMetadata(line, row));
+        const position = index < 0 ? '旧台词' : (index + 1) + '/' + (script?.length ?? row.total) + ' 段';
         const item = el('div', 'rec-item');
         item.dataset.id = String(row.id);
         const box = input('checkbox', '选择录音 ' + row.id);
@@ -320,7 +366,7 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         const text = el('span', 'rec-text', row.text);
         heading.append(el('strong', '', row.speaker || '旁白'), el('span', '', engine), el('span', '', row.label || ''));
         const meta = el('span', 'muted rec-meta', [
-            (row.index + 1) + '/' + row.total + ' 段', 'v' + row.version,
+            position, 'v' + row.version,
             dateFormat.format(row.createdAt), sizeText(row.size),
         ].join(' · '));
         const detail = el('span', 'muted rec-more', [row.category, row.voiceId, row.model, row.type].filter(Boolean).join(' · '));
@@ -329,12 +375,13 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         info.setAttribute('aria-expanded', 'false');
         info.onclick = () => info.setAttribute('aria-expanded', String(info.classList.toggle('is-open')));
         const actions = el('div', 'rec-tools rec-actions');
-        const use = button(row.chosen ? '已采用' : '采用', async () => {
-            const result = await selectTake(row.sourceId, row.index, row.requestKey, row.id);
+        const outdated = script && !canAdopt(line, row);
+        const use = button(outdated ? '旧台词' : selectedTake ? '已采用' : '采用', async () => {
+            const result = await adoptTake(row);
             await onSelect?.(result);
-            tell('第 ' + (row.index + 1) + ' 段已采用 v' + row.version);
-        }, row.chosen ? 'rec-chosen' : '');
-        use.disabled = !!row.chosen;
+            tell('第 ' + (index + 1) + ' 段已采用 v' + row.version);
+        }, selectedTake ? 'rec-chosen' : '');
+        use.disabled = !!(outdated || selectedTake);
         actions.append(use);
         if (row.stems?.length) {
             const originals = el('details', '');
@@ -347,14 +394,27 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
             actions.append(originals);
         }
         if (!state.sourceId) actions.append(button('同回复', () => focusReply(row)));
-        const name = [row.label || '录音', row.index + 1, 'v' + row.version].join('-');
+        const name = [row.label || '录音', index < 0 ? '旧台词' : index + 1, 'v' + row.version].join('-');
         actions.append(iconButton('download', '下载此段', () => runExport(() => readTakes([row.id]), 'single', name)),
             iconButton('delete', '删除此段', () => remove([row.id])));
         item.append(box, play, info, actions);
         return item;
     }
-    function paint(newView) {
-        if (disposed) return;
+    let revision = 0;
+    async function paint(newView) {
+        const currentPage = ++revision;
+        const scripts = new Map();
+        for (const row of newView.rows) {
+            if (!scripts.has(row.sourceId)) scripts.set(row.sourceId, scriptFor(row));
+        }
+        let lines;
+        try {
+            lines = await Promise.all(newView.rows.map(row => scripts.get(row.sourceId)));
+        } catch (error) {
+            if (currentPage === revision && !disposed) fail(error);
+            return;
+        }
+        if (currentPage !== revision || disposed) return;
         view = newView;
         const count = Math.max(1, Math.ceil(view.total / state.pageSize));
         if (state.page > count) {
@@ -366,7 +426,7 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
         next.disabled = state.page >= count;
         footer.hidden = count <= 1;
         summary.textContent = view.total + ' 条 · ' + sizeText(view.size);
-        list.replaceChildren(...view.rows.map(renderRow));
+        list.replaceChildren(...view.rows.map((row, i) => renderRow(row, lines[i])));
         if (!view.total) {
             const text = state.query || state.provider || state.chosen ? '没有符合条件的录音' : '暂无录音，合成后的音频会保存在这里';
             list.append(el('div', 'rec-empty muted', text));
@@ -375,9 +435,11 @@ export function mountRecordings(root, { preview, stop, notify, onSelect, getConf
     }
     function load(patch) {
         if (disposed) return;
+        revision++;
         Object.assign(state, patch);
         subscription?.unsubscribe();
         subscription = watchPage(state, paint, error => {
+            revision++;
             list.replaceChildren();
             fail(error);
         });

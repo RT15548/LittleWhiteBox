@@ -140,7 +140,7 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
                 reasoning: config.reasoning, signal, captureRawAssistantMessage: true,
                 ...(kind === 'maintenance' ? { onStreamProgress: snapshot => {
                     if (!delivery && !pages && !session?.hasPending && !recovery) onStream(snapshot);
-                } } : {}), ...request }, onUsage && (usage => onUsage(usage, kind)));
+                } } : {}), ...request }, onUsage && (usage => onUsage(usage, kind, config)));
             recordMemoryResponse(call, result);
             return { result, call };
         } catch (error) {

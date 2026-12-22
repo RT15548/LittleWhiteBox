@@ -54,9 +54,13 @@ function buildTokenCounterMessages(messages = [], tools = [], providerConfig = {
         if (googleContent && ['google', 'google-vertex'].includes(providerConfig.provider)) {
             return googleReplayForCounting(googleContent);
         }
+        if (providerConfig.provider === 'openai-responses' && payload?.openAIResponseOutput?.length) {
+            // Ciphertext is opaque replay state, not text. Keep the original items intact for the next request.
+            const content = JSON.stringify(payload.openAIResponseOutput, (key, value) => key === 'encrypted_content' ? undefined : value);
+            return { role: message.role, content };
+        }
         const nativeContent = providerConfig.provider === 'sillytavern-google' ? googleContent
-            : ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider) ? payload?.anthropicContent
-                : providerConfig.provider === 'openai-responses' ? payload?.openAIResponseOutput : null;
+            : ['anthropic', 'sillytavern-claude'].includes(providerConfig.provider) ? payload?.anthropicContent : null;
         if (nativeContent) return { role: message.role, content: JSON.stringify(nativeContent) };
         const preserved = message.role === 'assistant' ? message.providerPayload?.openaiCompatibleMessage : null;
         const reasoningContent = typeof preserved?.reasoning_content === 'string'

@@ -70,7 +70,7 @@ async function setup(t, { fail = false, finishHostFlush = async () => {}, messag
     };
     const rows = () => messagesTable.where('sessionId').equals(state.assistantSessionId).toArray();
     const send = () => flow.submit(input, () => {});
-    return { state, input, entered: entered.promise, release: release.resolve,
+    return { state, input, preview: () => flow.previewDraft(input), entered: entered.promise, release: release.resolve,
         events, dispatched, deliveries, close, send, resume: flow.continueFromNotice, reroll: flow.reroll, flushHostWrites, rows, hostHandoff: () => hostHandoff,
         appendDraftImageFiles, attachmentNotices };
 }
@@ -208,6 +208,7 @@ test('failed save races close, rolls back, and retries as one message and one mo
 // arriving during the failed save replaced the single pending slot, pairing A's text with B.
 test('retrying a failed message keeps its own handoff; one that arrived meanwhile stays for the next', async t => {
     const h = await setup(t, { fail: true });
+    const original = h.preview();
     const sending = h.send();
     await h.entered;
     h.deliveries.context('B');
@@ -215,10 +216,12 @@ test('retrying a failed message keeps its own handoff; one that arrived meanwhil
     await sending;
     assert.deepEqual(h.events, [['failed', true]]);
 
+    assert.equal(h.preview().handoff, original.handoff);
     await h.send();
     await h.flushHostWrites();
     const [row] = await h.rows();
     assert.equal(row.content, 'First message');
+    assert.equal(row.handoff, original.handoff);
     assert.match(row.handoff, /A\.txt/);
     assert.doesNotMatch(row.handoff, /B\.txt/);
     assert.deepEqual(h.events, [['failed', true], ['ack', 'A'], ['flush']]);

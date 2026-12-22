@@ -42,11 +42,13 @@ for (let i = 0; i < pcm.length; i += 2) pcm.writeInt16LE(Math.round(2400 * Math.
 const voice = 'a'.repeat(32);
 
 const talk = [
- {line:1,type:'话语',text:'出发！',speaker:'玛丽娜',addressees:['兰'],ambience:{type:'环境',cue:'asset',asset:1}},
- {line:2,type:'话语',text:'这不是原文',speaker:'兰'},
- {line:3,type:'话语',text:'放慢脚步。',speaker:'玛丽娜',ambience:{type:'环境',cue:'stop'}}
+    { id: 1, type: '话语', speaker: '玛丽娜', addressees: ['兰'], ambience: { type: '环境', cue: 'asset', asset: 1 } },
+    { id: 3, type: '话语', speaker: '玛丽娜', ambience: { type: '环境', cue: 'stop' } },
 ];
 const replies = ['天快亮了。', '我们去看日出吧。', '远处有座桥。', '走慢一点。', '明天见。'];
+const handoff = ['天色晚了。', '跟我来。', '到家了。'];
+const narrationOnly = '雨声渐渐停了。';
+const longTurn = '先听我说。'.repeat(170) + '就这些。';
 async function verify(width, height, twins = false, automatic = false) {
     const context = await browser.newContext({ viewport: { width, height }, isMobile: width < 600, hasTouch: width < 600, colorScheme: width < 600 ? 'dark' : 'light' });
     const page = await context.newPage();
@@ -80,15 +82,17 @@ async function verify(width, height, twins = false, automatic = false) {
         if (url.href.includes('generateContent')) return json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: pcm.toString('base64') } }] }, finishReason: 'STOP' }] });
         if (automatic && url.hostname === 'agent.test' && url.pathname.endsWith('/chat/completions')) {
             const input = JSON.parse(req.postData()).messages.at(-1).content;
-            const text = replies.find(quote => input.includes(quote));
+            const text = [...replies, ...handoff, narrationOnly, longTurn].find(quote => input.includes(quote));
             if (!text) { errors.push('unexpected automatic extraction'); return route.abort(); }
             if (text === replies[2]) await holdThird;
-            const content = JSON.stringify({ segments: [{ type: '话语', line: 1, speaker: '兰', text }] });
+            const content = JSON.stringify({ segments: text === narrationOnly ? [] : [{ type: '话语', id: 1, speaker: '兰' }] });
             return json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] });
         }
         if (url.hostname === 'agent.test' && url.pathname.endsWith('/chat/completions')) return json({
-            choices: [{ message: { role: 'assistant', content: JSON.stringify({ segments: !twins ? [{ line: 1, speaker: '芙宁娜', text: '你[换气]好。' }] :
-                calls.filter(c => c[0].includes('agent.test')).length > 1 ? [{ line: 2, speaker: '兰', text: '等我。' }] : talk }) }, finish_reason: 'stop' }],
+            choices: [{ message: { role: 'assistant', content: JSON.stringify({ segments: !twins
+                ? [{ id: 1, type: '话语', speaker: '芙宁娜', actions: [{ cue: '[换气]', before: '好。' }] }]
+                : JSON.parse(JSON.parse(req.postData()).messages.at(-1).content).missing
+                    ? [{ id: 2, type: '话语', speaker: '兰' }] : talk }) }, finish_reason: 'stop' }],
         });
         errors.push(url.href);
         return route.abort();
@@ -129,6 +133,10 @@ async function verify(width, height, twins = false, automatic = false) {
                 if (this.src.startsWith('blob:')) {
                     globalThis.mediaLog.push('play');
                     this.addEventListener('ended', () => globalThis.mediaLog.push('end'), { once: true });
+                    if (globalThis.holdPlayback) {
+                        globalThis.holdPlayback = false;
+                        return Promise.resolve();
+                    }
                 }
                 return play.apply(this, args);
             };
@@ -138,44 +146,48 @@ async function verify(width, height, twins = false, automatic = false) {
         const float = page.locator('#xb-tts-floating');
         const dot = button(float, label);
         const floorDot = id => page.locator('.xb-tts-panel[data-message-id="' + id + '"] .xb-tts-auto-dot');
-        const check = modal.getByRole('checkbox', { name: label, exact: true });
+        const check = modal.getByRole('combobox', { name: '收到新回复' });
         const panel = (id, state) => page.locator('.xb-tts-panel[data-message-id="' + id + '"][data-status="' + state + '"]');
         const synced = async (enabled, count) => {
             await page.waitForFunction(({ enabled, count }) => {
                 const dots = globalThis.document.querySelectorAll('.xb-tts-panel[data-auto="' + enabled + '"] .xb-tts-auto-dot[aria-pressed="' + enabled + '"]');
-                return dots.length === count && globalThis.saved.autoSpeak === enabled && globalThis.saved.studio.autoAfterReply === enabled;
+                return dots.length === count && globalThis.saved.studio.onReply.agent === (enabled ? 'play' : 'manual');
             }, { enabled, count });
             assert.equal(await dot.getAttribute('aria-pressed'), String(enabled));
             assert.deepEqual(await page.evaluate(() => [globalThis.saved.studio.pacing, globalThis.saved.studio.prefetch]), ['manual', false]);
         };
-        const arrive = texts => page.evaluate(lines => {
+        const arrive = texts => page.evaluate(({ lines, narrationOnly, longTurn }) => {
             const { document } = globalThis;
             for (const text of lines) {
                 const { chat } = globalThis.context;
                 const messageId = chat.length;
-                const mes = '兰说：「' + text + '」';
+                const mes = text === narrationOnly ? text : '兰说：「' + text + '」';
                 chat.push({ mes, name: '兰', is_user: false });
                 const node = document.createElement('div');
                 node.className = 'mes';
                 node.setAttribute('mesid', messageId);
                 const content = document.createElement('div');
                 content.className = 'mes_text';
-                content.textContent = mes;
+                if (text === longTurn) {
+                    const emphasis = document.createElement('strong');
+                    emphasis.textContent = text;
+                    content.append('兰说：「', emphasis, '」');
+                } else content.textContent = mes;
                 node.append(content);
                 document.querySelector('#chat').append(node);
                 globalThis.events.CHARACTER_MESSAGE_RENDERED({ messageId });
                 globalThis.events.MESSAGE_RECEIVED(messageId);
                 globalThis.events.GENERATION_ENDED();
             }
-        }, texts);
+        }, { lines: texts, narrationOnly, longTurn });
         // The legacy default autoSpeak=true must not opt an Agent into paid calls.
         assert.equal(await dot.getAttribute('aria-pressed'), 'false');
         assert.equal(await floorDot(0).getAttribute('aria-pressed'), 'false');
         await dot.click();
         await synced(true, 1);
         await page.evaluate(() => globalThis.xiaobaixTts.openSettings());
-        assert.equal(await check.isChecked(), true);
-        await check.uncheck();
+        assert.equal(await check.inputValue(), 'play');
+        await check.selectOption('manual');
         await synced(false, 1);
         await button(modal, '关闭').click();
         await floorDot(0).click();
@@ -203,7 +215,7 @@ async function verify(width, height, twins = false, automatic = false) {
         await arrive(replies.slice(4));
         await synced(false, 6);
         await page.evaluate(() => globalThis.xiaobaixTts.openSettings());
-        assert.equal(await check.isChecked(), false);
+        assert.equal(await check.inputValue(), 'manual');
         assert.equal(await panel(4, 'idle').count(), 1);
         assert.equal(await panel(5, 'idle').count(), 1);
         assert.deepEqual(await page.evaluate(() => globalThis.mediaLog), ['play', 'end', 'play', 'end', 'play', 'end']);
@@ -215,6 +227,28 @@ async function verify(width, height, twins = false, automatic = false) {
             assert.match(fish[0], /\/v1\/tts$/);
             assert.ok(JSON.parse(fish[1]).text.includes(replies[i]));
         }
+        // 手动接管已排队的楼层后只播一次，后续楼层仍须接播（重复播放、漏播）。
+        await button(modal, '关闭').click();
+        await dot.click();
+        await synced(true, 6);
+        await page.evaluate(() => { globalThis.mediaLog = []; globalThis.holdPlayback = true; });
+        await arrive(handoff);
+        await panel(6, 'playing').waitFor();
+        await panel(7, 'idle').locator('.play-btn').click();
+        await panel(8, 'ended').waitFor();
+        assert.deepEqual(await page.evaluate(() => globalThis.mediaLog), ['play', 'play', 'end', 'play', 'end']);
+        assert.equal(calls.length, 12);
+        // 纯旁白不挡下一楼；跨节点长对白仅一个句末键、一次播放，服务分段不能多买（漏播、错位、计费）。
+        await page.evaluate(() => { globalThis.mediaLog = []; });
+        await arrive([narrationOnly, longTurn]);
+        await panel(10, 'ended').waitFor();
+        assert.deepEqual(await page.evaluate(() => globalThis.mediaLog), ['play', 'end']);
+        const markers = page.locator('.mes[mesid="10"] .xb-tts-inline');
+        assert.equal(await markers.count(), 1);
+        assert.ok(await markers.evaluate(node => node.previousSibling.textContent.endsWith('」')));
+        const speech = calls.slice(12).filter(([url]) => url.endsWith('/v1/tts'));
+        assert.equal(speech.length, 2);
+        assert.ok(speech.every(([, body]) => !JSON.parse(body).text.includes(narrationOnly)));
         await page.evaluate(() => globalThis.app.cleanupTts());
         assert.deepEqual(errors, []);
         console.log(width, 'reply switches + duplicate events + automatic queue + opt-out passed');
@@ -274,10 +308,28 @@ async function verify(width, height, twins = false, automatic = false) {
         await shot('音效库');
         assert.equal(await modal.locator('.workspace').evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
         await button(modal,'关闭').click();
+        // 准备台词只调用 Agent，句末键独立于楼层播放键（意外合成、重复计费）。
+        await page.locator('.expand-btn').first().click();
+        await button(quick,'只准备台词').click();
+        await status('prepared');
+        assert.equal(calls.length,2);
+        assert.ok(calls.every(([url]) => url.includes('agent.test')));
+        const retry = JSON.parse(JSON.parse(calls[1][1]).messages.at(-1).content);
+        assert.deepEqual(retry.missing.map(row => row.id), [2]);
+        assert.equal(await page.locator('.xb-tts-inline').count(),3);
+        assert.deepEqual(await page.evaluate(()=>globalThis.loops),[]);
+        await button(quick,'设置').click();
+        const floorSwitch = modal.getByText('楼层播放键',{exact:true});
+        await floorSwitch.click();
+        await page.waitForFunction(()=>globalThis.saved.showFloorButton === false);
+        assert.equal(await page.locator('.xb-tts-inline').count(),3);
+        await floorSwitch.click();
+        await page.waitForFunction(()=>globalThis.saved.showFloorButton === true);
+        await button(modal,'关闭').click();
         await page.locator('.play-btn').first().click();
         await status('waiting');
         assert.equal((await page.locator('.xb-tts-capsule').first().boundingBox()).width,74);
-        assert.equal(calls.length,2);
+        assert.equal(calls.length,3);
         assert.match(calls[0][1],/小雨/);
         assert.deepEqual(await page.evaluate(()=>globalThis.loops.map(n=>n>0)),[true]);
         await button(float,'展开').click();
@@ -288,24 +340,14 @@ async function verify(width, height, twins = false, automatic = false) {
         await radio.locator('.radio-hero').waitFor();
         await shot('电台');
         await status('ended');
-        assert.equal(calls.length,3);
+        assert.equal(calls.length,5);
         await button(radio,'退出电台').click();
-        assert.equal(await page.locator('.xb-tts-inline').count(),2);
-        await button(float,'台词与下载').click();
-        await button(lines,'第 2 句').click();
-        await lines.locator('.invalid-line button').click();
-        await status('idle');
-        assert.equal(calls.length,4);
-        const retry=JSON.parse(JSON.parse(calls[3][1]).messages.at(-1).content);
-        assert.match(JSON.stringify(retry),/等我/);
-        assert.doesNotMatch(JSON.stringify(retry),/放慢脚步|出发！/);
-        await button(lines,'收起台词').click();
         assert.equal(await page.locator('.xb-tts-inline').count(),3);
         assert.ok(await page.locator('.xb-tts-inline').first().evaluate(n=>n.previousSibling.nodeValue.endsWith('」')));
         const mid=page.locator('.xb-tts-inline').nth(1).locator('button');
         await mid.dblclick();
         await lines.locator('textarea').waitFor();
-        assert.equal(calls.length,4);
+        assert.equal(calls.length,5);
         await button(lines,'收起台词').click();
         await mid.click();
         await page.locator('.xb-tts-inline').nth(1).locator('button.on').waitFor();
@@ -342,7 +384,7 @@ async function verify(width, height, twins = false, automatic = false) {
         }
         await button(modal.locator('nav'), '朗读设置').click();
         await mode.selectOption('script');
-        await modal.getByText('自动朗读新回复', { exact: true }).waitFor();
+        await modal.getByRole('combobox', { name: '收到新回复' }).waitFor();
         await button(modal, '关闭').click();
         assert.deepEqual(calls, []);
         await page.locator('.play-btn').first().click();

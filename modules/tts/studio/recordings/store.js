@@ -1,4 +1,5 @@
 import Dexie, { liveQuery } from '../../../../libs/dexie.mjs';
+import { matchesMetadata, recordingOrder } from '../timeline.js';
 
 // Browsing metadata must never materialize all the audio in the library.
 const db = new Dexie('xb-tts-recordings');
@@ -7,6 +8,39 @@ db.version(1).stores({
     audio: '',
     settings: '',
 });
+db.version(2).stores({ orders: '' });
+
+const removedListeners = new Set();
+export function onRemoved(listener) {
+    removedListeners.add(listener);
+    return () => removedListeners.delete(listener);
+}
+
+export const readOrder = sourceId => db.orders.get(sourceId);
+
+async function writeOrder(sourceId, rows, initial) {
+    const order = recordingOrder(rows);
+    if (initial) {
+        // Upgrade pre-order recordings once while the draft still exists.
+        // Only matching versions may acquire the current line identity.
+        const slots = new Map(rows.map((row, i) => [row.slot, { row, key: order[i].rowKey }]));
+        await db.takes.where('sourceId').equals(sourceId).modify(take => {
+            const slot = slots.get(take.index);
+            if (!slot || take.rowKey === slot.key || !matchesMetadata(slot.row, take)) return false;
+            take.rowKey = slot.key;
+        });
+    }
+    await db.orders.put(order, sourceId);
+}
+
+export function syncOrder(sourceId, rows) {
+    return db.transaction('rw', db.takes, db.orders, async () => {
+        if (await db.takes.where('sourceId').equals(sourceId).first()) {
+            await writeOrder(sourceId, rows, !await db.orders.get(sourceId));
+        }
+    });
+}
+
 const perRequest = '[sourceId+index+requestKey]';
 const perSegment = '[sourceId+index]';
 const keepCount = 8;
@@ -43,11 +77,20 @@ async function removeIds(ids) {
         const fallback = await variants(row.sourceId, row.index, row.requestKey).last();
         if (fallback) await db.takes.update(fallback.id, { active: true, chosen: row.chosen });
     }
+    for (const sourceId of new Set(removed.map(r => r.sourceId))) {
+        if (!await db.takes.where('sourceId').equals(sourceId).first()) await db.orders.delete(sourceId);
+    }
+    // Only committed removals invalidate live audio, including retention
+    // cleanup during a prefetch and evicted versions of the same request.
+    if (removed.length) Dexie.currentTransaction.on('complete', () => {
+        const deleted = new Set(removed.map(r => r.id));
+        for (const listener of removedListeners) listener(deleted);
+    });
     return removed.length;
 }
 
 export function deleteTakes(ids) {
-    return db.transaction('rw', db.takes, db.audio, () => removeIds([...new Set(ids)]));
+    return db.transaction('rw', db.takes, db.audio, db.orders, () => removeIds([...new Set(ids)]));
 }
 
 export async function getRetention() {
@@ -68,7 +111,7 @@ async function trim({ maxBytes, maxAgeDays }, protectId) {
 }
 
 export function pruneTakes(limits, { persist = false } = {}) {
-    return db.transaction('rw', db.takes, db.audio, db.settings, async () => {
+    return db.transaction('rw', db.takes, db.audio, db.settings, db.orders, async () => {
         const { maxBytes = 0, maxAgeDays = 0 } = limits ?? await getRetention();
         if (![maxBytes, maxAgeDays].every(n => Number.isSafeInteger(n) && n >= 0)) {
             throw new Error('清理上限必须是非负整数');
@@ -78,17 +121,18 @@ export function pruneTakes(limits, { persist = false } = {}) {
     });
 }
 
-export async function saveTake({ sourceId, index, total, text, speaker, provider, voiceId, model, blob, requestKey, rowKey, label, stems, chatKey, lineId, category, floor, start, reverb }) {
+export async function saveTake({ sourceId, draftId, index, total, text, speaker, provider, voiceId, resourceId, language, model, blob, requestKey, rowKey, label, stems, chatKey, lineId, category, floor, start, reverb }, script) {
     if (typeof sourceId !== 'string' || !sourceId || typeof requestKey !== 'string' || !requestKey
         || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 0 || index >= total) {
         throw new Error('缺少录音来源或分段信息不完整');
     }
     if (!blob?.size || typeof blob.arrayBuffer !== 'function') throw new Error('录音为空，请重新生成');
-    return db.transaction('rw', db.takes, db.audio, db.settings, async () => {
+    return db.transaction('rw', db.takes, db.audio, db.settings, db.orders, async () => {
         const previous = await variants(sourceId, index, requestKey).toArray();
+        if (script && !await db.orders.get(sourceId)) await writeOrder(sourceId, script, true);
         await resetChoice(sourceId, index, requestKey);
         const row = {
-            sourceId, index, total, text, speaker, provider, voiceId, model, requestKey, rowKey, label, chatKey, lineId, category, floor, start, reverb,
+            sourceId, draftId, index, total, text, speaker, provider, voiceId, resourceId, language, model, requestKey, rowKey, label, chatKey, lineId, category, floor, start, reverb,
             createdAt: Date.now(), size: blob.size, type: blob.type, active: true, chosen: true,
             version: (previous.at(-1)?.version ?? 0) + 1,
         };
@@ -154,9 +198,11 @@ export function readTakes(ids) {
     });
 }
 
-export async function readReply(sourceId, chatKey) {
+export async function readReply(sourceId, chatKey, location) {
     return db.transaction(chatKey ? 'rw' : 'r', db.takes, db.audio, async () => {
-        if (chatKey) await db.takes.where('sourceId').equals(sourceId).filter(r => !r.chatKey).modify({ chatKey });
+        if (chatKey) await db.takes.where('sourceId').equals(sourceId)
+            .filter(r => r.chatKey !== chatKey || (location && (r.draftId !== location.draftId || r.floor !== location.floor)))
+            .modify({ chatKey, ...location });
         const rows = await db.takes.where('sourceId').equals(sourceId).filter(row => row.chosen).sortBy('index');
         if (rows.every(r => Number.isFinite(r.start))) rows.sort((a, b) => a.start - b.start);
         return Promise.all(rows.map(withAudio));

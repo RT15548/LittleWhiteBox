@@ -40,7 +40,7 @@ export const ACTIVITY_COPY = {
     contextUsage: (used, budget, estimated) => `${estimated ? '约 ' : ''}${used} / ${budget}`,
     contextPolicy: trigger => `预计输入超过 ${trigger} 时自动压缩。`,
     autoCompactionOff: '已关闭自动压缩。',
-    cacheStats: '缓存统计',
+    cacheStats: '主助手缓存',
     cacheCounts: '命中 / 输入',
     cacheRate: '命中率',
     sessionTotal: '会话累计',

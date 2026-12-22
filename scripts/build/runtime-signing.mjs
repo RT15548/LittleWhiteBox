@@ -30,7 +30,11 @@ export async function signRuntime(bytes, publicKey, existing) {
     const message = Buffer.from(JSON.stringify(descriptor));
     if (existing?.runtimeId === descriptor.runtimeId && existing.abi === descriptor.abi
         && verify(null, message, publicKey, Buffer.from(existing.signature || '', 'base64'))) return existing;
-    if (process.env.LWB_BUILD_CHECK === '1') throw new Error('Runtime differs from the signed release; build and sign before checking.');
+    if (process.env.LWB_BUILD_CHECK === '1') {
+        throw Object.assign(new Error('Runtime differs from the signed release; build and sign before checking.'), {
+            code: 'RUNTIME_SIGNATURE_REQUIRED',
+        });
+    }
     const privateKey = createPrivateKey(await readFile(releaseKeyPath(), 'utf8'));
     const signature = sign(null, message, privateKey).toString('base64');
     if (!verify(null, message, publicKey, Buffer.from(signature, 'base64'))) throw new Error('Runtime signing key does not match the installed public key.');

@@ -30,6 +30,7 @@ import { buildTemporalEventPackingOrder } from "./temporal-event-packing.js";
 import { packEventEvidence } from "./event-evidence-packing.js";
 import { tryConsumeWholeItem } from './token-budget.js';
 import { getHiddenThrough } from '../hide-state.js';
+import { getOpeningFloors } from '../data/summary-opening.js';
 import { captureDreamAdmission } from '../dream/admission.js';
 
 // Metrics
@@ -987,15 +988,17 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
     // 从 recallResult 解构
     const l0Selected = recallResult?.l0Selected || [];
     const uiCfg = getSummaryPanelConfig().ui;
+    const { chat, chatMetadata } = getContext();
+    const hiddenFrom = getOpeningFloors(chatMetadata);
     const hiddenThrough = getHiddenThrough({
         enabled: uiCfg.hideSummarized,
         summaryBoundary: store.lastSummarizedMesId ?? -1,
         vectorBoundary: meta?.lastChunkFloor ?? -1,
         useVectorBoundary: !!getVectorConfig()?.enabled && uiCfg.useVectorBoundary,
         keepVisibleCount: uiCfg.keepVisibleCount,
-        length: getContext().chat.length,
+        length: chat.length,
     });
-    const hiddenChunk = chunk => chunk?.floor >= 0 && chunk.floor <= hiddenThrough;
+    const hiddenChunk = chunk => chunk?.floor >= hiddenFrom && chunk.floor <= hiddenThrough;
     // Pair keys identify the AI turn; its USER and AI messages may straddle
     // the visibility boundary. Filter the actual chunk floors independently.
     const l1ByFloor = new Map([...(recallResult?.l1ByFloor || new Map())].map(([floor, pair]) => [floor, {
@@ -1217,7 +1220,7 @@ async function buildVectorPrompt(store, recallResult, allEvents, focusCharacters
         const result = await hydrateDirectEvidence(
             recallResult.directEvidenceContext,
             metrics,
-            { hiddenThrough },
+            { hiddenFrom, hiddenThrough },
         );
         directEvidenceL1 = result.items;
         directEvidenceStatus = result.status;

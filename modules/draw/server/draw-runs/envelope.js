@@ -343,7 +343,7 @@ function validateGenerationRecipe(provider, value, imageCount) {
         recipe = assertExactKeys(value, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
             'baseHref', 'resolveForBackend', 'params', 'positivePrefix', 'negativePrefix',
-            'knownCharacters', 'autoLearnEnabled', 'autoLearnMode', 'seeds', 'vibeReferences', 'presetId', 'preferCharacterReference', 'easterEggOverride',
+            'knownCharacters', 'autoLearnEnabled', 'autoLearnMode', 'generationAvatars', 'seeds', 'vibeReferences', 'presetId', 'preferCharacterReference', 'easterEggOverride',
         ], path, [
             'apiBaseUrl', 'apiKey', 'insecureTLS', 'timeout', 'requestDelay', 'overrideSize',
             'resolveForBackend', 'params', 'positivePrefix', 'negativePrefix', 'knownCharacters',
@@ -368,6 +368,10 @@ function validateGenerationRecipe(provider, value, imageCount) {
         if (min > max) throw invalid(`${path}.requestDelay.min must not exceed max`);
         assertPlainObject(recipe.params, `${path}.params`);
         requireBoolean(recipe.autoLearnEnabled, `${path}.autoLearnEnabled`);
+        if (recipe.generationAvatars !== undefined && (!Array.isArray(recipe.generationAvatars)
+            || recipe.generationAvatars.some(avatar => typeof avatar !== 'string' || !avatar))) {
+            throw invalid(`${path}.generationAvatars must contain avatar names`);
+        }
         if (!['new_only', 'auto_update'].includes(recipe.autoLearnMode)) {
             throw invalid(`${path}.autoLearnMode must be new_only or auto_update`);
         }

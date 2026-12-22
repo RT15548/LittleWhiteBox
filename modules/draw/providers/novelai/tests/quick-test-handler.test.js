@@ -89,6 +89,31 @@ test('direct V5 sends the resized PNG part and stops on canvas failure', async t
     assert.equal(posted.length, 0);
 });
 
+// Acceptance: late checks must not overwrite the current host verdict or reach a reopened panel
+// (protocol mismatch: a compatible installation could be reported as missing).
+test('only the latest backend check for the still-open NovelAI panel is delivered', async t => {
+    const { document, window } = parseHTML('<html><body><iframe id="xiaobaix-novel-draw-iframe"></iframe></body></html>');
+    Object.assign(globalThis, { document, window });
+    host.messages = [];
+    const checks = [];
+    t.mock.method(globalThis, 'fetch', () => new Promise(resolve => checks.push(resolve)));
+    // eslint-disable-next-line no-unsanitized/method -- Only the local handler bundle and offline stubs are loaded.
+    const api = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=backend-check-fixture.mjs').toString('base64'));
+    const check = () => api.handleFrameMessage({ data: { type: 'CHECK_BACKEND_PLUGIN' } });
+    const first = check();
+    const latest = check();
+    checks[1](Response.json({ ok: true, runtimeHostAbi: 1, version: '3.1.0' }));
+    await latest;
+    checks[0](new Response(null, { status: 404 }));
+    await first;
+    const closing = check();
+    const frame = document.getElementById('xiaobaix-novel-draw-iframe');
+    frame.replaceWith(frame.cloneNode());
+    checks[2](new Response(null, { status: 403 }));
+    await closing;
+    assert.deepEqual(host.messages.filter(item => item.type === 'BACKEND_PLUGIN_STATUS').map(item => item.reason), [null]);
+});
+
 test('handler restores an unsaved result after iframe close and retries storage without generating', async () => {
     const { document, window } = parseHTML('<html><body><iframe id="xiaobaix-novel-draw-iframe"></iframe></body></html>');
     Object.assign(globalThis, { document, window });

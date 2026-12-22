@@ -22,7 +22,10 @@ import { memorySaveError } from '../data/memory-copy.js';
 import { shouldNotifyMemoryFailure } from '../user-feedback.js';
 import * as vectorWrites from '../vector/runtime/maintenance-coordinator.js';
 import { createAbortError, throwIfSignalAborted } from '../../../shared/common/abort-utils.js';
-import { METADATA_CONFIRMATION_TIMEOUT_MS } from '../data/metadata-confirmation.js';
+import { savedChatWithGroupHeader } from '../../../shared/common/saved-chat-reader.js';
+import { METADATA_CONFIRMATION_TIMEOUT_MS, readSavedHeaderWithRetry } from '../data/metadata-confirmation.js';
+import { getOpeningFloors, setOpeningFloors } from '../data/summary-opening.js';
+import { getAutoSummaryPlan } from '../generate/summary-trigger.js';
 import { SUMMARY_FEEDBACK_COPY } from '../feedback-copy.js';
 import { summaryFailureReason } from '../summary-failure.js';
 import { createSummaryDiagnostics } from '../summary-diagnostics.js';
@@ -274,6 +277,129 @@ test('relationship graph choices are confirmed per chat without editing historic
     host.metadata = structuredClone(host.files.get(owner.chatId)); mod.reload();
     await mod.clearSummaryData(host.context.chatId);
     assert.equal(disk().storySummary.removedGraphPeople, undefined);
+});
+
+// Acceptance: the opening never buys a summary or shifts the real floor numbers.
+// Cost: premature paid calls, skipped dialogue after rollback, or wrong source references.
+test('manual and automatic summaries keep the opening outside the batch and preserve progress', async () => {
+    const context = host.context;
+    context.chatMetadata = host.metadata;
+    context.chat = Array.from({ length: 27 }, (_, i) => ({ mes: `line-${i + 1}`, is_user: i % 2 === 1 }));
+    const trigger = { enabled: true, timing: 'after_ai', interval: 20, delayFloors: 2 };
+    const automatic = chat => getAutoSummaryPlan(chat, -1, trigger, trigger.timing, host.metadata);
+    setOpeningFloors(host.metadata, 100);
+    assert.equal((await mod.runSummaryGeneration(26, { trigger })).noContent, true);
+    assert.equal(automatic(context.chat).triggered, false);
+    setOpeningFloors(host.metadata, 5);
+    assert.equal(automatic(context.chat.slice(0, 26)).triggered, false);
+    const { target, triggered } = automatic(context.chat);
+    assert.equal(triggered, true);
+    let sent;
+    host.generate = request => {
+        sent = request.newHistoryText;
+        return JSON.stringify({ events: [], factUpdates: [{ s: '旅人', p: '行程', o: '出发', isState: false }] });
+    };
+    assert.equal((await mod.runSummaryGeneration(target, { trigger })).committed, true);
+    assert.deepEqual([...sent.matchAll(/^#(\d+) /gm)].map(m => Number(m[1])), Array.from({ length: 20 }, (_, i) => i + 6));
+    assert.equal(disk().storySummary.lastSummarizedMesId, 24);
+    assert.equal((await mod.rollbackSummaryOnce(context.chatId)).success, true);
+    assert.equal(disk().storySummary.lastSummarizedMesId, -1);
+    assert.deepEqual(mod.buildIncrementalSlice(26, -1, 2).sourceFloors, [5, 6]);
+    const panel = summaryExecutionHarness();
+    await panel.sendFrameBaseData({ lastSummarizedMesId: 77 }, 80);
+    const stats = panel.messages.at(-1).stats;
+    assert.equal(stats.summarizedUpTo, 78);
+    assert.equal(stats.pendingFloors, 2);
+    await panel.sendFrameBaseData({}, 3);
+    assert.equal(panel.messages.at(-1).stats.pendingFloors, 0);
+});
+
+async function openingPanel() {
+    await importFixture();
+    const context = host.context;
+    context.chatMetadata = host.metadata;
+    context.getRequestHeaders = () => ({});
+    ext()[HIDE_OWNERSHIP_CLAIMED_KEY] = true;
+    context.chat[2].is_system = true;
+    const visibility = memoryVisibility();
+    await visibility.applyHideState();
+    const saved = [], invalidations = [];
+    const panel = entry(['changeOpeningFloors'], {
+        getContext: () => host.context, getChatIdentity, chatSummaryStateChanging: false,
+        savedChatWithGroupHeader, readSavedHeaderWithRetry,
+        isSummaryGenerating: () => false, assertMemoryWritable: mod.assertMemoryWritable,
+        applyHideState: visibility.applyHideState, getPublishedSummaryStore: mod.getSummaryStore,
+        cancelRecallAndClearPrompt: reason => invalidations.push(reason), sendFrameBaseData() {},
+        async saveChatSummaryState(ctx) {
+            await ctx.saveMetadata();
+            saved.push(structuredClone(ctx.chat));
+        },
+    });
+    return { panel, identity: getChatIdentity(context), context, saved, invalidations };
+}
+
+// Acceptance: a rejected change restores the original chat's setting and flags.
+// Cost: exposing hidden text or silently losing the user's opening on reload.
+test('opening changes persist with owned flags, revert on failure and ignore another chat', async () => {
+    const { panel, identity, context, saved, invalidations } = await openingPanel();
+    await panel.changeOpeningFloors(identity, 5);
+    assert.equal(getOpeningFloors(host.files.get(context.chatId)), 5);
+    assert.deepEqual(saved[0].slice(0, 6).map(m => !!m.is_system), [false, false, true, false, false, true]);
+    assert.equal(invalidations.length, 1);
+    host.mode = 'old';
+    await assert.rejects(panel.changeOpeningFloors(identity, 0));
+    assert.deepEqual(context.chat, saved[0]);
+    assert.equal(getOpeningFloors(host.metadata), 5);
+    host.mode = 'save';
+    await panel.changeOpeningFloors(identity + 'other', 0);
+    assert.equal(getOpeningFloors(host.metadata), 5);
+    await mod.clearSummaryData(context.chatId);
+    assert.equal(getOpeningFloors(host.files.get(context.chatId)), 5);
+    await panel.changeOpeningFloors(identity, 0);
+    assert.equal(getOpeningFloors(host.files.get(context.chatId)), 0);
+});
+
+// Acceptance: a lost receipt retries only the read and keeps the new opening.
+// Cost: a later host save could silently overwrite an already saved preference.
+test('opening readback recovers once or reports uncertainty without reverting visibility or resaving', async () => {
+    const { panel, identity, context } = await openingPanel();
+    const { reads, writes } = host;
+    host.mode = 'throw_after';
+    await panel.changeOpeningFloors(identity, 3);
+    assert.equal(getOpeningFloors(host.metadata), 3);
+    host.mode = 'read_fail';
+    const retrying = panel.changeOpeningFloors(identity, 5);
+    await nextTurn();
+    host.mode = 'save';
+    await retrying;
+    assert.equal(host.reads - reads, 3);
+    assert.equal(host.writes - writes, 2);
+    assert.equal(getOpeningFloors(host.metadata), 5);
+
+    host.mode = 'read_fail';
+    await assert.rejects(panel.changeOpeningFloors(identity, 8), { code: 'metadata_save_unconfirmed', uncertain: true });
+    await nextTurn();
+    assert.equal(host.reads - reads, 5);
+    assert.equal(host.writes - writes, 3);
+    assert.equal(getOpeningFloors(host.metadata), 8);
+    assert.equal(getOpeningFloors(host.files.get(context.chatId)), 8);
+    assert.equal(context.chat[7].is_system, false);
+    assert.equal(context.chat[2].is_system, true);
+});
+
+// Acceptance: a legacy group must verify the original chat, not the group's
+// newly active chat. Cost: reverting a successful save or accepting a wrong one.
+test('opening readback follows a headerless group file after switching chats', async () => {
+    const metadata = {};
+    setOpeningFloors(metadata, 5);
+    const context = { chatId: 'scoped', groupId: 'group', hostChatId: 'first' };
+    const read = savedChatWithGroupHeader(context, () => ({}), async url => new Response(JSON.stringify(
+        url === '/api/chats/group/get' ? [{ mes: 'opening' }]
+            : [{ id: 'group', chat_id: 'second', chat_metadata: {}, past_metadata: { first: metadata } }],
+    )));
+    context.hostChatId = 'second';
+    const [row] = await read();
+    assert.equal(getOpeningFloors(row.chat_metadata), 5);
 });
 
 // Acceptance: hidden variants occupy their original floors but supply no new
@@ -554,6 +680,18 @@ test('final prompt preserves saved L0/L1 and old L2 regardless of current manual
     host.context.chat[17].is_system = false;
     assert.ok((await read()).includes('raw-evidence-17'));
     assert.deepEqual(disk(), before);
+    // A protected opening must not be duplicated as recalled prose, even if
+    // the two halves of a turn straddle it. Existing paid anchors stay usable.
+    host.context.chatMetadata = host.metadata;
+    setOpeningFloors(host.metadata, 18);
+    for (const status of ['applied', 'skipped']) {
+        recall.directEvidenceStatus = status;
+        recall.l1ByFloor = new Map([[19, { userTop1: chunks[0], aiTop1: chunks[1] }]]);
+        const protectedPrompt = await read();
+        assert.ok(!protectedPrompt.includes('raw-evidence-17'));
+        assert.ok(protectedPrompt.includes('raw-evidence-19'));
+        assert.ok(protectedPrompt.includes('anchor-evidence-17'));
+    }
 });
 
 // A record may name only the sources the model actually received. Presentation

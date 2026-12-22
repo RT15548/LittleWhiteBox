@@ -43,12 +43,12 @@ test('manual language edits produce new scripts, learning, gain and pacing do no
     assert.notEqual(key(studio), second);
 });
 
-test('old 4096 default follows new local generation limit without changing shared or later custom presets', () => {
+test('upgrading preserves saved generation limits for local and shared presets', () => {
     const preset = size => ({ provider: 'openai-compatible', maxTokens: size });
     const provider = { settingsKey: 'fish', normalizeSettings: () => false };
     const stored = { studio: { agent: { apiPresets: [preset(4096), preset(8192), { provider: 'shared', maxTokens: 4096 }] } } };
     const { config } = readTtsConfig(stored, provider);
-    assert.deepEqual(config.studio.agent.apiPresets.map(p => p.maxTokens), [undefined, 8192, 4096]);
+    assert.deepEqual(config.studio.agent.apiPresets.map(p => p.maxTokens), [4096, 8192, 4096]);
     config.studio.agent.apiPresets[0].maxTokens = 4096;
     assert.equal(readTtsConfig(config, provider).config.studio.agent.apiPresets[0].maxTokens, 4096);
 });

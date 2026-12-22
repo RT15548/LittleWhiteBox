@@ -74,6 +74,7 @@ export function createHideStateController({
             && state.enabled === current.enabled
             && state.summaryBoundary === current.summaryBoundary
             && state.useVectorBoundary === current.useVectorBoundary
+            && state.openingFloors === current.openingFloors
             && state.keepVisibleCount === current.keepVisibleCount
             && matchesMessagePrefix(current, state.messages);
     }
@@ -85,7 +86,7 @@ export function createHideStateController({
     // still hidden is the user's. Adopt once per chat; later manual hides,
     // inside or outside the boundary, stay with the user.
     function claimLegacy(state, end) {
-        for (let id = 0; id <= Math.min(end, state.length - 1); id++) {
+        for (let id = state.openingFloors ?? 0; id <= Math.min(end, state.length - 1); id++) {
             const message = state.chat[id];
             if (message?.is_system && message[OWNED_KEY] !== true) message[OWNED_KEY] = true;
         }
@@ -95,15 +96,17 @@ export function createHideStateController({
     function apply(state, end, messageId, claim = false) {
         if (!state.chatId || !Array.isArray(state.chat)) return 0;
         const previous = applied;
+        const start = state.openingFloors ?? 0;
         const audit = claim || !previous || !ownsCurrentChat(previous, state)
+            || previous.start !== start
             || !matchesMessagePrefix(state, previous.messages);
         if (claim) claimLegacy(state, end);
         let changed = 0;
-        const updateRange = (start, last) => {
-            for (let id = Math.max(0, start); id <= Math.min(last, state.length - 1); id++) {
+        const updateRange = (first, last) => {
+            for (let id = Math.max(0, first); id <= Math.min(last, state.length - 1); id++) {
                 const message = state.chat[id];
                 if (!message) continue;
-                if (id <= end) {
+                if (id >= start && id <= end) {
                     // A manual hide inside the range stays the user's.
                     if (message.is_system) continue;
                     message.is_system = true;
@@ -128,7 +131,7 @@ export function createHideStateController({
             updateRange(Math.max(previous.messages.length, Math.max(previous.end, end) + 1), state.length - 1);
             if (Number.isInteger(messageId) && messageId >= 0) updateRange(messageId, messageId);
         }
-        applied = { chatId: state.chatId, chat: state.chat, messages: state.messages, end };
+        applied = { chatId: state.chatId, chat: state.chat, messages: state.messages, start, end };
         // Adoption alone writes nothing: its marks ride the next host save, and an
         // unsaved adoption is simply repeated with the same result on next load.
         if (changed) refresh();
@@ -155,7 +158,7 @@ export function createHideStateController({
     }
 
     // false means superseded before application; callers may await a fresh projection.
-    async function reconcile({ full = true, messageId } = {}) {
+    async function reconcile({ full = true, messageId, persist = true } = {}) {
         if (full) applied = null;
         const version = invalidate();
         const owner = getState();
@@ -191,7 +194,8 @@ export function createHideStateController({
             const claim = !state.claimed && !readError && state.length > 0;
             const changed = apply(state, getHiddenThrough({ ...state, vectorBoundary }), messageId, claim);
             if (readError) onError(readError, 'boundary');
-            await saveChanges(state, changed);
+            // A chat preference change saves the header and flags together.
+            if (persist) await saveChanges(state, changed);
             return true;
         }
         return false;

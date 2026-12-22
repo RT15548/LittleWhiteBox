@@ -6,18 +6,21 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { parseHTML } from 'linkedom';
 import { fixture } from './helpers/draw-journey.js';
-import { IMAGE_BATCH_JOBS_CAPABILITY, DRAW_WORK_CANCELLATION_CAPABILITY } from '../backend-image-jobs.js';
+import { SERVER_PLUGIN_BASE } from '../../../../shared/server-plugin/identity.js';
 
 // Acceptance contracts (cost: duplicate charges / discarded paid results):
 // - The browser retries only direct NovelAI. For backend sends it opts into server-side retries without resubmitting.
 // - Removal or cancellation before either submission prevents that submission.
 // - A successful retry is delivered once; final failure keeps its actual cause on the card.
+// - Compatible installed hosts must accept redraws regardless of release number (protocol mismatch).
+// - A failed check must retain its cause, leave the saved picture selected and never submit a paid request.
+// - Losing the response after a POST must preserve an unknown outcome and never resubmit.
 const host = {};
 globalThis.__providerRetryTest = host;
 const { window, document } = parseHTML('<html><body></body></html>');
 Object.assign(globalThis, { window, document });
 const stubs = {
-    'drawing-runtime-client.js': 'exports.drawingRuntimeHeaders=()=>({});exports.DRAWING_RUNTIME_ABI=1;exports.isDrawingRuntimeHostCompatible=status=>status?.runtimeHostAbi===1;exports.prepareDrawingRuntime=async()=>({});',
+    'runtime-headers.js': 'exports.serverRuntimeHeaders=()=>({});',
     'extensions.js': 'exports.getContext=()=>({chat:[],characters:[]});',
     '../../../../../variables.js': 'exports.getLocalVariable=exports.setLocalVariable=()=>{throw Error("Unexpected host variable access");};',
     'script.js': 'exports.getRequestHeaders=()=>({});',
@@ -48,7 +51,6 @@ const bundle = await build({
         builder.onLoad({ filter: /[\\/]novel-draw\.js$/ }, async ({ path }) => ({
             contents: `${await readFile(path, 'utf8')}
                 getRuntimeSettings=()=>globalThis.__providerRetryTest.settings;
-                checkBackendPluginStatus=async()=>globalThis.__providerRetryTest.backendStatus;
                 export {runNovelImageBatch};`,
         }));
     } }],
@@ -57,11 +59,95 @@ const bundle = await build({
 const api = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text + '\n//# sourceURL=provider-request-retry-fixture.mjs').toString('base64'));
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN3sAAAAASUVORK5CYII=', 'base64');
 const compiledBatch = { items: [{ request: { url: 'https://novelai.invalid/ai/generate-image', transport: 'legacy-image', payload: {} } }] };
-function novel(sendMode = 'frontend', handlers = {}, useImageBackendJobs = false) {
+const v5Batch = { items: [{ request: { ...compiledBatch.items[0].request, transport: 'msgpack-stream' } }] };
+const installedHost = { ok: true, version: '3.1.0', runtimeHostAbi: 1 };
+async function novel(sendMode = 'frontend', handlers = {}, useImageBackendJobs = false, status = () => Response.json(installedHost)) {
     host.settings = { apiKey: 'offline-fixture', sendMode, timeout: 30000, requestDelay: { min: 1, max: 1 }, useImageBackendJobs };
-    host.backendStatus = { ready: true, runtimeHostAbi: 1, capabilities: [IMAGE_BATCH_JOBS_CAPABILITY, DRAW_WORK_CANCELLATION_CAPABILITY] };
-    return api.runNovelImageBatch({ requests: [{}], compiledBatch, ...handlers });
+    const transport = globalThis.fetch;
+    if (sendMode === 'backend') {
+        globalThis.fetch = async (url, options) => url === `${SERVER_PLUGIN_BASE}/status` && options.method === 'GET'
+            ? status() : transport(url, options);
+    }
+    try { return await api.runNovelImageBatch({ requests: [{}], compiledBatch, ...handlers }); }
+    finally { globalThis.fetch = transport; }
 }
+
+test('compatible NovelAI hosts admit redraws without legacy capability flags', async t => {
+    let sends = 0, jobs = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        sends++;
+        return Response.json({ ok: true, mime: 'image/png', base64: image.toString('base64') });
+    });
+    host.backendJob = async () => { jobs++; return {}; };
+    for (const version of ['3.1.0', '3.2.0']) {
+        const status = () => Response.json({ ...installedHost, version });
+        const draw = await novel('backend', {}, false, status);
+        assert.equal(draw.outcomes[0].state, 'ready');
+        await novel('backend', { compiledBatch: v5Batch, recoverable: { plan: {} } }, true, status);
+    }
+    assert.equal(sends, 2);
+    assert.equal(jobs, 2);
+});
+
+test('backend failures stop NovelAI before submission and preserve distinct causes', async t => {
+    const posts = t.mock.method(globalThis, 'fetch', async () => Response.error());
+    host.backendJob = t.mock.fn(async () => ({}));
+    for (const [reason, status] of [
+        ['notInstalled', () => new Response(null, { status: 404 })],
+        ['httpError', () => new Response(null, { status: 403 })],
+        ['badResponse', () => new Response('<html>')],
+        ['unreachable', () => { throw new TypeError('offline'); }],
+        ['outdated', () => Response.json({ ok: true, version: '3.0.0' })],
+        ['outdated', () => Response.json({ ...installedHost, version: '3.2.0', runtimeHostAbi: 0 })],
+    ]) {
+        await assert.rejects(novel('backend', {}, false, status), { backendReason: reason, imageRequestOutcome: 'not-submitted' });
+    }
+    await assert.rejects(novel('backend', { recoverable: { plan: {} } }, true,
+        () => new Response(null, { status: 404 })), { backendReason: 'notInstalled' });
+    assert.equal(posts.mock.callCount(), 0);
+    assert.equal(host.backendJob.mock.callCount(), 0);
+});
+
+test('a rejected redraw leaves the previous image selected and its chat reference intact on reload', async t => {
+    const h = await fixture(['[image:probe]']);
+    t.after(h.stop);
+    const saved = { imgId: 'original', savedUrl: '/images/original.png', tags: 'sunset' };
+    await h.api.setDrawSavedEntry(0, 'probe', saved);
+    await h.api.setSlotSelection('probe', saved.imgId);
+    const before = h.persisted();
+    for (const backend of [false, true]) {
+        await assert.rejects(h.api.submitPreparedChatImages({
+            ctx: h.ctx, message: h.messages[0], messageId: 0, sourceText: h.messages[0].mes,
+            tasks: [{ scene: saved.tags, placement: { mode: 'existing', slotId: 'probe' } }],
+            metadata: [{ tags: saved.tags }], backend,
+            run: handlers => novel('backend', handlers, backend, () => new Response(null, { status: 404 })),
+        }), { backendReason: 'notInstalled' });
+        assert.equal(await h.api.getSlotSelection('probe'), saved.imgId);
+        assert.deepEqual((await h.api.getPreviewsBySlot('probe')).map(item => item.imgId), [saved.imgId]);
+        assert.equal(h.api.getDrawSavedEntry(h.messages[0], 'probe').savedUrl, saved.savedUrl);
+        assert.deepEqual(h.persisted(), before);
+    }
+    h.ctx.chat = structuredClone(h.persisted());
+    assert.equal(h.api.getDrawSavedEntry(h.ctx.chat[0], 'probe').savedUrl, saved.savedUrl);
+});
+
+test('a lost backend POST response stays unknown for both legacy and V5 images', async t => {
+    let respond;
+    const posts = t.mock.method(globalThis, 'fetch', async () => respond());
+    for (const failure of [
+        () => { throw new TypeError('offline'); },
+        () => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError('interrupted')); } })),
+    ]) {
+        respond = failure;
+        for (const batch of [compiledBatch, v5Batch]) {
+            const before = posts.mock.callCount();
+            const { outcomes } = await novel('backend', { compiledBatch: batch });
+            assert.equal(outcomes[0].error.backendReason, 'connectionLost');
+            assert.equal(outcomes[0].error.imageRequestOutcome, 'unknown');
+            assert.equal(posts.mock.callCount(), before + 1);
+        }
+    }
+});
 
 test('the browser retries HTTP 410 and 5xx only for direct NovelAI, at most once', async t => {
     const originalFetch = globalThis.fetch;

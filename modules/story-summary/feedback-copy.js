@@ -41,6 +41,9 @@ export const SUMMARY_FEEDBACK_COPY = Object.freeze({
         noChat: '请先打开一个聊天',
         changing: '正在同步当前聊天状态',
         disabled: '请先启用当前聊天的剧情总结',
+        openingInvalid: '请填写 0 或更大的整数。',
+        openingSaveFailed: '保留楼数未能保存，请重试。',
+        openingSaveUnconfirmed: '修改已生效，暂时无法确认是否保存。恢复连接后请重新打开此聊天核对。',
     }),
     summaryAttempt: (attempt, total, text) => `自动总结 ${attempt}/${total}：${text}`,
     summaryRunEnded: ({ automatic, attempts, uncertain, stale, reason }) => {

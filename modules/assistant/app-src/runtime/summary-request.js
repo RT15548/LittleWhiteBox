@@ -1,12 +1,25 @@
 import { buildSummaryRequest as buildRequest } from '../../../agent-core/runtime/summary-request.js';
-import { ASSISTANT_COMPACTION, handoffSource } from '../prompts/summary-prompt.js';
+import { ASSISTANT_COMPACTION, handoffSource, PREFIX_SUMMARY_FIELD, prefixSummaryInstruction } from '../prompts/summary-prompt.js';
 import { estimateConversationTokens } from '../../../agent-core/runtime/context-tokens.js';
+import { measureContextInput } from './context-stats.js';
 import { ACTIVITY_COPY } from '../ui/activity-copy.js';
 
 export { SUMMARY_TOOLS, readSubmittedSummary } from '../../../agent-core/runtime/summary-request.js';
 
 export function buildSummaryRequest(source, providerConfig, signal) {
     return buildRequest(source, providerConfig, signal, ASSISTANT_COMPACTION);
+}
+
+// Keep the main system, tools and leading conversation byte-for-byte. Never run tools from a summary.
+export function preparePrefixSummary(prefix, tail, { requestTools, anthropicPromptCache }, providerConfig, signal) {
+    const messages = [...prefix, { role: 'user', content: prefixSummaryInstruction(tail) }];
+    const request = {
+        systemPrompt: prefix[0].content, messages, tools: requestTools, toolChoice: 'auto',
+        temperature: providerConfig.temperature, maxTokens: providerConfig.maxTokens, reasoning: providerConfig.reasoning, signal,
+        ...(anthropicPromptCache && { anthropicPromptCache: { ...anthropicPromptCache } }),
+    };
+    const measurement = measureContextInput(messages, requestTools, providerConfig);
+    return { request, tokens: measurement.tokens, measurement, textField: PREFIX_SUMMARY_FIELD };
 }
 
 // In native mode the source is part of a tool definition. Escaping it can cost more than the text itself.

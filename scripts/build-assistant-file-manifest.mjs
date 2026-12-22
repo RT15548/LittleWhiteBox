@@ -1,12 +1,12 @@
 
 import fs from 'node:fs';
-import { outputRoot } from './build/output-root.mjs';
+import { generated, outputRoot } from './build/output-root.mjs';
 import path from 'node:path';
 import ignore from 'ignore';
 import { referenceFor } from './host/official.mjs';
 
 const pluginRoot = process.cwd();
-const MANIFEST_RELATIVE_PATH = 'modules/assistant/assistant-file-manifest.json';
+const MANIFEST_RELATIVE_PATH = generated.assistantIndex;
 const outputPath = path.join(outputRoot, MANIFEST_RELATIVE_PATH);
 
 const TEXT_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.html', '.css', '.json', '.md', '.txt']);

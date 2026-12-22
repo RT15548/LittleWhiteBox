@@ -6,7 +6,7 @@ import vue from '@vitejs/plugin-vue';
 import { root, entries, pages } from './scripts/build/browser-entries.mjs';
 import { createSourceAssetPlugin } from './scripts/vite-source-assets.mjs';
 import { createConsoleForwardPlugin } from './scripts/vite-console-forward.mjs';
-import { outputRoot } from './scripts/build/output-root.mjs';
+import { generated, outputRoot } from './scripts/build/output-root.mjs';
 import { createLicenseSupplementPlugin } from './scripts/build/license-supplements.mjs';
 
 const posix = value => value.replaceAll('\\', '/');
@@ -38,7 +38,7 @@ export default defineConfig({
             }
         },
         transform(code, id) {
-            if (id.includes('/libs/msgpack.mjs')) return `export { decode } from '@msgpack/msgpack';`;
+            if (id.includes('/' + generated.msgpack)) return `export { decode } from '@msgpack/msgpack';`;
             if (posix(id).includes('/retry/lib/retry_operation.js')) return code.replace(/^.*console\.log\('Using RetryOperation\.(?:try|start)\(\) is deprecated'\);.*$/gm, '');
         },
     }, {
@@ -50,9 +50,9 @@ export default defineConfig({
             if (license?.type === 'asset' && typeof license.source === 'string') {
                 license.source = license.source.replaceAll('\r\n', '\n');
                 // This prebuilt browser-only module is not reported as an npm dependency by Vite.
-                const includesSha = chunks.some(chunk => Object.keys(chunk.modules).some(id => posix(id).endsWith('/libs/js-sha256.mjs')));
+                const includesSha = chunks.some(chunk => Object.keys(chunk.modules).some(id => posix(id).endsWith('/' + generated.sha256)));
                 if (includesSha) {
-                    const notice = fs.readFileSync(path.join(outputRoot, 'libs/js-sha256.LICENSE.txt'), 'utf8').replaceAll('\r\n', '\n').trim();
+                    const notice = fs.readFileSync(path.join(outputRoot, generated.sha256License), 'utf8').replaceAll('\r\n', '\n').trim();
                     license.source += `\n\n## js-sha256\n\n\`\`\`text\n${notice}\n\`\`\`\n`;
                 }
             }

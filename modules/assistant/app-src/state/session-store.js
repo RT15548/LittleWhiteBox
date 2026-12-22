@@ -151,7 +151,7 @@ export function createSessionStore(deps) {
 
         return {
             sessionId,
-            modelUsage: state.modelUsage,
+            mainUsage: state.modelUsage,
             compactions: state.compactions || [],
             archivedSkillIds: loadedSkillIds([], state.archivedSkillIds),
             messages: activeMessages,
@@ -163,7 +163,7 @@ export function createSessionStore(deps) {
             await assertCurrentSession(metaTable, snapshot.sessionId);
             await sessionsTable.put({
                 id: snapshot.sessionId,
-                modelUsage: snapshot.modelUsage,
+                mainUsage: snapshot.mainUsage,
                 updatedAt: Date.now(),
                 compactions: snapshot.compactions,
                 archivedSkillIds: snapshot.archivedSkillIds,
@@ -244,7 +244,8 @@ export function createSessionStore(deps) {
     function adoptSession(sessionId, session, messages) {
         currentSessionId = sessionId;
         state.assistantSessionId = sessionId;
-        state.modelUsage = session?.modelUsage ?? null;
+        // Older modelUsage totals combined main, delegate and summary calls and cannot be split.
+        state.modelUsage = session?.mainUsage ?? null;
         state.messages = messages.map(message => normalizeRestoredMessage(message, {
             normalizeAttachments, normalizeThoughtBlocks, createRequestId,
         })).filter(Boolean);

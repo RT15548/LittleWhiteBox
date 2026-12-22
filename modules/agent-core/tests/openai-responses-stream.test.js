@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpenAIResponsesAdapter } from '../adapters/openai-responses.js';
+import { estimateConversationTokens, estimateMessageTokenCosts } from '../runtime/context-tokens.js';
 
 // Exercise the SDK's actual decoder and accumulator. Mocking responses.stream
 // would bypass the unknown-event failure that occurs before listeners run.
@@ -20,6 +21,32 @@ const toolEvents = [
     { type: 'response.output_item.done', output_index: 0, item: call },
 ];
 const relay = () => new OpenAIResponsesAdapter({ baseUrl: 'https://relay.invalid/v1', model: 'fixture', apiKey: 'test' });
+
+// Cache misses and needless compaction cost money; removing the encrypted item on the wire breaks replay.
+test('Responses keeps one routing key across transports and replays ciphertext without counting it as prose', async () => {
+    const adapter = relay();
+    const providerConfig = { provider: 'openai-responses' };
+    const reasoning = { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'x'.repeat(33500) };
+    const messages = [...task.messages, { role: 'assistant', providerPayload: { openAIResponseOutput: [reasoning, message] } }];
+    const count = () => [estimateConversationTokens({ messages, providerConfig }), ...estimateMessageTokenCosts(messages, [], providerConfig)];
+    const initial = count();
+    reasoning.encrypted_content = 'y'.repeat(335000);
+    assert.deepEqual(count(), initial);
+    const sent = [];
+    adapter.client.fetch = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        sent.push(body);
+        return body.stream ? eventStream([complete(message)]) : Response.json(complete(message).response);
+    };
+    for (const onStreamProgress of [() => {}, undefined]) {
+        await adapter.chat({ ...task, messages, promptCacheKey: 'session-a', onStreamProgress });
+    }
+    for (const body of sent) {
+        assert.equal(body.prompt_cache_key, 'session-a');
+        assert.deepEqual(body.input.slice(-2), [reasoning, message]);
+    }
+    assert.equal(adapter.buildRequestBody(task).prompt_cache_key, undefined);
+});
 
 function eventStream(events) {
     const bytes = new TextEncoder().encode([{ type: 'response.created', response }, ...events].map((event, sequence_number) =>

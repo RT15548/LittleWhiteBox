@@ -7,6 +7,7 @@ import { SUMMARY_TRANSFER_COPY } from '../../transfer-copy.js';
 import { pendingChunkBoundary } from '../../data/source-read.js';
 import { removesSuffix } from '../../data/source-operation.js';
 import { countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY } from '../../hide-state.js';
+import { getOpeningFloors, getSummarySourceStart, setOpeningFloors } from '../../data/summary-opening.js';
 import { DREAM_FRAME } from '../../dream/protocol.js';
 
 // Execute production entrypoints with explicit boundary dependencies. Never
@@ -20,7 +21,8 @@ export function entry(names, dependencies) {
     const context = vm.createContext({ observeBackgroundTask, MEMORY_CHAT_MESSAGES, SUMMARY_TRANSFER_COPY, pendingChunkBoundary, removesSuffix, DREAM_FRAME,
         dreamHost: false, dreamView: { close() {}, changed() {} }, dream: { clear() {} },
         getVectorConfig: () => ({ enabled: false }), prepareOwnerCache: async () => {},
-        countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY, ...dependencies });
+        countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY, getOpeningFloors, getSummarySourceStart, setOpeningFloors,
+        ...dependencies });
     vm.runInContext(declarations.filter(node => node.type === 'FunctionDeclaration' ? names.includes(node.id.name)
         : node.type === 'VariableDeclaration' && node.declarations.some(item => names.includes(item.id.name)))
         .map(node => source.slice(node.start, node.end)).join('\n')

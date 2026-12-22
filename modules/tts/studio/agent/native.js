@@ -1,5 +1,6 @@
 import { directivePattern, lyric, parseScript } from '../script.js';
 import { createMessageVoiceRegex, replaceMessageVoiceMarkers } from '../../tts-message-markup.js';
+import { quotationSpans } from '../../../../shared/quotation-spans.js';
 
 // Project before sending text. Only a local parser can assign explicit voices.
 // Bare directives end at the next line; <vic> can deliberately span lines.
@@ -26,10 +27,13 @@ export function explicitSpeech(source, mask, characters) {
             });
         }
     }
-    let inside = false, start = 0;
+    const quotes = quotationSpans(visible);
+    let inside = false, start = 0, next = 0;
     for (const match of visible.matchAll(/<\/?vic\s*>|\n/gi)) {
         if (match[0] !== '\n') inside = !match[0].startsWith('</');
         else if (!inside) {
+            while (quotes[next]?.end <= match.index) next++;
+            if (quotes[next]?.start < match.index) continue;
             const line = visible.slice(start, match.index);
             if (directivePattern().test(line) && !lyric(line)) continue;
             collect(start, match.index);

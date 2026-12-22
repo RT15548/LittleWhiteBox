@@ -16,7 +16,7 @@ export async function readBackup(sessionId) {
         const plans = await db.plans.where('sessionId').equals(sessionId).toArray();
         return { data: { messages: messages.map(({ sessionId: _id, order: _order, ...message }) => message),
             plans: plans.map(({ sessionId: _id, ...plan }) => plan), compactions: restoreCompactions(session),
-            modelUsage: session?.modelUsage,
+            mainUsage: session?.mainUsage,
             archivedSkillIds: session?.archivedSkillIds ?? [], localSources, deletedCardFiles }, blobs };
     });
 }
@@ -34,7 +34,7 @@ export async function replaceFromBackup(expectedId, { data, blobs }) {
         await db.messages.bulkAdd(data.messages.map((message, order) => ({ ...message, order, sessionId })));
         await db.plans.bulkAdd(data.plans.map(plan => ({ ...plan, sessionId })));
         await db.sessions.add({ id: sessionId, updatedAt: Date.now(), compactions: data.compactions,
-            modelUsage: data.modelUsage, archivedSkillIds: data.archivedSkillIds });
+            mainUsage: data.mainUsage, archivedSkillIds: data.archivedSkillIds });
         await db.meta.put({ key: CURRENT_SESSION_META_KEY, value: sessionId, updatedAt: Date.now() });
     });
     return sessionId;

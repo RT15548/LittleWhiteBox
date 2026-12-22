@@ -1,7 +1,7 @@
 import { projectDialogue } from './dialogue.js';
 import { autoFish, directionLevel, fishCues, legacyCues, scopedFish } from '../fish-cues.js';
 import { buildMessages, CUES, defaultTemplate, outputFormat, inlineGuide, modelInstructions, promptLabels, readTemplate, SCRIPT, templateFields } from './prompts.js';
-import { clearRequests, DEFAULT_MAX_TOKENS, extractDialogue, fetchModels, newConnection, observeRequests, recentRequests, sharedLibrary } from './runtime.js';
+import { clearRequests, DEFAULT_MAX_TOKENS, DEFAULT_RETRIES, MAX_COMPLETIONS, extractDialogue, fetchModels, newConnection, observeRequests, recentRequests, sharedLibrary } from './runtime.js';
 import { button, dump, editor, field, fold, node, note, panel, row, select, textField } from './editor.js';
 
 export { extractDialogue };
@@ -100,7 +100,7 @@ function connection({ body, settings, item, ctx, signal, report, change }) {
         change();
         refresh();
     });
-    settings.retries ??= 1;
+    settings.retries ??= DEFAULT_RETRIES;
     settings.timeout ??= 90;
     const named = textField(settings, 'tavernName', { placeholder: '酒馆中的完整预设名' });
     named.setAttribute('aria-label', '指定酒馆预设名称');
@@ -115,7 +115,7 @@ function connection({ body, settings, item, ctx, signal, report, change }) {
         const segments = await extractDialogue({
             source: EXAMPLE, settings: { ...structuredClone(settings), ...ctx.ambienceContext, retries: 0 }, provider: ctx.provider, model: ctx.model,
             fishAuto: ctx.fishAuto, fishModel: ctx.fishModel,
-            characters: [], includeNarration: false, signal: active,
+            characters: [], signal: active,
         });
         if (active.aborted) return;
         const direction = { local: '本机补全', agent: 'Agent 演绎', restored: '已补回译文动作' };
@@ -156,10 +156,10 @@ function connection({ body, settings, item, ctx, signal, report, change }) {
         note('按语境补充换气、喘息和气声，保留译文动作。Fish 使用动作标签，豆包和 Gemini 使用表演说明。原文和歌词保持不变。'),
         field('酒馆文本预设', preset), named,
         note('按启用顺序附加预设文本与助手预填。可在提示词页预览，不自动附加历史聊天。'),
-        row(field('重试次数', textField(settings, 'retries', { type: 'number', min: 0, max: 3 })),
+        row(field('请求失败重试次数', textField(settings, 'retries', { type: 'number', min: 0, max: 3 })),
             field('超时（秒）', textField(settings, 'timeout', { type: 'number', min: 5, max: 300 }))),
         row(test, button('停止', reset), info),
-        note('试抽取使用当前草稿，发送示例与已选预设，可能产生一次模型费用。仅重试抽取，不重试语音合成。'));
+        note('试抽取会发送示例与已选预设。每次请求都可能计费。失败重试填 0 关闭；收到批注但重点不全时，会单独补充，最多 ' + MAX_COMPLETIONS + ' 次。'));
     refresh();
     return () => local.abort();
 }
@@ -183,14 +183,16 @@ function diagnostics(body, report) {
             if (failed.checked && success) continue;
             const time = new Date(record.at).toLocaleTimeString();
             const status = record.missing ? record.count + ' 句 · ' + record.missing + ' 句待重试' : success ? record.count + ' 句' : '失败';
-            const entry = fold(`${time} · ${record.model} · ${status} · ${(record.elapsed / 1000).toFixed(1)}s`);
+            const entry = fold(`${time} · ${record.model} · 重点 ${record.focus} 处 · ${status} · ${(record.elapsed / 1000).toFixed(1)}s`);
             entry.dataset.at = String(record.at);
             entry.open = opened.has(entry.dataset.at);
             entry.append(row(note(record.preset), copyButton('复制本条', () => JSON.stringify(record, null, 2), report)),
                 fold('发送内容', dump(record.request)));
             record.attempts.forEach((turn, index) => {
+                if (turn.request) entry.append(fold('补充请求', dump(turn.request)));
+                if (turn.rejected) entry.append(note('未采用 ' + turn.rejected + ' 条无法定位或超出范围的批注'));
                 if (turn.error) entry.append(node('div', 'tts-agent-error', turn.error));
-                if (turn.response) entry.append(fold(`第 ${index + 1} 次返回`, dump(turn.response)));
+                if (turn.response) entry.append(fold(`第 ${index + 1} 次返回 · ${turn.outputChars} 字符`, dump(turn.response)));
             });
             if (record.result) entry.append(fold('台词与定位', dump(record.result)));
             list.append(entry);
@@ -227,7 +229,7 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
     guide.classList.add('tts-agent-guide');
     const automatic = autoFish(provider === 'fish' ? model : ctx.fishModel, ctx.fishAuto);
     const engines = new Set([provider, ...(ctx.characters || []).map(c => c.provider)]);
-    const activeFields = templateFields(runtime, engines, ctx.includeNarration, automatic);
+    const activeFields = templateFields(runtime, engines, automatic);
     const example = dump('');
     function showCues(engine) {
         chips.replaceChildren();
@@ -313,7 +315,7 @@ function promptView({ body, settings, item, ctx, report, change, append }) {
         panel('演绎提示', enginePicker, fold('查看本模型的演绎规则和示例', guide), chips,
             note('这些规则已自动生效。点击标签可将它插入上方语气规则，实际请求按角色引擎选择提示。')),
         fold('主对话内联格式', example, copyButton('复制到剪贴板', () => example.textContent, report)),
-        fold('结构化输出格式', dump(outputFormat(automatic && engines.has('fish'), runtime))), previewBox,
+        fold('结构化输出格式', dump(outputFormat(runtime))), previewBox,
         note(ctx.source ? '预览当前回复与模板草稿，不发送请求。' : '当前没有选中回复，预览使用示例台词。'));
     return diagnostics(body, report);
 }

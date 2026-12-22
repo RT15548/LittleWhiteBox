@@ -1,5 +1,6 @@
 import { getVibeModelKey as getVibeModelKeyLocal, clampVibeInfoExtracted as clampVibeInfoLocal, vibeEncodingKey as vibeEncodingKeyLocal, normalizeVibeEncodings as sanitizeVibeEncodings, clampVibeStrength, resolvePresetVibes } from './vibe.js';
 import { isNovelV45Model } from './novel-model-capabilities.js';
+import { DRAW_BACKEND_COPY } from '../../shared/draw-backend-copy.js';
 import { CHARACTER_REFERENCE_COPY as REF_COPY, CHARACTER_REFERENCE_SAVE_ACK_MS } from './character-reference-files.js';
 import { createCharacterReferenceEditor } from '../../shared/character-reference-editor.js';
 import { setCharacterReference } from '../../shared/character-reference.js';
@@ -168,7 +169,6 @@ let state = {
     selectedPromptPresetId: null,
     modelGuideDefaults: {},
     modelCapabilities: {},
-    backendPluginStatus: null,
     messageFilterRules: [],
     // 分组预设：预设与应用记录来自宿主 INIT_DATA（真实数据）；activeAvatars / hostCharacters 之后由 GROUP_PRESET_CONTEXT 刷新。
     characterGroupPresets: [],
@@ -179,7 +179,6 @@ let state = {
 
 let gallerySummary = {};
 // 每个角色已加载的图组与分页状态，结构见“分批加载”一节。
-let backendCopy;
 let loadedCharPreviews = {};
 // 图片管理分批加载：每批图组数、请求丢失的判定时间；每个角色同一时间只有一个在途的页请求。
 const GALLERY_PAGE_SIZE = 24;
@@ -479,7 +478,7 @@ function updateSendModeUI(mode) {
 }
 
 function requestBackendPluginCheck() {
-    setBackendStatusUI('checking', backendCopy.checking);
+    setBackendStatusUI('checking', DRAW_BACKEND_COPY.checking);
     postToParent({ type: 'CHECK_BACKEND_PLUGIN' });
 }
 
@@ -488,52 +487,6 @@ function setBackendStatusUI(state, text) {
     const txt = $('nd_backend_status_text');
     if (dot) dot.className = 'nd-status-dot ' + (state === 'ok' ? 'ok' : state === 'bad' ? 'bad' : 'checking');
     if (txt) txt.textContent = text || '';
-}
-
-function isVersionAtLeast(version, minimum) {
-    const current = String(version || '').split('.').map(part => Number.parseInt(part, 10) || 0);
-    const required = String(minimum || '').split('.').map(part => Number.parseInt(part, 10) || 0);
-    for (let index = 0; index < Math.max(current.length, required.length); index++) {
-        if ((current[index] || 0) !== (required[index] || 0)) return (current[index] || 0) > (required[index] || 0);
-    }
-    return true;
-}
-
-function renderBackendPluginStatus() {
-    const st = state.backendPluginStatus;
-    if (!st) return;
-    const copy = state.backendPluginCopy;
-    if (!st.ready) {
-        const reasonText = st.reason === 'outdated'
-            ? copy.outdated
-            : st.reason === 'unreachable'
-                ? copy.unreachable
-                : st.reason === 'not_installed'
-                    ? copy.notInstalled
-                    : copy.unavailable;
-        setBackendStatusUI('bad', reasonText);
-        return;
-    }
-    const model = $('nd_model_sel')?.value === 'custom' ? $('nd_model')?.value : $('nd_model_sel')?.value;
-    const isV5 = getModelCapability(model).family === 'v5';
-    const capabilities = Array.isArray(st.capabilities) ? st.capabilities : [];
-    const usesBackgroundJobs = getSendMode() === 'backend' && $('nd_use_backend_jobs')?.checked === true;
-    const supportsBackgroundJobs = isVersionAtLeast(st.version, st.minimumVersion)
-        && capabilities.includes('image-batch-jobs-v1')
-        && capabilities.includes('draw-runs-v1')
-        && capabilities.includes('draw-run-runtime-v4')
-        && (!isV5 || capabilities.includes('novelai-v5-final-image-v1'));
-    if (usesBackgroundJobs && !supportsBackgroundJobs) {
-        setBackendStatusUI('bad', copy.backgroundUnsupported);
-        return;
-    }
-    const supportsV5 = isVersionAtLeast(st.version, st.minimumVersion)
-        && capabilities.includes('v5-msgpack-stream');
-    if (isV5 && !supportsV5) {
-        setBackendStatusUI('bad', copy.v5Unsupported);
-        return;
-    }
-    setBackendStatusUI('ok', copy.ready);
 }
 
 function getSendMode() {
@@ -737,7 +690,7 @@ function updateCharacterPanelMeta(allChars, filteredChars) {
     $('nd_char_stat_danbooru').textContent = String(danbooruCount);
     // 已启用 / 500 上限都按有效启用算：关闭分组里的角色不参与出图，也不计入后台请求的 knownCharacters。
     const enabledCount = CL
-        ? CL.countEnabledCharacters({ characters: allChars, groups: state.characterGroups || [] })
+        ? CL.countEnabledCharacters({ ...getCharacterLibrary(), characters: allChars })
         : allChars.filter(char => char.enabled !== false).length;
     $('nd_char_stat_enabled').textContent = String(enabledCount);
     $('nd_char_stat_groups').textContent = String((state.characterGroups || []).length);
@@ -3779,7 +3732,6 @@ function fillApiConfigForm(config) {
     $('nd_timeout').value = next.timeout / 1000;
     $('nd_delay').value = `${next.requestDelay.min}-${next.requestDelay.max}`;
     updateSendModeUI(next.sendMode);
-    renderBackendPluginStatus();
 }
 
 function renderApiPresetBar() {
@@ -5472,7 +5424,6 @@ function updateModelOptions() {
     $('nd_max_chars').value = Math.min(characterLimit, Math.max(0, Number($('nd_max_chars').value) || 0));
     applyModelGuideForCurrentModel();
     requestPromptChainPreview();
-    renderBackendPluginStatus();
 }
 
 function collectParamsPreset() {
@@ -5526,7 +5477,6 @@ window.addEventListener('message', event => {
                 vibeEncodingItems.clear();
                 for (const id of data.settings.vibeEncodingIds) vibeEncodingItems.add(id);
             }
-            backendCopy = data.backendCopy;
             console.log('[ND-UI] INIT_DATA received — autoLearn=%s, advMode=%s, promptPresets:',
                 data.settings?.autoLearnCharacters, data.settings?.advancedMode,
                 JSON.stringify((data.settings?.promptPresets || []).map(p => p.name)));
@@ -5679,9 +5629,7 @@ window.addEventListener('message', event => {
             break;
 
         case 'BACKEND_PLUGIN_STATUS': {
-            state.backendPluginStatus = data.status || {};
-            state.backendPluginCopy = data.copy;
-            renderBackendPluginStatus();
+            setBackendStatusUI(data.reason ? 'bad' : 'ok', data.message);
             break;
         }
 
@@ -5934,7 +5882,6 @@ function initializePage() {
     $('nd_use_backend_jobs').addEventListener('change', () => {
         if (apiPresetBar?.isBusy()) return;
         updateSendModeUI(getSendMode());
-        renderBackendPluginStatus();
         submitApiConfig();
     });
     $('nd_backend_recheck').addEventListener('click', () => requestBackendPluginCheck());

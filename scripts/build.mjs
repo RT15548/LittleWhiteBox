@@ -7,11 +7,13 @@ import { root } from './build/browser-entries.mjs';
 import { generators, checks } from './build/targets.mjs';
 import { validateBuild } from './build/validate.mjs';
 import { publishBuild } from './build/publish.mjs';
-import { buildFiles, compareBuild } from './build/artifacts.mjs';
+import { compareBuild, outputFiles } from './build/artifacts.mjs';
+import { exportCandidate } from './build/cloud-package.mjs';
 import { checkProject } from './check-project.mjs';
 
 const checkOnly = process.argv.includes('--check');
-process.env.LWB_BUILD_CHECK = checkOnly ? '1' : '0';
+const candidate = process.argv.includes('--candidate');
+process.env.LWB_BUILD_CHECK = checkOnly || candidate ? '1' : '0';
 checkProject();
 fs.mkdirSync(path.join(root, 'output'), { recursive: true });
 const runRoot = fs.mkdtempSync(path.join(root, 'output/plugin-build-'));
@@ -30,11 +32,12 @@ for (const script of generators) run('node', ['--import', 'tsx', script]);
 await build({ configFile: path.join(root, 'vite.plugin.config.mjs'), build: { outDir: path.join(stage, 'dist'), emptyOutDir: false } });
 const summary = validateBuild(path.join(stage, 'dist'));
 run('node', ['scripts/build-assistant-file-manifest.mjs']);
+const files = outputFiles(stage);
 if (checkOnly) {
     compareBuild(root, stage);
+} else if (candidate) {
+    exportCandidate(root, stage, files);
 } else {
-    const stagedFiles = buildFiles(stage);
-    const targets = ['dist', ...stagedFiles.map(file => path.relative(stage, file)).filter(file => !file.startsWith(`dist${path.sep}`))];
-    publishBuild(root, stage, path.join(runRoot, 'previous'), targets);
+    publishBuild(root, stage, path.join(runRoot, 'previous'));
 }
 console.log(JSON.stringify({ ...summary, checkOnly, recoveryDirectory: runRoot }));

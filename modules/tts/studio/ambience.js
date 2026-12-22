@@ -271,7 +271,8 @@ export function createAmbience(options) {
     function sync(state, player, jump = false) {
         active = state;
         if (player) media = player;
-        if (!prefs().enabled || !state || ['idle', 'error', 'extracting'].includes(state.status)) return stop();
+        if (!prefs().enabled || !state || ['idle', 'prepared', 'error', 'extracting'].includes(state.status) ||
+            (state.status === 'waiting' && !plan)) return stop();
         if (['paused', 'blocked'].includes(state.status)) {
             context?.suspend().catch(report);
             emit();

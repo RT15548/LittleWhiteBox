@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { outputRoot } from './build/output-root.mjs';
+import { generated, outputRoot } from './build/output-root.mjs';
 import { Buffer } from 'node:buffer';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageDirectory = resolve(projectRoot, 'node_modules/js-sha256');
-const outputPath = resolve(outputRoot, 'libs/js-sha256.mjs');
-const licensePath = resolve(outputRoot, 'libs/js-sha256.LICENSE.txt');
+const outputPath = resolve(outputRoot, generated.sha256);
+const licensePath = resolve(outputRoot, generated.sha256License);
 const metadata = JSON.parse(await readFile(resolve(packageDirectory, 'package.json'), 'utf8'));
 const license = await readFile(resolve(packageDirectory, 'LICENSE.txt'), 'utf8');
 

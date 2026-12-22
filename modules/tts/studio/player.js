@@ -1,13 +1,14 @@
 import { el, button, ib, row, host, input, small, field, select, notify } from './ui.js';
-import { lyric, speechSource } from './script.js';
+import { lyric } from './script.js';
 import { createFloorHistory } from './floors.js';
+import { missingLabel } from './timeline.js';
 import { labelOf, modelFor, models } from './engine.js';
 import { resolveFishModel } from './fish-cues.js';
 import { listTakes, selectTake } from './recordings/index.js';
 import { findRange } from './anchor.js';
 import { anchorCard } from './floating.js';
 import { createControls, playbackRate, statuses } from './controls.js';
-import { avatarChain, chorus, original, soundEditor, speaker, typeBadges } from './presentation.js';
+import { avatarChain, chorus, original, repairLabel, soundEditor, speaker, typeBadges } from './presentation.js';
 
 function locate(messageId, line, source) {
     const content = document.querySelector('.mes[mesid="' + messageId + '"] .mes_text');
@@ -98,14 +99,14 @@ export function createPlayerView(ctx) {
         closeDrawer();
         controls.closeQuick();
         const current = snapshot(state.messageId);
-        if (current) locate(state.messageId, state.rows[i], speechSource(current.message.mes));
+        if (current) locate(state.messageId, state.rows[i], state.sourceText);
     }
 
     function choose(state, i) {
         const line = state.rows[i], take = state.takes[i];
         const binding = line.voice || {};
         return settings.open('picker', { speaker: line.speaker, language: line.language, ...binding, roleId: line.roleId,
-            voiceId: binding.voiceId || take?.voiceId, provider: binding.provider || take?.provider || line.provider || provider(),
+            voiceId: take?.voiceId || binding.voiceId, provider: take?.provider || binding.provider || line.provider || provider(),
             choose: voice => transport.state === state && state.rows[i] === line && transport.edit(i, { voice }),
         });
     }
@@ -122,6 +123,13 @@ export function createPlayerView(ctx) {
         const line = rows[i], take = takes[i];
         const ensemble = chorus(line);
         const content = el('div', 'line');
+        if (line.invalid) {
+            const excerpt = state.sourceText.slice(line.start, line.end);
+            content.append(el('div', 'invalid-line', excerpt, small(line.invalid),
+                button(repairLabel, () => transport.retryLine(i), 'retry')));
+            content._row = line;
+            return content;
+        }
         const edit = el('div', 'group editor');
         edit.hidden = true;
         const engine = take?.provider || line.voice?.provider || line.provider || provider();
@@ -189,7 +197,7 @@ export function createPlayerView(ctx) {
             ib('play', '从这里连播', () => transport.jump(i, { continuous: true })), ib('locate', '定位原文', () => locateLine(state, i)),
             ensemble ? null : ib('edit', '编辑台词', editText),
             ib('retry', ensemble ? '整组重抽' : '重新生成本句',
-                () => line.invalid ? transport.retryLine(i) : transport.jump(i, { fresh: true, single: true })));
+                () => transport.jump(i, { fresh: true, single: true })));
         if (take) {
             actions.append(ib('download', '下载本句', () => transport.download('single', getConfig().studio?.lyrics !== false, i)));
             if (take.id) {
@@ -224,8 +232,6 @@ export function createPlayerView(ctx) {
             read.classList.add('translated');
             read.prepend(small('译文'));
         }
-        if (line.invalid) content.append(el('div', 'invalid-line', line.invalid,
-            button('重抽本句', () => transport.retryLine(i), 'retry')));
         const sound = soundEditor(ctx.ambience, () => i);
         sound.paint(line);
         content.append(read, sound, actions, edit);
@@ -238,30 +244,29 @@ export function createPlayerView(ctx) {
     function updateDrawer(state) {
         if (!drawer || state !== detailId) return;
         const { entries, page, info } = drawer;
+        if (page.total !== state.rows.length) return page.init();
         const index = page.index;
         const old = entries.firstElementChild;
         const line = state.rows[index];
-        if (!old || old._row !== line || (old._take !== state.takes[index] && old.querySelector('.editor').hidden)) {
+        if (!old || old._row !== line || (old._take !== state.takes[index] && old.querySelector('.editor')?.hidden !== false)) {
             entries.replaceChildren(lineView(state, index));
         } else old.classList.toggle('current', index === state.index);
         info.classList.toggle('failed', !!state.error);
-        info.textContent = state.error || statuses[state.status];
+        info.textContent = state.error || (state.coverage?.localFallback ? '本地规则 · ' : '') + statuses[state.status];
         info.title = '已录制 ' + state.takes.filter(Boolean).length + ' / ' + state.rows.length;
     }
 
     // Browsing a card never interrupts playback or sends text for synthesis.
     function pages(state, entries, initial) {
-        const total = state.rows.length;
         const page = { index: initial };
         const numbers = el('div', 'numbers');
         const jump = input(page.index + 1, 'number');
         jump.setAttribute('aria-label', '跳至第几句');
         jump.min = 1;
-        jump.max = total;
         jump.inputMode = 'numeric';
         const selectIndex = () => {
             const i = Number(jump.value) - 1;
-            if (Number.isInteger(i) && i >= 0 && i < total) go(i);
+            if (Number.isInteger(i) && i >= 0 && i < state.rows.length) go(i);
             else jump.value = page.index + 1;
         };
         jump.onchange = selectIndex;
@@ -273,7 +278,11 @@ export function createPlayerView(ctx) {
         const nav = el('nav', 'pager', prev, numbers, next);
         nav.setAttribute('aria-label', '台词卡片');
         function go(i) {
+            const total = state.rows.length;
             if (i < 0 || i >= total) return;
+            page.total = total;
+            jump.max = total;
+            page.count.textContent = '/ ' + total;
             page.index = i;
             jump.value = i + 1;
             const start = Math.max(0, Math.min(i - 2, total - 5));
@@ -300,8 +309,9 @@ export function createPlayerView(ctx) {
             swipe = null;
         }, { passive: true });
         page.jump = jump;
+        page.count = small('');
         page.nav = nav;
-        page.init = () => go(page.index);
+        page.init = () => go(Math.min(page.index, state.rows.length - 1));
         return page;
     }
 
@@ -325,11 +335,17 @@ export function createPlayerView(ctx) {
         const download = row(button('分段 ZIP', () => transport.download('zip', lyrics()), 'download'),
             button('合并 WAV', () => transport.download('wav', lyrics()), 'download'));
         view.info = el('span', 'drawer-status muted');
-        const top = el('header', 'bar', el('b', '', '台词'), page.jump, small('/ ' + state.rows.length),
+        const top = el('header', 'bar', el('b', '', '台词'), page.jump, page.count,
             view.info, ib('settings', '设置', () => settings.open()), ib('close', '收起台词', closeDrawer));
         const radio = ib('radio', '电台模式', () => { closeDrawer(); controls.radio(); });
         const tools = el('div', 'tools', play, ib('stop', '停止', () => transport.stop()), playbackRate(ctx), radio, refresh);
-        const sheet = el('div', 'sheet popover', top, page.nav, entries, tools, el('footer', 'bar', download, ib('library', '录音库', () => settings.open('library'))));
+        const fill = state.missing?.length ? button('补充' + missingLabel(state.missing), async () => {
+            if (getConfig().studio.mode === 'agent' && !confirm('将本楼发送给 Agent 补充台词，可能计费。保留已有编辑与录音，继续吗？')) return;
+            closeDrawer();
+            const updated = await transport.start(state.messageId, { prepareOnly: true, supplement: true });
+            if (updated && updated === transport.state) await openDrawer(updated);
+        }, 'scene') : null;
+        const sheet = el('div', 'sheet popover', top, fill, page.nav, entries, tools, el('footer', 'bar', download, ib('library', '录音库', () => settings.open('library'))));
         sheet.setAttribute('role', 'dialog');
         sheet.setAttribute('aria-label', '台词与下载');
         main.append(sheet);
@@ -346,7 +362,7 @@ export function createPlayerView(ctx) {
         if (detached || getConfig().studio?.mode === 'legacy') state = null;
         controls.refresh(state, progressOnly);
         if (progressOnly) return;
-        if (state !== detailId) closeDrawer();
+        if (state !== detailId || !state?.rows.length) closeDrawer();
         if (detached) history.sync(detached.messageId, detached);
         else if (state) history.remove(state.messageId);
         updateDrawer(state);

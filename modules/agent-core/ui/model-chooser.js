@@ -19,8 +19,9 @@ export function openModelChooser(anchor, config, scope, { choose, manage }) {
         return element;
     };
     const dialog = make('dialog');
-    dialog.className = 'xb-model-dialog';
-    dialog.setAttribute('aria-label', C.choose);
+    const title = C[scope] || C.choose;
+    dialog.className = 'xb-model-dialog xb-model-chooser';
+    dialog.setAttribute('aria-label', title);
     const list = make('div');
     list.className = 'xb-model-results';
     const query = make('input');
@@ -39,7 +40,7 @@ export function openModelChooser(anchor, config, scope, { choose, manage }) {
     const current = scope === 'main' ? config.mainModelId : config.selections[scope] ?? null;
     function option(id, label, info) {
         const button = action(label, () => { if (id !== current) choose({ selection: { scope, modelId: id } }); });
-        if (info) button.append(make('small', info));
+        if (info && info !== label) button.append(make('small', info));
         button.setAttribute('aria-pressed', String(current === id));
         return button;
     }
@@ -47,24 +48,32 @@ export function openModelChooser(anchor, config, scope, { choose, manage }) {
         const search = query.value.trim().toLowerCase();
         list.replaceChildren();
         if (scope !== 'main' && !search) list.append(option(null, C.follow, modelLabel(findModel(config, config.mainModelId))));
-        let count = 0;
+        let hasModels = false;
         for (const service of config.services) {
             const matches = service.models.filter(m => m.model && [service.name, m.model, m.displayName].some(s => s.toLowerCase().includes(search)));
             if (!matches.length) continue;
-            const title = make('strong', service.name);
-            title.append(make('small', getProviderLabel(service.provider)));
-            list.append(title);
+            const group = make('div');
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', service.name);
+            const heading = make('strong', service.name);
+            const protocol = getProviderLabel(service.provider);
+            if (protocol !== service.name) heading.append(make('small', protocol));
+            group.append(heading);
             for (const m of matches) {
-                list.append(option(m.id, m.displayName || m.model, m.displayName ? m.model : ''));
-                count++;
+                group.append(option(m.id, m.displayName || m.model, m.model));
             }
+            list.append(group);
+            hasModels = true;
         }
-        if (!count) list.append(make('p', search ? C.noMatch : C.empty));
+        if (!hasModels) list.append(make('p', search ? C.noMatch : C.empty));
+        list.scrollTop = 0;
     }
     const head = make('header');
-    head.append(make('strong', C[scope] || C.choose), action('关闭', () => anchor.focus()));
+    const close = action('×', () => anchor.focus());
+    close.setAttribute('aria-label', C.close);
+    head.append(make('strong', title), action(C.manage, manage), close);
     query.addEventListener('input', filter);
-    dialog.append(head, query, list, action(C.manage, manage));
+    dialog.append(head, query, list);
     dialog.addEventListener('keydown', e => e.stopPropagation());
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     filter();

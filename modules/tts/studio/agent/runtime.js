@@ -1,7 +1,12 @@
-import { parseDialogue, projectDialogue } from './dialogue.js';
+import { modelRows, parseDialogue, projectDialogue } from './dialogue.js';
 import { buildMessages } from './prompts.js';
+import { focusPoints } from './focus.js';
+import { createPlan } from './marks.js';
+
+export const MAX_COMPLETIONS = 2;
 
 export const DEFAULT_MAX_TOKENS = 20000;
+export const DEFAULT_RETRIES = 0;
 export const newConnection = () => ({
     name: '配音助手', provider: 'openai-compatible', baseUrl: '', apiKey: '', model: '',
     temperature: 0.3, maxTokens: DEFAULT_MAX_TOKENS,
@@ -129,15 +134,15 @@ async function request(adapter, config, messages, signal) {
 }
 
 export async function extractDialogue(options) {
-    const { source, settings = {}, signal, skipRanges, retryLines } = options;
+    const { source, signal, skipRanges, target } = options;
     signal?.throwIfAborted();
     const project = projectDialogue(source, skipRanges, options.characters);
-    const lines = retryLines ? project.lines.filter(row => retryLines.includes(row.line)) : project.lines;
-    const native = retryLines ? [] : project.native;
-    if (!lines.length) return native;
+    const lines = project.lines;
+    const native = target ? [] : project.native;
+    if (!lines.length && !target) return native;
     let segments;
     try {
-        segments = await requestLines(lines, options, settings, signal);
+        segments = await requestLines(lines, options);
     } catch (error) {
         signal?.throwIfAborted();
         if (!native.length || error.name === 'AbortError') throw error;
@@ -151,44 +156,35 @@ export async function extractDialogue(options) {
     return [...native, ...segments].sort((a, b) => a.start - b.start);
 }
 
-async function requestLines(lines, options, settings, signal) {
-    const messages = buildMessages(lines, options);
+async function requestLines(lines, options) {
+    const { settings = {}, signal, target } = options;
+    const points = focusPoints(lines, target);
+    const plan = createPlan(lines, points, target);
     const config = await resolveConnection(settings);
     const { createAgentAdapter } = await import('../../../agent-core/provider-config.js');
     const adapter = createAgentAdapter(config);
-    const retries = clamp(settings.retries, 0, 3, 1);
     const record = {
         at: Date.now(), model: config.model, preset: selectedConnection(settings).name,
-        request: redact(JSON.stringify(messages, null, 2), config.apiKey), attempts: [],
+        focus: plan.required.length, attempts: [],
     };
-    try {
+    let missing = target && plan.required.length
+        ? plan.required.map(p => ({ id: p.id, reason: '补充这处批注' })) : undefined;
+    let segments, names, issues;
+    async function ask(messages, retries) {
         for (let attempt = 0; ; attempt++) {
             signal?.throwIfAborted();
             const turn = {};
+            const payload = redact(JSON.stringify(messages, null, 2), config.apiKey);
+            if (!record.attempts.length) record.request = payload;
+            else if (missing) turn.request = payload;
             record.attempts.push(turn);
             try {
                 const raw = await request(adapter, config, messages, signal);
+                turn.outputChars = raw.length;
                 turn.response = redact(raw, config.apiKey);
-                let names;
-                const segments = parseDialogue(raw, lines, { ...options, recover: true, onNames: entries => { names = entries; } });
-                if (names && options.learnNames) {
-                    signal?.throwIfAborted();
-                    try {
-                        await options.learnNames(names);
-                    } catch {
-                        // A failed preference write must not trigger another paid request.
-                        turn.error = '自动译名未能保存，已保留本次朗读。';
-                    }
-                    signal?.throwIfAborted();
-                }
-                const issues = segments.filter(row => row.invalid);
-                if (issues.length) {
-                    turn.error = [turn.error, ...issues.map(row => row.invalid)].filter(Boolean).join('\n');
-                    record.missing = issues.length;
-                }
-                record.count = segments.length - issues.length;
-                record.result = redact(JSON.stringify(segments, null, 2), config.apiKey);
-                return segments;
+                const result = modelRows(raw);
+                turn.rejected = plan.accept(result, missing);
+                return turn;
             } catch (error) {
                 signal?.throwIfAborted();
                 turn.error = error.message;
@@ -196,6 +192,45 @@ async function requestLines(lines, options, settings, signal) {
                 await wait(500 * (2 ** attempt), signal);
             }
         }
+    }
+    try {
+        for (let round = 0; ; round++) {
+            const messages = buildMessages(lines, { ...options, points, missing });
+            let turn;
+            try {
+                turn = await ask(messages, round ? 0 : clamp(settings.retries, 0, 3, DEFAULT_RETRIES));
+            } catch (error) {
+                signal?.throwIfAborted();
+                if (!segments || error.name === 'AbortError') throw error;
+                for (const row of issues) row.invalid += ' · ' + error.message;
+                break;
+            }
+            signal?.throwIfAborted();
+            names = undefined;
+            segments = parseDialogue(null, lines, {
+                ...options, plan: plan.render(), recover: true, onIssues: undefined, onNames: entries => { names = entries; },
+            });
+            issues = segments.filter(row => row.invalid && (!row.thought || settings.includeThoughts));
+            if (!issues.length) break;
+            turn.error = issues.map(row => row.invalid).join('\n');
+            missing = issues.filter(r => r.focusId).map(r => ({ id: r.focusId, reason: r.invalid }));
+            if (!missing.length || round >= MAX_COMPLETIONS) break;
+            options.onCompletion?.(missing.length);
+        }
+        if (issues.length) options.onIssues?.(issues);
+        if (names && options.learnNames) {
+            signal?.throwIfAborted();
+            try {
+                await options.learnNames(names);
+            } catch {
+                record.attempts.at(-1).error = '自动译名未能保存，已保留本次朗读。';
+            }
+            signal?.throwIfAborted();
+        }
+        record.missing = issues.length;
+        record.count = segments.filter(row => !row.invalid).length;
+        record.result = redact(JSON.stringify(segments, null, 2), config.apiKey);
+        return segments;
     } finally {
         if (!signal?.aborted) publish({ ...record, elapsed: Date.now() - record.at });
     }

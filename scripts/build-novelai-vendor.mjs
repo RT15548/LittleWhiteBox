@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { outputRoot } from './build/output-root.mjs';
+import { generated, outputRoot } from './build/output-root.mjs';
 import { Buffer } from 'node:buffer';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -7,14 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageDirectory = resolve(projectRoot, 'node_modules/@msgpack/msgpack');
-const browserOutput = resolve(outputRoot, 'libs/msgpack.mjs');
-const browserLicenseOutput = resolve(outputRoot, 'libs/msgpack.LICENSE.txt');
-const serverVendorDirectory = resolve(
-    outputRoot,
-    'modules/draw/server/providers/novelai/vendor',
-);
-const serverOutput = resolve(serverVendorDirectory, 'novel-v5-parser.cjs');
-const licensesOutput = resolve(serverVendorDirectory, 'THIRD_PARTY_LICENSES.txt');
+const browserOutput = resolve(outputRoot, generated.msgpack);
+const browserLicenseOutput = resolve(outputRoot, generated.msgpackLicense);
+const serverOutput = resolve(outputRoot, generated.parser);
+const licensesOutput = resolve(outputRoot, generated.parserLicense);
 
 const packageMetadata = JSON.parse(await readFile(resolve(packageDirectory, 'package.json'), 'utf8'));
 const licenseText = await readFile(resolve(packageDirectory, 'LICENSE'), 'utf8');
@@ -87,6 +83,6 @@ const outputs = [
 
 await Promise.all([
     mkdir(dirname(browserOutput), { recursive: true }),
-    mkdir(serverVendorDirectory, { recursive: true }),
+    mkdir(dirname(serverOutput), { recursive: true }),
 ]);
 await Promise.all(outputs.map(([path, contents]) => writeFile(path, contents)));

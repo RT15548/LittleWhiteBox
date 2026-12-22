@@ -3,6 +3,14 @@ import test from 'node:test';
 import { gapCharacters } from '../studio/pacing.js';
 import { digest, historyKey, sourceKey, speechIdentity, speechSource } from '../studio/script.js';
 
+test('deleting an earlier floor preserves paid recordings without sharing identical imported messages', () => {
+    const message = { mes: '你好', send_date: 123 };
+    const key = (chat, messageId) => sourceKey({ chatId: 'a', chat, messageId, message: chat[messageId] });
+    assert.equal(key([{}, message], 1), key([{ ...message }], 0));
+    const twins = [message, { ...message }];
+    assert.notEqual(key(twins, 0), key(twins, 1));
+});
+
 // Deterministic generated cases: include the seed in assertions so a failed case
 // can be replayed without depending on a global random sequence or the clock.
 function generator(seed) {
@@ -25,7 +33,7 @@ test('same message object follows edits, swipe, card, group, chat, floor and sen
         const mes = '开场。' + plainText(pick) + '\n“' + plainText(pick) + '”';
         const message = { mes, swipe_id: pick(4), send_date: 1000 + seed };
         const scope = { chatId: '会话-' + seed, characterId: pick(5), groupId: pick(4), messageId: pick(200), message };
-        const ids = () => [scope.chatId, scope.characterId, scope.groupId, scope.messageId, message.swipe_id, message.send_date];
+        const ids = () => [scope.chatId, null, scope.groupId, scope.messageId, message.swipe_id, message.send_date];
         const check = () => {
             const expected = digest([...ids(), speechIdentity(message.mes)]);
             assert.equal(sourceKey(scope), expected, 'cold, seed=' + seed);
@@ -44,11 +52,22 @@ test('same message object follows edits, swipe, card, group, chat, floor and sen
         ]) {
             const before = target[field];
             target[field] = value;
-            assert.notEqual(check(), key, field + ', seed=' + seed);
-            assert.equal(historyKey(scope) !== history, ['chatId', 'characterId', 'groupId'].includes(field));
+            assert.equal(check() !== key, field !== 'characterId', field + ', seed=' + seed);
+            assert.equal(historyKey(scope) !== history, ['chatId', 'groupId'].includes(field));
             target[field] = before;
             assert.equal(check(), key, 'restore ' + field + ', seed=' + seed);
         }
+    }
+});
+
+// 角色列表重排不能丢录音，不同卡也不能串用同名聊天的录音（丢数据、计费）。
+test('a card owns its history across roster changes, not the old index', () => {
+    const card = { avatar: 'one.png' }, other = { avatar: 'two.png' };
+    const scope = { characters: [card, other], characterId: 0, chatId: '同名会话', messageId: 0, message: { mes: '你好' } };
+    const reordered = { ...scope, characters: [other, card], characterId: 1 };
+    for (const key of [historyKey, sourceKey]) {
+        assert.equal(key(scope), key(reordered));
+        assert.notEqual(key(scope), key({ ...reordered, characterId: 0 }));
     }
 });
 

@@ -1,9 +1,27 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { generated } from './targets.mjs';
 
 export function buildFiles(directory) {
-    return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
-        ? buildFiles(path.join(directory, entry.name)) : [path.join(directory, entry.name)]);
+    return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+        const file = path.join(directory, entry.name);
+        if (entry.isDirectory()) return buildFiles(file);
+        if (!entry.isFile()) throw new Error(`Unsupported build entry: ${file}`);
+        return [file];
+    });
+}
+
+export function outputFiles(stage) {
+    const files = buildFiles(stage).map(file => path.relative(stage, file).split(path.sep).join('/')).sort();
+    const outside = files.filter(file => !file.startsWith('dist/'));
+    const expected = Object.values(generated).sort();
+    if (JSON.stringify(outside) !== JSON.stringify(expected)) {
+        throw new Error(`Unexpected generated files: ${outside.filter(file => !expected.includes(file))}; missing: ${expected.filter(file => !outside.includes(file))}`);
+    }
+    for (const file of ['dist/manifest.json', 'dist/host/plugin.js', 'dist/server/runtime.json']) {
+        if (!files.includes(file)) throw new Error(`Missing build output: ${file}`);
+    }
+    return files;
 }
 
 export function compareBuild(root, stage) {

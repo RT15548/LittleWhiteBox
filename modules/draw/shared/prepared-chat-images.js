@@ -119,7 +119,7 @@ export async function submitPreparedChatImages({ ctx, message, messageId, source
         await materializeDrawSavedPreview(message, task.placement.slotId, { messageId, chatId });
         validateSource();
     }
-    return executePreparedSlots({ items, backend, nativeMessage, onPrepared, manual, prepareItem,
+    return executePreparedSlots({ items, backend, existingSlots, nativeMessage, onPrepared, manual, prepareItem,
         afterDelivered: item => autoSaveDeliveredImage({ imgId: item.imgId, slotId: item.slotId, filePrefix,
             chatTarget: () => {
                 const target = getImageChatIdentity(getContext()) === chatIdentity ? resolveTarget(item.slotId) : null;

@@ -12,7 +12,7 @@ import { createApiPresetPage } from '../../shared/api-preset-page.js';
 import { isSameApiConfig } from '../../shared/api-presets.js';
 import { attachDrawAgentSettingsSurface } from '../../shared/agent-settings-surface.js';
 import { mountServerPluginGuide } from '../../../../shared/server-plugin/installation-guide.js';
-import { fetchImageBackendJobsStatus, hasImageBackendJobsCapability, REQUIRED_IMAGE_JOBS_PLUGIN_VERSION } from '../../shared/backend-image-jobs.js';
+import { fetchImageBackendJobsStatus, hasImageBackendJobsCapability } from '../../shared/backend-image-jobs.js';
 import { DRAW_BACKEND_COPY, createDrawBackendStatusCopy } from '../../shared/draw-backend-copy.js';
 import { isDrawingRuntimeHostCompatible } from '../../shared/drawing-runtime-client.js';
 import { invalidateDrawPreviews } from '../../shared/draw-common.js';
@@ -196,8 +196,8 @@ function bindFrame(document, provider) {
         $('mm-backend-message').textContent = DRAW_BACKEND_COPY.checking;
         observeBackgroundTask(fetchImageBackendJobsStatus({ getHeaders: getRequestHeaders, signal }).then(status => {
             if (signal.aborted) return;
-            const copy = createDrawBackendStatusCopy({ version: status.version, minimumVersion: REQUIRED_IMAGE_JOBS_PLUGIN_VERSION });
-            $('mm-backend-message').textContent = !status.ready ? copy.notInstalled
+            const copy = createDrawBackendStatusCopy(status);
+            $('mm-backend-message').textContent = !status.ready ? copy[status.reason]
                 : !isDrawingRuntimeHostCompatible(status) ? copy.outdated
                     : hasImageBackendJobsCapability(status) ? copy.ready : copy.backgroundUnsupported;
         }).catch(error => { if (!signal.aborted) throw error; }), { source: import.meta.url, operation: 'checkBackend' });

@@ -9,7 +9,7 @@ import { observeBackgroundTask } from '../../../shared/common/async-errors.js';
 
 // Both prepared scene plans and shorthand tags use this lifecycle. The host owns
 // placement; providers own transport; neither may acknowledge an unstored image.
-export async function executePreparedSlots({ items, backend, store, remove, select, commit,
+export async function executePreparedSlots({ items, backend, existingSlots, store, remove, select, commit,
     run, prepareItem, resolveTarget, render, activity, signal, classifyError, onStateChange,
     nativeMessage = false, onPrepared, clearSelection, afterDelivered, manual = false,
     onRenderError = error => console.error(DRAW_SLOT_COPY.renderFailed, error) }) {
@@ -237,7 +237,10 @@ export async function executePreparedSlots({ items, backend, store, remove, sele
                 errorType: problem.label, errorMessage: problem.desc });
             throw failure;
         }
-        if (!committed && !uncertain) {
+        // 逐张重画在预检前已经确认了原图位。整批尚未提交时只撤掉本次占位，保留原图选择和聊天引用。
+        const unsubmittedRedraw = existingSlots && !backend && !started.size && !results.size
+            && error?.imageRequestOutcome === ImageRequestOutcome.NOT_SUBMITTED;
+        if ((!committed && !uncertain) || unsubmittedRedraw) {
             for (const item of items) await remove(item.imgId);
         } else if (committed && !error?.detached && !isPendingJobLeaseLost(error)
             && !error?.preserveBackendResult) {

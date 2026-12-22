@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GoogleAdapter } from '../../agent-core/adapters/google.js';
 import { OpenAICompatibleAdapter } from '../../agent-core/adapters/openai-compatible.js';
+import { OpenAIResponsesAdapter } from '../../agent-core/adapters/openai-responses.js';
 import { SillyTavernOpenAICompatibleAdapter } from '../../agent-core/adapters/sillytavern-openai-compatible.js';
 import { createHostChatCompletionsClient } from '../../../shared/host-llm/chat-completions/client.js';
 import { createAssistantRuntime } from '../app-src/runtime.js';
@@ -11,6 +12,9 @@ import { deliveredText } from '../plugins/delivery/history.js';
 import { selectCompactionRange } from '../app-src/runtime/compaction-range.js';
 import { APPROVAL_RESULT, createResponseDelivery, DEFAULT_REQUIREMENTS, DELIVERY_CHECKLIST, DELIVERY_FINAL_STEP, READ_RESULT, TOOL_APPROVAL, TOOL_DELIVER, TOOL_READ } from '../plugins/delivery/protocol.js';
 import { SILENT_EFFORT } from '../shared/direct-output.js';
+import { summaryResult, summarySource } from './helpers/summary.js';
+import { PREFIX_SUMMARY_FIELD } from '../app-src/prompts/summary-prompt.js';
+import { createAttachmentsManager } from '../app-src/attachments.js';
 
 const deliveryTools = [TOOL_READ, TOOL_APPROVAL, TOOL_DELIVER];
 const makeCall = (id, body) => ({ id, name: TOOL_DELIVER, arguments: JSON.stringify({ body }) });
@@ -23,16 +27,20 @@ function harness(t, options = {}) {
     const user = { role: 'user', content: 'Answer the question.' };
     const state = { activeRun: run, compactions: [], messages: [user], permissionMode: 'default',
     };
+    const attachments = createAttachmentsManager({ state, acceptedImageMimeTypes: ['image/png'] });
     const requests = [], delegateRequests = [], saved = [];
     const delegateConfig = options.delegateSteps ? { provider: 'google', model: 'delegate-fixture' } : undefined;
     let id = 0;
     const runtime = createAssistantRuntime({
         state, pendingToolCalls: new Map(), pendingApprovals: new Map(),
         render() {}, persistSession() { saved.push(structuredClone(state.messages)); },
+        waitForModelRetry: async () => {},
         createRequestId: prefix => `${prefix}-${++id}`, safeJsonParse: JSON.parse,
         normalizeAttachments: () => [], normalizeThoughtBlocks: () => [],
         normalizeSlashSkillTrigger: value => value,
         buildUserContentParts: message => message.content,
+        buildTextWithAttachmentSummary: attachments.buildTextWithAttachmentSummary, formatToolResultDisplay: () => ({}),
+        HISTORY_SUMMARY_PREFIX: 'Memory',
         getActiveProviderConfig: () => options.provider ?? { provider: 'google', model: 'fixture' },
         getToolDefinitions: ({ role }) => delegateConfig && role === 'main' ? [{ function: { name: 'DelegateRun' } }] : [],
         getDelegateProviderConfig: () => delegateConfig,
@@ -191,20 +199,61 @@ test('disabled delivery rejects stale model calls locally in either transport', 
     }
 });
 
+// Invalid budgets can block sending; unusable API receipts must not erase the paid cache history.
+test('turning delivery off reprices the very next request and API failures preserve accumulated cache', async t => {
+    t.mock.method(console, 'error', () => {});
+    const provider = { provider: 'openai-responses', model: 'gpt-5', modelId: 'main' };
+    const settings = { enabled: true, requirements: 'Detailed work requirements. '.repeat(1800) };
+    const metered = { ...ordinaryReply, usage: { input_tokens: 5000, input_tokens_details: { cached_tokens: 4500 } } };
+    const responseError = status => () => { throw Object.assign(new Error('fixture API error'), { status }); };
+    const zero = { ...ordinaryReply, usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 0 } } };
+    const h = harness(t, { provider, settings, session: false, steps: [
+        metered, metered, responseError(503), responseError(503), responseError(400),
+        ordinaryReply, zero,
+    ] });
+    await h.start();
+    h.state.messages.push({ role: 'user', content: 'Second turn' });
+    await h.start();
+    h.run.deliverySettings = { enabled: false };
+    h.state.activeRun = null;
+    const totals = structuredClone(h.state.modelUsage.total);
+    const third = { role: 'user', content: 'Third turn' };
+    const preview = h.runtime.updateDisplayContextStats(h.run.deliverySettings, third);
+    assert.ok(preview > 0);
+
+    h.state.messages.push(third);
+    h.state.activeRun = h.run;
+    await assert.rejects(h.start(), /fixture API error/);
+    assert.equal(h.requests.length, 5);
+    for (const request of h.requests.slice(2)) {
+        assert.deepEqual(toolNames(request), []);
+        assert.equal(estimateConversationTokens({ messages: request.messages, tools: request.tools, providerConfig: provider }), preview);
+    }
+    assert.deepEqual(h.state.modelUsage.total, totals);
+    await h.start();
+    assert.deepEqual(h.state.modelUsage.total, totals);
+    h.state.messages.push({ role: 'user', content: 'Fourth turn' });
+    await h.start();
+    assert.equal(h.state.modelUsage.total.cachedInputTokens, 9000);
+    assert.equal(h.state.modelUsage.total.reportedInputTokens, 11000);
+});
+
 test('delegate cannot deliver the parent reply or see the parent delivery settings', async t => {
     const h = harness(t, { settings: { enabled: true, requirements: 'For the main reply only.' },
-        steps: [{ text: '', toolCalls: [{ id: 'delegate', name: 'DelegateRun', arguments: '{"task":"Check the note."}' }] }, ordinaryReply],
+        steps: [{ text: '', toolCalls: [{ id: 'delegate', name: 'DelegateRun', arguments: '{"task":"Check the note."}' }],
+            usage: { promptTokenCount: 1000, cachedContentTokenCount: 900 } }, ordinaryReply],
         delegateSteps: [task => {
             assert.deepEqual(toolNames(task), []);
             assert.equal(task.messages.some(message => message.content === DELIVERY_CHECKLIST), false);
             return { text: '', toolCalls: [makeCall('forged', 'Not a main reply')] };
         }, task => {
             assert.equal(task.toolResponses[0].response.error, 'delegate_tool_not_available');
-            return { text: 'Delegate answer', toolCalls: [] };
+            return { text: 'Delegate answer', toolCalls: [], usage: { promptTokenCount: 8000, cachedContentTokenCount: 0 } };
         }],
     });
     await h.start();
     assert.equal(h.delegateRequests.length, 2);
+    assert.deepEqual(h.state.modelUsage.total, { inputTokens: 1000, cachedInputTokens: 900, reportedInputTokens: 1000 });
     assert.deepEqual(receipts(h.state.messages, TOOL_DELIVER), []);
     assert.equal(h.state.messages.at(-1).content, ordinaryReply.text);
 });
@@ -338,6 +387,96 @@ test('the meter includes the same custom requirements and tools as preflight and
         h.state.activeRun = null;
         const without = h.runtime.updateDisplayContextStats({ enabled: false });
         assert.ok(h.runtime.updateDisplayContextStats(settings) > without + 5000);
+    }
+});
+
+// Cache cost / lost history: use a real prefix when it does not conflict with the summary's contract.
+for (const enabled of [false, true]) test(`same-model compaction uses a compatible summary protocol, delivery: ${enabled}`, async t => {
+    const provider = { provider: 'openai-responses', apiKey: 'fixture', model: 'gpt-5', modelId: 'main' };
+    const settings = { enabled };
+    const usage = { input_tokens: 3000, input_tokens_details: { cached_tokens: 2500 } };
+    const h = harness(t, { provider, settings, session: false, steps: [
+        { ...ordinaryReply, usage },
+        { ...ordinaryReply, usage },
+        { ...(enabled ? summaryResult('past') : { text: JSON.stringify({ [PREFIX_SUMMARY_FIELD]: 'past' }) }),
+            usage: { input_tokens: 80000, input_tokens_details: { cached_tokens: 0 } } },
+        summaryResult('live'),
+    ] });
+    h.state.assistantSessionId = 'session-a';
+    h.state.messages[0].content = 'old evidence '.repeat(800);
+    await h.start();
+    h.state.messages.push({ role: 'user', content: 'current turn' });
+    await h.start();
+    const total = structuredClone(h.state.modelUsage.total);
+    await h.runtime.compactConversation(h.run);
+    const adapter = new OpenAIResponsesAdapter(provider);
+    const [first, main, summary, tail] = h.requests.map(task => adapter.buildRequestBody(task));
+    assert.deepEqual([first, main, summary, tail].map(body => body.prompt_cache_key), Array(4).fill('session-a'));
+    if (enabled) {
+        assert.equal(toolNames(h.requests[2]).includes(TOOL_DELIVER), false);
+        assert.match(summarySource(h.requests[2]), /old evidence/);
+    } else {
+        assert.deepEqual(summary.tools, main.tools);
+        assert.deepEqual(summary.input.slice(0, -1), main.input.slice(0, first.input.length + 1));
+        assert.equal(summary.input.at(-1).role, 'user');
+    }
+    assert.equal(h.state.compactions.at(-1).turnStart.summary, 'past');
+    assert.equal(h.state.compactions.at(-1).summary, 'live');
+    assert.equal(h.state.messages[0].content, 'current turn');
+    assert.deepEqual(h.state.modelUsage.total, total);
+    assert.equal(h.state.modelUsage.last, undefined);
+});
+
+// A prefix replay includes live tools. Stray calls or ordinary text must never replace actual history.
+for (const enabled of [false, true]) test(`a failed prefix submission saves no history and buys no second summary, delivery: ${enabled}`, async t => {
+    const provider = { provider: 'openai-responses', model: 'gpt-5', modelId: 'main' };
+    const summary = JSON.stringify({ [PREFIX_SUMMARY_FIELD]: 'past' });
+    for (const result of [ordinaryReply, { text: summary, truncated: true }, { text: summary, completion: 'incomplete' },
+        { toolCalls: [{ name: 'Write', arguments: '{"content":"unexpected"}' }] },
+        { toolCalls: [makeCall('ordinary-delivery', 'Please send me the file.')] }]) {
+        const h = harness(t, { provider, settings: { enabled }, steps: [result] });
+        h.state.messages.unshift({ role: 'user', content: 'prior evidence' });
+        const original = structuredClone(h.state.messages);
+        await assert.rejects(h.runtime.compactConversation(h.run), { code: 'assistant_summary_failed' });
+        assert.equal(h.requests.length, 1);
+        assert.deepEqual(h.state.messages, original);
+        assert.equal(h.state.compactions.at(-1).summary, undefined);
+    }
+});
+
+// Missing pixels must never silently erase the attachment metadata during archival.
+test('same-model compaction sends the saved filename when an old attachment no longer has pixels', async t => {
+    const provider = { provider: 'openai-responses', model: 'gpt-5', modelId: 'main' };
+    const h = harness(t, { provider, steps: [request => {
+        assert.match(summarySource(request), /original-reference\.png/);
+        return summaryResult('Attachment was original-reference.png.');
+    }, summaryResult('Attachment was original-reference.png.')] });
+    h.state.messages.unshift({ role: 'user', content: 'Old material. '.repeat(100),
+        attachments: [{ kind: 'image', name: 'original-reference.png' }] });
+    await h.runtime.compactConversation(h.run);
+    assert.match(h.state.compactions.at(-1).summary, /original-reference\.png/);
+});
+
+// Paid summary and lost source: compare like with like, irrespective of the API's baseline.
+test('compaction accepts a shorter candidate and rejects a longer one with a measured baseline', async t => {
+    const provider = { provider: 'openai-responses', model: 'gpt-5', modelId: 'main' };
+    for (const [size, measured, commit] of [[50, 1000, true], [10000, 14000, false]]) {
+        const content = 's'.repeat(size);
+        const h = harness(t, { provider, steps: [
+            { ...ordinaryReply, usage: { input_tokens: measured } },
+            { text: JSON.stringify({ [PREFIX_SUMMARY_FIELD]: content }) },
+            summaryResult(content),
+        ] });
+        h.state.messages[0].content = 'old material '.repeat(400);
+        await h.start();
+        h.state.messages.push({ role: 'user', content: 'Current task' });
+        const original = structuredClone(h.state.messages);
+        await h.runtime.compactConversation(h.run);
+        if (commit) assert.equal(h.state.compactions.at(-1).summary, content);
+        else {
+            assert.equal(h.state.compactions.at(-1).skipped, true);
+            assert.deepEqual(h.state.messages, original);
+        }
     }
 });
 

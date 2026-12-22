@@ -5,10 +5,13 @@ import { explicitSpeech } from './native.js';
 import { classify, cleanActions, delivery, safeDirection } from './direction.js';
 import { applySounds, soundsFor } from './sounds.js';
 import { vocalScene } from './sound-policy.js';
+import { placement } from './marks.js';
+import { focusPoints } from './focus.js';
+import { closingQuote, quotationSpans, quoteOpeners } from '../../../../shared/quotation-spans.js';
 
-// Offsets are UTF-16 indexes into speechSource. The model only sees numbered
-// public lines. Its output is matched against that same projection, never the
-// original (which might contain the very same sentence inside a private block).
+const rankedLabel = new RegExp(String.raw`[\p{L}\p{M}\d·・_ -]+#(?:[a-z]{2,3}_)?\d+\s*[:：]?\s*(?:([${quoteOpeners}])\s*)?$`, 'iu');
+
+// Match only the public projection, even when private blocks repeat the text.
 const opaque = [
     /<!--[^]*?(?:-->|$)/g,
     /(?:```[^]*?(?:```|$)|~~~[^]*?(?:~~~|$))/g,
@@ -81,18 +84,37 @@ function projection(source, skipRanges, characters) {
         // A plain name#CN_1 label is part of the explicit assignment too.
         if (!row.ref?.includes('#')) continue;
         const prefix = source.slice(Math.max(0, row.start - 120), row.start);
-        const label = /[\p{L}\p{M}\d·・_ -]+#(?:[a-z]{2,3}_)?\d+\s*[:：]?\s*[“「『"‘]?$/iu.exec(prefix);
-        if (label) mask.fill(2, row.start - label[0].length, row.start);
+        const label = rankedLabel.exec(prefix);
+        if (!label) continue;
+        mask.fill(2, row.start - label[0].length, row.start);
+        if (label[1]) {
+            let end = row.end;
+            while (end < source.length && /\s/.test(source[end])) end++;
+            if (source[end] === closingQuote(label[1])) mask.fill(2, row.end, end + 1);
+        }
     }
     const lines = [];
     let text = '', offsets = [];
     function flush() {
-        if (text.trim() && (!characters || /[\p{L}\p{N}]/u.test(text))) lines.push({ line: lines.length + 1, text, offsets });
+        // Native voice assignments are hard boundaries. Newlines inside a
+        // public quotation (including a removed illustration) are not.
+        const quotes = quotationSpans(text);
+        let start = 0, next = 0;
+        for (let i = 0; i <= text.length; i++) {
+            if (i < text.length && text[i] !== '\n') continue;
+            while (quotes[next]?.end <= i) next++;
+            if (quotes[next]?.start < i) continue;
+            const part = text.slice(start, i);
+            if (part.trim() && (!characters || /[\p{L}\p{N}]/u.test(part))) {
+                lines.push({ line: lines.length + 1, text: part, offsets: offsets.slice(start, i) });
+            }
+            start = i + 1;
+        }
         text = '';
         offsets = [];
     }
     for (let i = 0; i < source.length; i++) {
-        if (source[i] === '\n' || mask[i] === 2) {
+        if (mask[i] === 2) {
             if (text) flush();
         } else if (!mask[i] && source[i] !== '\r') {
             text += source[i];
@@ -103,7 +125,7 @@ function projection(source, skipRanges, characters) {
     return { lines, native };
 }
 
-function modelRows(raw) {
+export function modelRows(raw) {
     let value;
     try {
         const json = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -159,7 +181,8 @@ function perform(item, anchor, index, options) {
     const name = (typeof item.speaker === 'string' ? item.speaker.trim() : '') || describedSpeaker(stage);
     const cast = narration ? [{ speaker: '' }] : castFor(item, name, characters, source, context, index);
     const speakers = cast.map(member => member.speaker);
-    if (category === '合音' && cast.length < 2 && !item.speakers?.length) throw new Error('合音需要列出各位说话人。');
+    if (category === '合音' && cast.length < 2) throw new Error('合音需要列出各位说话人。');
+    if (item[placement] && category !== '合音' && cast.length > 1) throw new Error('多人齐声请用合音，单句只填一位说话人。');
     const identity = { ...range, language: detected, cast: JSON.stringify(cast.map(castKey)) };
     // An adjacent bilingual gloss is not another utterance. In particular,
     // it does not need a reverse translation to the speaker's first language.
@@ -193,34 +216,39 @@ function perform(item, anchor, index, options) {
 
 export function parseDialogue(raw, lines, {
     includeNarration = false, characters = [], provider = 'fish', model = '', fishModel = '', fishAuto, settings = {},
-    recover = false, onIssues, onNames, recentCast,
+    recover = false, onIssues, onNames, recentCast, plan,
 } = {}) {
     characters = withRecentRoles(characters, recentCast);
     const automatic = autoFish(provider === 'fish' ? model : fishModel, fishAuto);
     const result = [], events = [], issues = [];
-    const visited = new Set(), cursors = new Map();
+    const cursors = new Map();
     const numbered = new Map(lines.map(row => [row.line, row]));
     let after = 0, previous;
     function reject(line, reason, range) {
         if (!line) throw new Error(reason);
-        visited.add(line.line);
         issues.push(invalidLine(line, reason, range));
     }
-    const { rows: segments, names } = modelRows(raw);
+    const { rows: segments, names } = plan ?? modelRows(raw);
     for (const [index, item] of segments.entries()) {
+        const mark = item?.[placement];
         let range;
         const number = item?.line;
         let line = numbered.get(typeof number === 'string' && /^\d+$/.test(number) ? Number(number) : number);
         try {
-            const category = classify(item);
-            const skip = (category === '旁白' && !includeNarration) || (category === '心理' && !settings.includeThoughts);
+            if (mark) {
+                const { point, issue } = mark;
+                range = { start: point.start, end: point.end };
+                if (issue) throw new Error(issue);
+            }
+            const category = mark ? item.type : classify(item);
+            const skip = !plan && ((category === '旁白' && !includeNarration) || (category === '心理' && !settings.includeThoughts));
             if (category === '环境' && !settings.ambienceEnabled) continue;
-            if (line && category !== '环境') visited.add(line.line);
             if (skip && !((item?.ambience || item?.sounds?.length) && settings.ambienceEnabled)) continue;
             const text = speechText(item?.text);
             const spoken = lyric(text);
             const cursor = category === '环境' ? 0 : line ? cursors.get(line.line) || 0 : after;
-            const anchor = spoken && findQuote(number == null ? lines : [line], spoken, cursor);
+            const anchor = mark ? { context: line.text, ...range } :
+                spoken && findQuote(number == null ? lines : [line], spoken, cursor);
             if (!anchor) throw new Error('第 ' + (index + 1) + ' 句无法对应原文，请检查最近请求中的行号与台词。');
             line ??= lines.find(row => row.offsets[0] <= anchor.start && row.offsets.at(-1) >= anchor.start);
             range = { start: anchor.start, end: anchor.end };
@@ -231,7 +259,6 @@ export function parseDialogue(raw, lines, {
                 if (sounds.length) events.push({ ...range, sounds, line, legacy: !Array.isArray(item.sounds) });
                 continue;
             }
-            visited.add(line.line);
             after = Math.max(after, anchor.end);
             cursors.set(line.line, anchor.end);
             const stage = prefix.split(/[”」』。！？]/u).at(-1).slice(-48);
@@ -244,17 +271,25 @@ export function parseDialogue(raw, lines, {
                 characters.push({ name: part.speaker, voiceHint: part.voiceHint });
             }
             if (sounds.length) events.push({ start: anchor.start, sounds, line, owner: performed.row });
-            previous = performed.identity;
+            if (!plan || !performed.row.narration) previous = performed.identity;
             result.push(performed.row);
         } catch (error) {
             reject(line || lines[index] || lines.at(-1), error.message, range);
+            if (mark?.point.id) {
+                const failed = issues.at(-1);
+                failed.focusId = mark.point.id;
+                if (item.type === '心理' && !item.narration) {
+                    failed.type = item.type;
+                    failed.thought = true;
+                }
+            }
         }
     }
-    if (recover) {
-        for (const line of lines) {
-            if (visited.has(line.line) || /心想|暗想|心里|心中|心声|译文|翻译/.test(line.text)) continue;
-            if (/(?:说|答|喊|问|道|[:：])\s*[“「『"][^”」』"]+[”」』"]/.test(line.text)) {
-                reject(line, '第 ' + line.line + ' 行有对白未返回，请重试。');
+    if (recover && !plan) {
+        for (const point of focusPoints(lines)) {
+            const { start, end, line } = point;
+            if (![...result, ...issues].some(row => row.start <= start && row.end >= end)) {
+                reject(line, '有对白未返回，请补充。', { start, end });
             }
         }
     }

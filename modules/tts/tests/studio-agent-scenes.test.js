@@ -157,7 +157,7 @@ test('first chorus of unnamed characters and unidentified thoughts retain indepe
 test('one Agent request learns only valid missing names for participating local roles and tolerates a failed save', async t => {
     const source = '兰：“你好。”';
     const characters = [{ ...roles[0], namesByLanguage: { ja: 'ラン' }, autoName: true }, { ...roles[1], autoName: true }];
-    const raw = { segments: [{ line: 1, text: '你好。', speaker: '兰' }], names: [
+    const raw = { segments: [{ id: 1, type: '话语', speaker: '兰' }], names: [
         { speaker: '小兰', roleId: 'local-b', namesByLanguage: { en: 'Lan', ja: 'ランラン', ko: '[inject]란', ru: 'Лан' } },
         { speaker: '明', namesByLanguage: { en: 'Ming' } },
         { speaker: 'local-a', namesByLanguage: { en: 'Fake' } },

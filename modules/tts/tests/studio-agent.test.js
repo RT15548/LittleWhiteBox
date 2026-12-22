@@ -15,7 +15,7 @@ const reply = content => Response.json({
     choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
 });
 const json = (...segments) => JSON.stringify({ segments });
-const row = { line: 1, speaker: '小雪', text: '出发！', language: 'zh', narration: false };
+const row = { speaker: '小雪', type: '话语', text: '出发！', language: 'zh' };
 
 test('one model call, public text only, role aliases and engine-specific acting notes, exact UTF-16 anchors', async t => {
     const source = '<think>机密：出发！</think><script>隐私</script><details>状态栏</details>\n' +
@@ -24,12 +24,12 @@ test('one model call, public text only, role aliases and engine-specific acting 
         { name: '旅人', aliases: ['那人'], provider: 'gemini' }];
     const fetch = t.mock.method(globalThis, 'fetch', async () => {
         return reply(json(
-            { ...row, narration: true, text: '雪儿心想' },
-            { ...row, line: 2, speaker: '雪儿', text: '出[换气]发！', voiceId: 'invented', provider: 'doubao', emotion: '[happy]' },
-            { ...row, line: 3, speaker: '那人', text: 'Hello <sigh> there!', language: 'en' },
+            { id: 1, type: '心理', speaker: '雪儿' },
+            { id: 2, type: '话语', speaker: '雪儿', actions: [{ before: '发！', cue: '[换气]' }], voiceId: 'invented', provider: 'doubao', emotion: '[happy]' },
+            { id: 3, type: '话语', speaker: '那人', actions: [{ before: 'there!', cue: '<sigh>' }], language: 'en' },
         ));
     });
-    const result = await extractDialogue({
+    const script = await extractDialogue({
         source, characters, settings, provider: 'doubao', skipRanges: [{ start: '<private>', end: '</private>' }],
     });
     assert.equal(fetch.mock.callCount(), 1);
@@ -41,7 +41,9 @@ test('one model call, public text only, role aliases and engine-specific acting 
     assert.match(messages[0].content, /Fish Audio/);
     assert.match(messages[0].content, /Gemini/);
     assert.match(messages[0].content, /火山豆包/);
-    assert.equal(JSON.parse(messages[1].content).lines.length, 3);
+    assert.equal(JSON.parse(messages[1].content).passage.split('\n').length, 3);
+    assert.equal(script.filter(r => r.thought).length, 1);
+    const result = script.filter(r => !r.narration && !r.thought);
     assert.equal(result.length, 2);
     assert.deepEqual(result[0], {
         type: '话语', text: '出[换气]发！', provider: 'fish', speaker: '小雪', language: 'zh', emotion: 'happy', directionSource: 'agent',
@@ -50,7 +52,7 @@ test('one model call, public text only, role aliases and engine-specific acting 
     });
     assert.equal(result[1].provider, 'gemini');
     assert.equal(source.slice(result[1].start, result[1].end), 'Hello there!');
-    assert.equal(result[1].text, 'Hello <sigh> there!');
+    assert.equal(result[1].text, 'Hello <sigh>there!');
 });
 
 test('hidden blocks never re-enter through matching or fallback, repeated quotes stay in reading order', async () => {
@@ -92,8 +94,7 @@ test('tavern text presets retain only ordered enabled prompts and prefill, never
     assert.deepEqual(readTavernPreset({ tavern: 'named', tavernName: '指定' }, context), expected);
     assert.throws(() => readTavernPreset({ tavern: 'named', tavernName: '已删除' }, context), /读取酒馆预设失败/);
     const built = buildMessages(readableLines('谢谢！'), { model: 'drama-3', includeNarration: true });
-    assert.match(built[0].content, /保留旁白/);
-    assert.match(built[0].content, /英文舞台指示/);
+    assert.equal(JSON.parse(built.at(-1).content).passage, '谢谢！');
 });
 
 test('host and direct model listings use the same agent-core routes as Draw', async t => {
@@ -117,6 +118,13 @@ test('host and direct model listings use the same agent-core routes as Draw', as
     assert.equal(calls[1][1].headers['X-CSRF-Token'], 'fixture');
     assert.equal(calls[2][0], '/api/backends/chat-completions/generate');
     assert.equal(JSON.parse(calls[2][1].body).reverse_proxy, 'https://mock.invalid/v1');
+});
+
+// 没有主动开启重试时，异常响应不能再次发送整楼（重复计费）。
+test('malformed Agent output does not resubmit by default', async t => {
+    const fetch = t.mock.method(globalThis, 'fetch', async () => reply('invalid'));
+    await assert.rejects(extractDialogue({ source: '出发！', settings: { apiPresets: settings.apiPresets } }));
+    assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('a malformed response retries once, 401 never retries, cancellation never publishes or resubmits', async t => {

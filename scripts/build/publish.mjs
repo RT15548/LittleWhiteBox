@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { generated } from './targets.mjs';
 
 /** Install only validated, explicitly owned outputs; restore the whole set on failure. */
-export function publishBuild(root, stage, recovery, targets, rename = fs.renameSync) {
+export function publishBuild(root, stage, recovery, targets = ['dist', ...Object.values(generated)], rename = fs.renameSync) {
     const applied = [];
     try {
         for (const relative of targets) {

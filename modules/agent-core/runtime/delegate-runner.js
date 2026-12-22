@@ -257,7 +257,8 @@ export function createDelegateRunner(deps = {}) {
                     });
                 }
                 try {
-                    result = await chatWithUsage(adapter, preparedTask, parentRun.onDelegateUsage, retry?.transport);
+                    const onUsage = parentRun.onDelegateUsage && (usage => parentRun.onDelegateUsage(usage, providerConfig));
+                    result = await chatWithUsage(adapter, preparedTask, onUsage, retry?.transport);
                 } catch (error) {
                     if (await retry?.wait(error, parentRun?.controller?.signal)) {
                         previousRequestSignature = '';

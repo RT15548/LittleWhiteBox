@@ -1,29 +1,12 @@
-import { lyric, sourceKey, historyKey, digest, speechSource } from './script.js';
+import { lyric, draftSource, speechBreaks, sourceKey, historyKey } from './script.js';
 import { playbackKey, replyKey } from './drafts.js';
-import { supportsAutoSpeak } from '../tts-config.js';
+import { replyAction } from '../tts-config.js';
+import { identify, lineKey, matchesLine, selection, selectionKey, visibleRows, missingParts, missingLabel, supplementRows, orderedTakes } from './timeline.js';
 import { readingPause } from './pacing.js';
-import { preparePerformance, remaster } from './performance.js';
+import { adoptedLine, preparePerformance, remaster } from './performance.js';
 
 export const busy = state => ['extracting', 'sending', 'playing', 'paused', 'blocked', 'waiting'].includes(state?.status);
 const interrupted = () => new DOMException('已取消', 'AbortError');
-const legacyLineKey = row => digest({ ...row, edited: undefined, fishReason: undefined, lineId: undefined, slot: undefined });
-
-const lineKey = row => legacyLineKey({ ...row, sounds: undefined, ambience: undefined, directionSource: undefined });
-function identify(row, draftId, ordinal) {
-    const type = row.type || (row.narration ? '旁白' : row.thought ? '心理' : row.parts ? '合音' : '话语');
-    const lineId = row.lineId || digest([draftId, row.start, row.end, ordinal]);
-    return { ...row, type, lineId };
-}
-
-function matchesLine(row, take) {
-    if (!row || !take.blob?.size) return false;
-    if (take.rowKey) return take.rowKey === lineKey(row) || take.rowKey === legacyLineKey(row) ||
-        (!take.lineId && take.rowKey === lineKey({ ...row, type: undefined }));
-    // Prior releases stored only the lyric and voice. Allow those recordings
-    // until a new edit (even one that only changes delivery) supersedes them.
-    return !row.edited && speechSource(take.text) === lyric(row.text) &&
-        (!row.voice || (row.voice.voiceId === take.voiceId && row.voice.provider === take.provider));
-}
 
 // Unlock the same media element in a touch gesture, before an asynchronous
 // extraction or directory search can consume transient browser activation.
@@ -37,12 +20,50 @@ function unlock(audio) {
 }
 
 // Each run owns its pending requests, audio and object URL. A later run cannot inherit callbacks.
-export function createTransport({ snapshot, prepare, resolve, request, recordings, drafts, ownership, render, notify, ambience, audio = new Audio() }) {
+export function createTransport({ snapshot, prepare, resolve, request, recordings, drafts, ownership, render, notify, onManualStart, ambience, audio = new Audio() }) {
     let state, run, url, previewRun, waiting;
     let revision = 0, radio = false;
     function playable(i) {
-        while (i < state.rows.length && state.rows[i].invalid) i++;
-        return i < state.rows.length ? i : -1;
+        return state.rows[i] && !state.rows[i].invalid ? i : -1;
+    }
+    function gap(index) {
+        endRun();
+        const error = '第 ' + (index + 1) + ' 处台词未准备好，请在「台词与下载」中继续补充';
+        show('error', { index, progress: 0, duration: 0, prepareOnly: false, error, waitTarget: undefined, resumeIndex: undefined, continuous: false });
+        notify(error, true);
+        return state;
+    }
+    const unsubscribe = recordings.onRemoved?.(ids => {
+        if (!state) return;
+        const owner = state;
+        const removed = [];
+        owner.takes.forEach((take, i) => {
+            if (!take || !ids.has(take.id)) return;
+            delete owner.takes[i];
+            removed.push(i);
+            if (run?.ahead?.index === i) run.ahead = null;
+        });
+        if (!removed.length) return;
+        if (removed.includes(owner.index) && owner.status !== 'sending') stop();
+        else render(owner);
+        for (const i of removed) {
+            const row = owner.rows[i];
+            recordings.getActiveTake(owner.sourceId, row.slot).then(replacement => {
+                if (owner !== state || owner.rows[i] !== row || owner.takes[i] || !matchesLine(row, replacement)) return;
+                owner.takes[i] = replacement;
+                render(owner);
+            }).catch(error => notify(error.message, true));
+        }
+    });
+
+    function forReading(current) {
+        return { ...current, message: { ...current.message, mes: state.sourceText } };
+    }
+
+    async function saveScript(owner, rows, coverage) {
+        const { draftId, sourceId, sourceText } = owner;
+        await drafts.putDraft(draftId, rows, sourceId, coverage, speechBreaks(sourceText));
+        await recordings.syncOrder?.(sourceId, rows);
     }
     const client = ownership.register(() => stop());
     const previewClient = ownership.register(stopPreview);
@@ -106,13 +127,15 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
 
     function stop(reset = false) {
         endRun();
+        state?.partials.clear();
         if (state) show('idle', { waitTarget: undefined, resumeIndex: undefined, continuous: false, progress: 0, error: '', detached: reset });
         if (reset) state = null;
     }
 
     function valid() {
         const current = state && snapshot(state.messageId);
-        return current && sourceKey(current) === state.key && playbackKey(state.key, current.config) === state.draftId;
+        return current && sourceKey(current) === state.key && playbackKey(state.key, current.config) === state.draftId &&
+            selectionKey(current.config.studio) === state.selection;
     }
 
     function check(token) {
@@ -138,7 +161,10 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
         // An adopted take belongs to the saved line, not to today's default
         // voice or API settings. Replay should work with the network offline.
         if (!fresh && takes[index]?.blob) return takes[index];
-        const { voice, api: adapter } = await preparePerformance(row, snapshot(state.messageId).config.studio, resolve, request, token.signal);
+        const partials = state.partials;
+        const clips = partials.get(row) || new Map();
+        partials.set(row, clips);
+        const { voice, api: adapter } = await preparePerformance(adoptedLine(row, takes[index]), snapshot(state.messageId).config.studio, resolve, request, token.signal, clips);
         check(token);
         const { requestKey, model, provider } = adapter;
         let take;
@@ -155,12 +181,12 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             const blob = await adapter.synthesize(token.signal, fresh);
             check(token);
             if (!blob?.size) throw new Error('没有收到音频');
-            const record = { sourceId, index: slot, floor: state.messageId, chatKey: state.chatKey, category: row.type, lineId: row.lineId,
-                start: row.start, reverb: adapter.reverb, total: rows.length, label, requestKey, rowKey: lineKey(row), model, provider, blob,
+            const record = { sourceId, draftId: state.draftId, index: slot, floor: state.messageId, chatKey: state.chatKey, category: row.type, lineId: row.lineId,
+                start: row.start, reverb: adapter.reverb, total: Math.max(...state.script.map(r => r.slot)) + 1, resourceId: voice.resourceId, language: voice.language, label, requestKey, rowKey: lineKey(row), model, provider, blob,
                 ...(adapter.stems && { stems: adapter.stems }),
                 text: lyric(row.text), speaker: voice.speaker || row.speaker ||
                     (row.narration ? '旁白' : voice.name || (provider === 'gemini' && voice.voiceId) || '默认'), voiceId: voice.voiceId };
-            try { take = await recordings.saveTake(record); }
+            try { take = await recordings.saveTake(record, state.script); }
             catch (error) {
                 check(token);
                 notify('本次录音仅能临时播放，保存失败 · ' + error.message, true);
@@ -168,6 +194,7 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             }
         }
         check(token);
+        partials.delete(row);
         takes[index] = take;
         return take;
     }
@@ -178,7 +205,7 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             check(token);
             show('playing', { error: '' });
             const index = playable(state.index + 1);
-            if (!state.single && index >= 0 && !token.ahead && snapshot(state.messageId).config.studio?.prefetch !== false) {
+            if (!state.single && index >= 0 && !token.ahead && snapshot(state.messageId).config.studio?.prefetch === true) {
                 token.ahead = { index, result: takeAt(index, token, false).then(take => ({ take }), error => ({ error })) };
             }
         } catch (error) {
@@ -192,9 +219,10 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
         try {
             check(token);
             releaseAudio();
+            if (state.rows[index + 1]?.invalid) return gap(index + 1);
             const target = playable(index + 1);
             if (target < 0) { endRun(); show('ended', { waitTarget: undefined }); return; }
-            const read = radio || state.continuous ? null : readingPause(snapshot(state.messageId), state.rows[index], state.rows[target]);
+            const read = radio || state.continuous ? null : readingPause(forReading(snapshot(state.messageId)), state.rows[index], state.rows[target]);
             state.waitTarget = target;
             const tick = () => {
                 if (token.signal.aborted || state.waitTarget !== target) return;
@@ -218,6 +246,7 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
     async function playAt(index, token, fresh = false) {
         try {
             check(token);
+            if (state.rows[index]?.invalid) return gap(index);
             releaseAudio();
             show('sending', { index, waitTarget: undefined, fresh, waitRatio: null, progress: 0, duration: 0, error: '' });
             let take;
@@ -228,6 +257,8 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
                 take = next.take;
             } else take = await takeAt(index, token, fresh);
             check(token);
+            // The new take exists. A playback failure must not buy another one.
+            state.fresh = false;
             const prefs = snapshot(state.messageId).config.studio;
             take = await remaster(take, state.rows[index], prefs, recordings, token.signal);
             check(token);
@@ -236,6 +267,8 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             check(token);
             await ambience?.ready();
             check(token);
+            // A cleanup may finish while normalizing a cached recording.
+            if (state.takes[index]?.id !== take.id) return stop();
             audio.src = url = URL.createObjectURL(sound);
             audio.playbackRate = state.rate;
             audio.ontimeupdate = audio.onloadedmetadata = () => {
@@ -267,80 +300,127 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
         return (run = new AbortController());
     }
 
-    async function start(messageId, { regenerate = false, automatic = false, review = false, expectedDraft, fromIndex, single = false } = {}) {
+    function emptyFloor(automatic) {
+        endRun();
+        show('ended', { prepareOnly: false });
+        if (!automatic) notify('当前范围内没有可读台词，请检查抽取方式和朗读范围');
+    }
+
+    async function start(messageId, { regenerate = false, automatic = false, review = false, prepareOnly = false, supplement = false, expectedDraft, fromIndex, single = false } = {}) {
         const current = snapshot(messageId);
-        if (!current || (automatic && (busy(state) || !supportsAutoSpeak(current.config.studio)))) return;
+        if (!current) return;
+        if (automatic) {
+            const action = replyAction(current.config.studio);
+            if (busy(state) || action === 'manual') return;
+            prepareOnly = action === 'prepare';
+        }
         const { config, message, chatId } = current;
         const key = sourceKey(current);
         const draftId = playbackKey(key, config);
         // A recycled host node may still have a pending click after a swipe.
         if (expectedDraft && expectedDraft !== draftId) return;
-        if (state && !automatic && !regenerate && state.messageId === messageId && valid()) {
-            if (review) return state;
-            if (fromIndex != null) return jump(fromIndex, { single });
+        if (!automatic && !review) onManualStart?.(messageId, key);
+        if (state && !automatic && !regenerate && !supplement && state.messageId === messageId && valid()) {
+            if (state.status === 'error' && state.prepareOnly && fromIndex == null) prepareOnly = true;
+            if ((review || prepareOnly) && (state.rows.length || busy(state))) return state;
+            if (fromIndex != null && state.rows.length) return jump(fromIndex, { single });
             if (state.status === 'waiting') return jump(state.waitTarget);
             if (state.status === 'playing') { audio.pause(); show('paused'); return; }
             if (state.status === 'paused' || state.status === 'blocked') return resume(run);
             if (busy(state)) return stop();
-            if (state.rows.length) return state.status === 'error'
-                ? jump(state.index, { single: state.single, fresh: state.fresh }) : jump(state.resumeIndex ?? 0);
+            if (state.rows.length) {
+                if (state.status === 'error') return jump(state.index, { single: state.single, fresh: state.fresh, retry: true });
+                if (state.resumeIndex != null) return jump(state.resumeIndex);
+                const token = begin(true);
+                if (!token) return;
+                state.single = false;
+                state.index = 0;
+                return advance(-1, token);
+            }
         }
         if (state) stop(true);
-        const token = review ? (run = new AbortController()) : begin(!automatic);
+        const token = review || prepareOnly ? (run = new AbortController()) : begin(!automatic);
         if (!token) return;
-        state = { key, draftId, messageId, single, chatKey: historyKey(current), label: String(chatId || message.name || '对话') + ' · #' + messageId,
-            rows: [], takes: [], index: 0, progress: 0, duration: 0, rate: config.studio?.rate || 1 };
+        state = { key, draftId, messageId, single, prepareOnly, chatKey: historyKey(current), label: String(chatId || message.name || '对话') + ' · #' + messageId,
+            selection: selectionKey(config.studio), rows: [], takes: [], partials: new Map(),
+            index: 0, progress: 0, duration: 0, rate: config.studio?.rate || 1 };
         show('extracting');
         try {
             const saved = !regenerate && await drafts.getDraft(draftId, current);
             let rows = saved?.rows;
             check(token);
-            if (saved?.migrated) await drafts.putDraft(draftId, rows, saved.sourceId);
+            state.sourceText = draftSource(message.mes, saved?.breaks);
+            const input = forReading(current);
+            const coverage = saved ? { narration: rows.some(r => r.narration), thought: rows.some(r => r.thought), ...saved.coverage }
+                : selection(config.studio);
             if (!rows) {
-                if (review || expectedDraft) throw new Error('本楼台本已清理，请重新生成');
-                rows = await prepare(current, token.signal);
+                if (review || expectedDraft || supplement) throw new Error('本楼台本已清理，请重新生成');
+                rows = await prepare(input, token.signal, undefined, coverage);
                 check(token);
-                if (!rows.length) throw new Error('没有可读台词，请检查抽取方式和朗读区间');
-                rows = rows.map((row, i) => identify(row, draftId, i));
+                if (!rows.length) return emptyFloor(automatic);
                 if (regenerate && rows.every(r => r.invalid) && await drafts.getDraft(draftId, current)) {
                     throw new Error('重新抽取没有有效台词，已保留原台本。点击播放可恢复。');
                 }
-                await drafts.putDraft(draftId, rows);
             }
             check(token);
-            state.rows = saved ? rows.map((row, i) => identify(row, draftId, i)) : rows;
+            rows = rows.map((row, i) => identify(row, draftId, i));
             state.sourceId = saved?.sourceId || replyKey(draftId, rows);
-            if (saved && recordings.readReply) {
-                const takes = await recordings.readReply(state.sourceId, state.chatKey);
+            const missing = missingParts(config.studio, coverage);
+            const fill = saved && missing.length && !review && !automatic && fromIndex == null &&
+                (supplement || config.studio.mode === 'local' ||
+                    confirm('本楼缺少' + missingLabel(missing) +
+                        '。发送本楼给 Agent 补充？可能计费，已有台词与录音会保留。取消则沿用现有台本。'));
+            if (fill) {
+                const extra = await prepare(input, token.signal);
                 check(token);
-                const positions = new Map(state.rows.map((r, i) => [r.slot ?? i, i]));
+                const next = supplementRows(rows, extra, missing, draftId);
+                const incomplete = visibleRows(extra, config.studio).some(row => row.invalid);
+                if (next.length === rows.length && incomplete) throw new Error('补充抽取失败，已保留原台本');
+                if (incomplete) notify('部分内容未能补齐，可在台词卡中继续补充', true);
+                else {
+                    if (next.length === rows.length) notify('本楼没有找到可补充的' + missingLabel(missing));
+                    for (const key of missing) coverage[key] = true;
+                }
+                rows = next;
+            }
+            if (!saved || saved.migrated || fill) await saveScript(state, rows, coverage);
+            check(token);
+            state.coverage = coverage;
+            state.missing = missingParts(config.studio, coverage);
+            state.script = rows;
+            rows = visibleRows(rows, config.studio);
+            if (!rows.length) return emptyFloor(automatic);
+            if (saved && recordings.readReply) {
+                const takes = await recordings.readReply(state.sourceId, state.chatKey, { draftId, floor: messageId, label: state.label });
+                check(token);
+                const positions = new Map(rows.map((r, i) => [r.slot, i]));
                 for (const take of takes) {
                     const i = positions.get(take.index);
-                    if (matchesLine(state.rows[i], take)) state.takes[i] = take;
+                    if (matchesLine(rows[i], take)) state.takes[i] = take;
                 }
             }
-            if (review) {
+            // A failed history read must retry loading, not synthesize a replacement.
+            state.rows = rows;
+            const firstGap = rows.findIndex(r => r.invalid);
+            if (firstGap >= 0 && fromIndex == null) return gap(firstGap);
+            if (review || prepareOnly) {
                 endRun();
-                show('idle');
+                state.prepareOnly = false;
+                show(prepareOnly ? 'prepared' : 'idle');
                 return state;
             }
-            const failures = rows.filter(r => r.invalid).length;
-            if (failures) notify(failures + ' 句待修复，可在台词卡中单独重试', true);
             if (fromIndex != null && rows[fromIndex]) await playAt(fromIndex, token);
-            else if (failures === rows.length) throw new Error(rows[0].invalid);
             else await advance(-1, token);
         } catch (error) { fail(token, error); }
     }
 
-    async function jump(index, { fresh = false, single = false, continuous = false } = {}) {
+    async function jump(index, { fresh = false, single = false, continuous = false, retry = false } = {}) {
         if (!valid()) return stop(true);
         if (!state.rows[index]) return;
-        if (state.rows[index].invalid) {
-            if (!continuous) return retryLine(index);
-            index = playable(index);
-            if (index < 0) return notify('本楼没有可播放的句子，请先修复', true);
-        }
+        onManualStart?.(state.messageId, state.key);
+        if (state.rows[index].invalid) return gap(index);
         if (state.status === 'sending' && state.index === index) return;
+        if (fresh && !retry) state.partials.delete(state.rows[index]);
         const ahead = !fresh && run?.ahead?.index === index;
         const token = ahead ? run : begin(true);
         if (!token) return;
@@ -352,49 +432,62 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
     }
 
     async function retryLine(index) {
-        if (!valid() || !state.rows[index]?.invalid) return;
-        const { rows, draftId, sourceId, takes } = state;
+        if (!valid() || state.status === 'extracting' || !state.rows[index]?.invalid) return;
+        const { rows, script, draftId, takes, coverage } = state;
         const row = rows[index];
         stop();
         const token = run = new AbortController();
         show('extracting', { index, error: '' });
         try {
-            const repaired = await prepare(snapshot(state.messageId), token.signal, [row.retryLine]);
+            const repaired = await prepare(forReading(snapshot(state.messageId)), token.signal, row);
             check(token);
-            // A source line may contain several speeches, some already adopted.
-            // Never replace a successful neighbour or change its recording slot.
-            const fixed = repaired.filter(r => !r.invalid && r.start < row.end && r.end > row.start &&
-                !rows.some(old => !old.invalid && old.start < r.end && old.end > r.start));
-            if (!fixed.length) throw new Error(repaired.find(r => r.invalid)?.invalid || '本次未能修复，原台本保持不变');
-            const next = rows.map((r, i) => ({ ...r, slot: r.slot ?? i }));
-            next.splice(index, 1, ...fixed.map((r, i) => identify({ ...r, slot: i ? rows.length + i - 1 : next[index].slot }, draftId, i)));
-            await drafts.putDraft(draftId, next, sourceId);
+            const fixed = repaired.filter(r => ((r.start >= row.start && r.end <= row.end) ||
+                (r.narration && r.start <= row.start && r.end >= row.end)) &&
+                !script.some(old => old !== row && old.start < r.end && old.end > r.start));
+            if (!fixed.length && repaired.length) throw new Error('未能补全，原台本保持不变');
+            const next = script.slice();
+            let slot = Math.max(...script.map(r => r.slot)) + 1;
+            next.splice(script.indexOf(row), 1, ...fixed.map((r, i) => identify(r, draftId, i ? slot++ : row.slot)));
+            next.sort((a, b) => a.start - b.start);
+            await saveScript(state, next, coverage);
             check(token);
-            state.rows = next;
-            const bySlot = new Map(rows.map((old, i) => [old.slot ?? i, takes[i]]));
-            state.takes = next.map(r => bySlot.get(r.slot));
+            state.script = next;
+            state.rows = visibleRows(next, snapshot(state.messageId).config.studio);
+            const bySlot = new Map(rows.map((old, i) => [old.slot, takes[i]]));
+            state.takes = state.rows.map(r => bySlot.get(r.slot));
+            const pending = state.rows.findIndex(r => r.invalid);
+            if (pending >= 0) return gap(pending);
             endRun();
-            show('idle', { index });
-            notify('已局部修复 ' + fixed.length + ' 句');
+            show('idle', { index: Math.max(0, Math.min(index, state.rows.length - 1)), error: '' });
+            notify(state.rows.length ? '台词已补齐' : '当前范围没有可读台词，可调整朗读设置');
         } catch (error) { fail(token, error); }
     }
 
+    async function saveRow(owner, rows, index) {
+        const previous = owner.rows;
+        const script = owner.script.map(row => row === previous[index] ? rows[index] : row);
+        await saveScript(owner, script, owner.coverage);
+        if (state !== owner || !valid() || owner.rows !== previous) return false;
+        owner.script = script;
+        owner.rows = rows;
+        return true;
+    }
+
     async function edit(index, patch) {
-        if (!valid() || !state.rows[index]) return stop(true);
+        if (!valid() || !state.rows[index] || state.rows[index].invalid) return stop(true);
         const active = state;
         stop();
         const editRevision = revision;
         const rows = active.rows.slice();
-        rows[index] = { ...rows[index], ...patch, edited: true };
+        const line = patch.voice ? rows[index] : adoptedLine(rows[index], active.takes[index]);
+        rows[index] = { ...line, ...patch, edited: true };
         if (rows[index].parts && patch.text != null) {
             const before = active.rows[index].text;
             rows[index].parts = rows[index].parts.map(p => ({ ...p, ...patch, text: p.text === before ? patch.text : p.text }));
         }
         if (!rows[index].fishOverride) delete rows[index].fishOverride;
         if (!lyric(rows[index].text)) throw new Error('台词不能为空');
-        await drafts.putDraft(active.draftId, rows, active.sourceId);
-        if (state !== active || !valid()) return;
-        active.rows = rows;
+        if (!await saveRow(active, rows, index)) return;
         delete active.takes[index];
         if (revision !== editRevision) return;
         return jump(index, { single: true });
@@ -402,7 +495,8 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
 
     function select(record) {
         const index = state?.rows.findIndex((r, i) => (r.slot ?? i) === record.index);
-        if (state?.sourceId !== record.sourceId || state.takes[index]?.requestKey !== record.requestKey) return;
+        if (state?.sourceId !== record.sourceId || index < 0) return;
+        if (!matchesLine(state.rows[index], record)) throw new Error('台词已修改，请重新选择录音');
         stop();
         state.takes[index] = record;
         show('idle', { index, duration: 0 });
@@ -411,7 +505,7 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
     async function download(format, lyrics, index = state.index) {
         if (!valid()) return stop(true);
         const active = state;
-        const records = format === 'single' ? [active.takes[index]] : Array.from(active.rows, (_, i) => active.takes[i]);
+        const records = format === 'single' ? [active.takes[index]] : orderedTakes(active.rows, active.takes);
         if (records.some(t => !t)) throw new Error('还有未合成的台词，请先连播完成');
         const signal = new AbortController().signal;
         const prefs = snapshot(state.messageId).config.studio;
@@ -419,20 +513,20 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             records[i] = await remaster(take, active.rows[format === 'single' ? index : i], prefs, recordings, signal);
         }
         if (state !== active || !valid()) return;
+        if (records.some((take, i) => take.id !== active.takes[format === 'single' ? index : i]?.id)) {
+            throw new Error('录音已改变，请重新选择下载');
+        }
         return recordings.exportAudio(records, { format, lyrics, normalize: snapshot(state.messageId).config.studio?.normalize !== false,
             filename: active.label + (format === 'single' ? ' - ' + (index + 1) : '') });
     }
 
     async function setSounds(owner, index, events) {
         if (owner !== state || !valid() || !state.rows[index]) throw new Error('当前楼层已切换，请重新打开音效编辑');
-        const revisionRows = owner.rows;
-        const rows = revisionRows.slice();
+        const rows = owner.rows.slice();
         const row = { ...rows[index], sounds: structuredClone(events) };
         delete row.ambience;
         rows[index] = row;
-        await drafts.putDraft(owner.draftId, rows, owner.sourceId);
-        if (owner !== state || !valid() || owner.rows !== revisionRows) return;
-        owner.rows = rows;
+        if (!await saveRow(owner, rows, index)) return;
         render(owner);
         ambience?.replan();
     }
@@ -453,6 +547,6 @@ export function createTransport({ snapshot, prepare, resolve, request, recording
             return true;
         },
         setRate(rate) { if (state) state.rate = audio.playbackRate = rate; },
-        dispose() { stop(true); stopPreview(); client.dispose(); previewClient.dispose(); },
+        dispose() { unsubscribe?.(); stop(true); stopPreview(); client.dispose(); previewClient.dispose(); },
     };
 }

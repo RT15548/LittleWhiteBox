@@ -1,5 +1,5 @@
 export const MODEL_COPY = Object.freeze({
-    choose: '选择模型', missing: '模型不可用，请重新选择。', follow: '跟随主模型', manage: '模型管理',
+    choose: '选择模型', missing: '模型不可用，请重新选择。', follow: '跟随主模型', manage: '模型管理', close: '关闭',
     search: '搜索供应商或模型', empty: '尚未添加模型', noMatch: '没有匹配的模型', execution: '执行模型',
     main: '主模型', assistantDelegate: '分身模型', ebook: '创作模型', ebookReview: '审稿模型',
     tavern: '对话模型', tavernMaintenance: '后台维护模型', compaction: '压缩模型',

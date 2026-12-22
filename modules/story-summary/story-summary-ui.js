@@ -520,6 +520,11 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
             toggle.checked = chatEnabled;
             toggle.disabled = !hasChat || changing;
         }
+        const opening = $('opening-floors');
+        opening.disabled = !hasChat || changing || localGenerating;
+        if (opening.disabled || document.activeElement !== opening) {
+            opening.value = currentChatSummaryState.openingFloors ?? 0;
+        }
 
         const generateButton = $('btn-generate');
         if (generateButton) {
@@ -1806,7 +1811,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         $('stat-events').textContent = s.eventsCount ?? 0;
         const p = s.pendingFloors ?? 0;
         $('stat-pending').textContent = p;
-        $('pending-warning').classList.toggle('hidden', p !== -1);
+        $('pending-warning').classList.toggle('hidden', !s.rollbackWarning);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2285,9 +2290,20 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 agentSettings.receive(d);
                 break;
             case 'CHAT_SUMMARY_STATE':
+                if (currentChatSummaryState.chatIdentity !== d.state.chatIdentity) {
+                    $('opening-error').hidden = true;
+                    $('opening-floors').value = d.state.openingFloors ?? 0;
+                }
                 currentChatSummaryState = d.state;
                 dreamPanel.chatChanged();
                 syncCurrentChatSummaryControls();
+                break;
+
+            case 'OPENING_FLOORS_ERROR':
+                if (currentChatSummaryState.chatIdentity === d.identity) {
+                    $('opening-error').textContent = d.message;
+                    $('opening-error').hidden = false;
+                }
                 break;
 
             case 'GENERATION_STATE':
@@ -2370,11 +2386,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 dossierEditor.setChat(chatIdentity);
                 dossierView.reset();
                 if (graphEditor && (graphEditor.identity !== chatIdentity || getArchiveCharacters(summaryData).length)) closeEditor();
-                const t = d.payload?.totalFloors || 0;
-                $('stat-events').textContent = 0;
-                $('stat-summarized').textContent = 0;
-                $('stat-pending').textContent = t;
-                $('summarized-count').textContent = 0;
+                // The accompanying base data owns the counts, including the chat's opening.
                 summaryData = { chatIdentity, userName: d.payload.userName, keywords: [], events: [], characters: { main: [], relationships: [] }, arcs: [], facts: [], characterAliases: [] };
                 currentTimelineChatId = '';
                 tlUnfilteredPage = null;
@@ -2555,7 +2567,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         $('settings-save').onclick = saveSettings;
         $$('[data-workspace-page]').forEach(button => { button.onclick = () => selectSettingsTab(button.dataset.workspacePage); });
         $('settings-modal').addEventListener('input', event => {
-            if (event.target.closest('.text-api, #tab-agent-api') || ['theme-select', 'current-chat-enabled'].includes(event.target.id)) return;
+            if (event.target.closest('.text-api, #tab-agent-api') || ['theme-select', 'current-chat-enabled', 'opening-floors'].includes(event.target.id)) return;
             markSettingsDirty();
         });
 
@@ -2598,6 +2610,25 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         // 延迟总结楼层范围校验
         $('trigger-delay-floors').onchange = e => {
             e.target.value = normalizeSummaryDelayFloors(e.target.value);
+        };
+
+        const opening = $('opening-floors');
+        opening.oninput = () => { $('opening-error').hidden = true; };
+        opening.onkeydown = event => {
+            if (event.key === 'Enter') opening.blur();
+        };
+        opening.onchange = () => {
+            const count = opening.valueAsNumber;
+            if (!Number.isSafeInteger(count) || count < 0) {
+                opening.value = currentChatSummaryState.openingFloors ?? 0;
+                $('opening-error').textContent = SUMMARY_FEEDBACK_COPY.summaryControls.openingInvalid;
+                $('opening-error').hidden = false;
+                return;
+            }
+            if (count === currentChatSummaryState.openingFloors) return;
+            currentChatSummaryState = { ...currentChatSummaryState, openingFloors: count, changing: true };
+            syncCurrentChatSummaryControls();
+            postMsg('SET_OPENING_FLOORS', { count, identity: currentChatSummaryState.chatIdentity });
         };
 
         // Current chat switch (saved immediately in chat metadata)

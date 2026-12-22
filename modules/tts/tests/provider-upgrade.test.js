@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { migrateTtsSelection, getTtsProvider, ttsSettingsPath } from '../providers/registry.js';
-import { readTtsConfig, mergeTtsConfig, settingsView, supportsAutoSpeak } from '../tts-config.js';
+import { readTtsConfig, mergeTtsConfig, settingsView, replyAction, withReplyAction } from '../tts-config.js';
 import { draftKey } from '../studio/drafts.js';
 import { extractSpeakText } from '../tts-text.js';
 
@@ -11,39 +11,46 @@ const prior = { showFloatingButton: true, volc: { seed3ApiKey: 'fixture-key', de
         { name: '旧复刻', value: 'S_fixture', source: 'auth', resourceId: 'doubao-seed-tts-3.0' }],
     speechRate: 1.1, cacheDays: 5, cacheMaxEntries: 71, cacheMaxMB: 47, localCacheEnabled: true } };
 
-test('new and upgraded profiles start in Agent mode once and retain later manual choices', () => {
+test('upgrading a configured reader keeps automatic playback on the existing engine', () => {
+    const { config } = readTtsConfig({ ...prior, autoSpeak: true }, provider);
+    assert.equal(config.studio.mode, 'legacy');
+    assert.equal(config.studio.provider, 'doubao');
+    assert.equal(replyAction(config.studio), 'play');
+});
+
+test('new profiles start in Agent mode and retain manual choices', () => {
     const agent = { apiPresets: [{ name: '配音', model: 'fixture' }] };
     for (const mode of [undefined, 'script', 'local', 'legacy', 'agent']) {
         const stored = mode ? { studio: { mode, agent, fishAuto: true }, autoSpeak: true } : {};
         const { config, migrated } = readTtsConfig(stored, provider);
         assert.equal(migrated, true);
-        assert.equal(config.studio.mode, 'agent');
-        assert.equal(supportsAutoSpeak(config.studio), false);
+        assert.equal(config.studio.mode, mode ?? 'agent');
+        assert.equal(replyAction(config.studio), ['script', 'legacy'].includes(mode) ? 'play' : 'manual');
         assert.equal(stored.studio?.mode, mode);
         if (mode) {
             assert.deepEqual(config.studio.agent, agent);
-            assert.equal(config.studio.fishAuto, false);
+            assert.equal(config.studio.fishAuto, true);
         }
         for (const choice of ['agent', 'script', 'local', 'legacy']) {
             const saved = mergeTtsConfig(config, { studio: { ...config.studio, mode: choice } }, provider.settingsKey);
             const reloaded = readTtsConfig(JSON.parse(JSON.stringify(saved)), provider);
             assert.equal(reloaded.migrated, false);
             assert.equal(reloaded.config.studio.mode, choice);
-            assert.equal(supportsAutoSpeak(reloaded.config.studio), ['script', 'legacy'].includes(choice));
+            assert.equal(replyAction(reloaded.config.studio), choice === mode && ['script', 'legacy'].includes(choice) ? 'play' : 'manual');
         }
     }
 });
 
-test('the Fish free baseline is applied once without resetting disabled TTS, bindings or future selections', () => {
+test('upgrading keeps explicit Fish settings, bindings and engine selection', () => {
     const saved = { studio: { provider: 'doubao', modeVersion: 1, mode: 'local', fishAuto: true,
         voices: { characters: [{ name: '莉莉', provider: 'gemini' }] } },
     fish: { apiKey: 'test', model: 's2-pro' }, showFloatingButton: false };
     const { config } = readTtsConfig(saved, provider);
-    assert.equal(config.fish.model, 's3-pro-free');
+    assert.equal(config.fish.model, saved.fish.model);
     assert.equal(config.fish.apiKey, 'test');
-    assert.equal(config.studio.provider, 'fish');
+    assert.equal(config.studio.provider, saved.studio.provider);
     assert.equal(config.studio.mode, 'local');
-    assert.equal(config.studio.fishAuto, false);
+    assert.equal(config.studio.fishAuto, true);
     assert.equal(config.showFloatingButton, false);
     assert.deepEqual(config.studio.voices, saved.studio.voices);
     config.fish.model = 's3-pro';
@@ -57,9 +64,24 @@ test('missing or invalid modes share only Agent drafts and cannot start automati
     assert.notEqual(key('script'), key('agent'));
     for (const mode of [undefined, '', 'unrecognized']) {
         assert.equal(key(mode), key('agent'));
-        assert.equal(supportsAutoSpeak({ mode }), false);
+        assert.equal(replyAction({ mode }), 'manual');
     }
-    assert.equal(supportsAutoSpeak(), false);
+    assert.equal(replyAction(), 'manual');
+});
+
+// 原版自动朗读和高级设置保存不能授权 Agent 发正文或买音频（泄露、计费）。
+test('automatic preparation is scoped to one reader and survives the advanced settings frame', () => {
+    const { config } = readTtsConfig({ ...prior, autoSpeak: true }, provider);
+    const agent = { ...config.studio, mode: 'agent' };
+    assert.equal(replyAction(agent), 'manual');
+    config.studio = withReplyAction(agent, 'prepare');
+    const frame = settingsView(config, provider.settingsKey);
+    assert.equal(frame.autoSpeak, false);
+    const saved = mergeTtsConfig(config, frame, provider.settingsKey);
+    const restored = readTtsConfig(JSON.parse(JSON.stringify(saved)), provider).config;
+    assert.equal(replyAction(restored.studio), 'prepare');
+    assert.equal(replyAction({ ...restored.studio, mode: 'legacy' }), 'play');
+    assert.equal(replyAction({ ...restored.studio, mode: 'local' }), 'manual');
 });
 
 // Losing a choice in either the host or its master-off snapshot can restart paid auto-reading.

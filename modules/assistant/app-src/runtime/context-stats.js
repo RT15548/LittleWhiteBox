@@ -2,6 +2,7 @@ import { currentHistorySummary } from '../state/compaction-history.js';
 import { modelInputLimit } from '../../../agent-core/model-fields.js';
 import { recordModelUsage } from '../../../agent-core/runtime/prompt-cache-usage.js';
 import { buildTokenCounterPayload, estimateTokenCount, estimateConversationTokens } from '../../../agent-core/runtime/context-tokens.js';
+import { sha256 } from '../../../../libs/js-sha256.mjs';
 
 const textEncoder = new TextEncoder();
 const CONTEXT_DEBUG_PREVIEW_CHARS = 140;
@@ -65,13 +66,14 @@ function logContextStats(reason, {
     messages,
     tools,
     usedTokens,
+    source,
     summaryActive,
 } = {}) {
     if (!isContextStatsDebugEnabled()) return;
     const payloadSummary = summarizeContextPayload(messages, tools, providerConfig);
     console.info('[Assistant][ContextStats]', {
         reason,
-        source: 'estimated',
+        source,
         provider: String(providerConfig?.provider || ''),
         model: String(providerConfig?.model || ''),
         usedTokens,
@@ -92,21 +94,43 @@ export function invalidateContextUsage(state) {
     if (state.modelUsage?.last) state.modelUsage = { total: state.modelUsage.total };
 }
 
-export function recordMainUsage(state, run, usage) {
-    const prompt = recordModelUsage(state, run, usage);
-    if (prompt) {
-        const { modelId, provider, model } = run.providerConfig;
-        state.modelUsage.last = { ...state.modelUsage.last, modelId, provider, model };
+export function measureContextInput(messages, tools, providerConfig) {
+    const { modelId, provider, model, baseUrl, toolMode, responsesInstructionRole } = providerConfig;
+    const system = messages.filter(message => message.role === 'system').map(message => message.content);
+    const layout = sha256(JSON.stringify([modelId, provider, model, baseUrl, toolMode,
+        responsesInstructionRole, providerConfig.reasoning?.mode, system, tools]));
+    // Image bytes are deliberately not stored in session snapshots. Track which
+    // positions actually carried images so reopening or rotating them out reprices the request.
+    const images = [];
+    for (const [index, message] of messages.entries()) {
+        if (!Array.isArray(message.content)) continue;
+        const count = message.content.filter(part => part?.type === 'image_url').length;
+        if (count) images.push([index, count]);
     }
+    return { tokens: estimateConversationTokens({ messages, tools, providerConfig }), layout, images };
+}
+
+export function recordMainUsage(state, run, usage, measurement) {
+    // A response without a measurement still extends the last measured history.
+    const receipt = { modelUsage: state.modelUsage };
+    const prompt = recordModelUsage(receipt, run, usage, { providerConfig: run.providerConfig });
+    if (!prompt) return null;
+    const { last, total } = receipt.modelUsage;
+    state.modelUsage = { total, last: { ...last, measurement } };
     return prompt;
 }
 
-export function reportedContextTokens(state, config) {
+export function projectInputTokens(state, current) {
+    // Both estimates include the same history, so only changes since dispatch are priced locally.
     const last = state.modelUsage?.last;
-    // Legacy receipts without a complete model identity count toward session totals only.
-    if (!last?.modelId || last.modelId !== config.modelId || state.draftAttachments?.length) return undefined;
-    if (last.provider !== config.provider || last.model !== config.model) return undefined;
-    return last.inputTokens;
+    const anchor = last?.measurement;
+    if (anchor?.layout === current.layout && anchor.images.every(([index, count]) =>
+        current.images.some(([position, size]) => position === index && size >= count))) {
+        const delta = current.tokens - anchor.tokens;
+        const usedTokens = last.inputTokens + delta;
+        if (usedTokens > 0) return { usedTokens, source: delta === 0 ? 'reported' : 'projected' };
+    }
+    return { usedTokens: current.tokens, source: 'estimated' };
 }
 
 export function createContextStatsController(deps) {
@@ -147,23 +171,25 @@ export function createContextStatsController(deps) {
         const providerConfig = getActiveProviderConfig();
         const resolvedTools = resolveToolDefinitions(tools);
         const summaryActive = !!currentHistorySummary(state);
-        const estimatedTokens = estimateConversationTokens({ messages, tools: resolvedTools, providerConfig });
+        const measurement = measureContextInput(messages, resolvedTools, providerConfig);
+        const { usedTokens, source } = projectInputTokens(state, measurement);
 
         state.contextStats = {
             modelId: providerConfig.modelId,
-            usedTokens: estimatedTokens,
+            usedTokens,
             budgetTokens: requestInputLimit(providerConfig),
             summaryActive,
-            source: 'estimated',
+            source,
         };
         logContextStats('updateContextStats', {
             providerConfig,
             messages,
             tools: resolvedTools,
-            usedTokens: estimatedTokens,
+            usedTokens,
+            source,
             summaryActive,
         });
-        return estimatedTokens;
+        return usedTokens;
     }
 
     return {

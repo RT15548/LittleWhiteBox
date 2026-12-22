@@ -547,8 +547,8 @@ test('the installed runtime retries a V5 upstream refusal and forwards the succe
         DRAW_RUN_PLANNER_LAYOUT_CAPABILITY,
         DRAW_RUN_PLANNER_RETRY_CAPABILITY,
         DRAW_RUN_RUNTIME_CAPABILITY,
-        REQUIRED_DRAW_RUN_PLUGIN_VERSION,
     } = await import('../../../modules/draw/shared/draw-run-client.js');
+    const { SERVER_PLUGIN_VERSION } = await import('../../../shared/server-plugin/identity.js');
     let statusHandler;
     let streamHandler;
     await init({
@@ -573,7 +573,7 @@ test('the installed runtime retries a V5 upstream refusal and forwards the succe
     };
     statusHandler({}, statusResponse);
     assert.equal(statusResponse.statusCode, 200);
-    assert.equal(statusResponse.body.version, REQUIRED_DRAW_RUN_PLUGIN_VERSION);
+    assert.equal(statusResponse.body.version, SERVER_PLUGIN_VERSION);
     for (const capability of [
         'v5-msgpack-stream',
         'image-batch-jobs-v1',

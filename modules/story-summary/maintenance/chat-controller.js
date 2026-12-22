@@ -133,8 +133,8 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
                 } },
                 onStream: value => { if (current()) { receiveAnswer(value.text); update(); } },
                 onContext: value => { if (current()) { context = { ...value, status: 'ready' }; update(); } },
-                onUsage: (usage, kind) => {
-                    if (current()) recordModelUsage(conversation, turn, usage, { auxiliary: kind === 'compaction' });
+                onUsage: (usage, kind, providerConfig) => {
+                    if (current()) recordModelUsage(conversation, turn, usage, { auxiliary: kind === 'compaction', providerConfig });
                 },
                 onCall: ({ call, result, tools = [], plan, reviewed }) => {
                     if (!current() || call.kind === 'compaction') return;

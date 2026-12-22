@@ -33,10 +33,10 @@ import {
 } from '../../shared/character-continuity.js';
 import { expandCharacterForms, normalizeForms } from '../../shared/character-forms.js';
 import { isGenericCharacterName as isGenericCharName } from '../../shared/generic-char-name.js';
-import { SERVER_PLUGIN_BASE, SERVER_PLUGIN_VERSION } from '../../../../shared/server-plugin/identity.js';
-import { drawingRuntimeHeaders, DRAWING_RUNTIME_ABI } from '../../shared/drawing-runtime-client.js';
-import { SERVER_PLUGIN_COPY } from '../../../../shared/server-plugin/copy.js';
-import { DRAW_BACKEND_COPY, createDrawBackendStatusCopy } from '../../shared/draw-backend-copy.js';
+import { SERVER_PLUGIN_BASE } from '../../../../shared/server-plugin/identity.js';
+import { drawingRuntimeHeaders } from '../../shared/drawing-runtime-client.js';
+import { DRAW_BACKEND_COPY } from '../../shared/draw-backend-copy.js';
+import { describeNovelBackend } from './novel-backend-status.js';
 import { createModuleEvents, event_types } from "../../../../core/event-manager.js";
 import { NovelDrawStorage } from "../../../../core/server-storage.js";
 import characterReferenceContract from './character-reference-contract.cjs';
@@ -99,6 +99,7 @@ import { createSerialImageRequestQueue } from "../../shared/serial-image-request
 import { runSequentialImageBatch } from '../../shared/sequential-image-batch.js';
 import { selectEnabledCharacters } from "../../shared/character-library.js";
 import { currentCharacterLibrary } from "../../shared/character-library-runtime.js";
+import { activeCards } from "../../shared/character-card-scope.js";
 import { markNewGroupsOff, restoreGroupPresetReferences } from "../../shared/character-group-presets.js";
 import {
     findApiPreset,
@@ -169,8 +170,7 @@ import { decodeNovelBackendJobResult } from "./novel-backend-job-result.js";
 import {
     createImageBackendJobMonitorRegistry,
     createImageBackendJobsClient,
-    hasImageBackendJobsCapability,
-    IMAGE_JOBS_UNAVAILABLE_MESSAGE,
+    fetchImageBackendJobsStatus,
     ImageBackendJobsError,
     reportImageBackendJobState,
 } from "../../shared/backend-image-jobs.js";
@@ -269,65 +269,9 @@ const NAI_BACKEND_GENERATE_V2 = `${NAI_BACKEND_BASE}${novelBackendTransport.path
 const NAI_BACKEND_GENERATE_STREAM = `${NAI_BACKEND_BASE}/v1/generate-image-stream`;
 const NAI_BACKEND_TEST = `${NAI_BACKEND_BASE}/v1/test`;
 const NAI_BACKEND_TEST_V2 = `${NAI_BACKEND_BASE}/v2/test`;
-const NAI_BACKEND_STATUS = `${NAI_BACKEND_BASE}/status`;
-const NAI_BACKEND_MIN_VERSION = SERVER_PLUGIN_VERSION;
-const NAI_BACKEND_STATUS_TIMEOUT = 5000;
 const NAI_BACKEND_STATUS_ATTEMPTS = 2;
 const NAI_BACKEND_STATUS_RETRY_DELAY_MS = 1000;
 const CONFIG_VERSION = 8;
-
-function isVersionAtLeast(version, minimum) {
-    const parse = value => String(value || '').split('.').map(part => Number.parseInt(part, 10) || 0);
-    const current = parse(version);
-    const required = parse(minimum);
-    for (let index = 0; index < Math.max(current.length, required.length); index++) {
-        if ((current[index] || 0) !== (required[index] || 0)) {
-            return (current[index] || 0) > (required[index] || 0);
-        }
-    }
-    return true;
-}
-
-async function fetchBackendPluginStatus(signal) {
-    if (signal?.aborted) {
-        const error = new Error('The operation was aborted');
-        error.name = 'AbortError';
-        throw error;
-    }
-    const controller = new AbortController();
-    const forwardAbort = () => controller.abort();
-    const timeoutId = setTimeout(() => controller.abort(), NAI_BACKEND_STATUS_TIMEOUT);
-    signal?.addEventListener('abort', forwardAbort, { once: true });
-    try {
-        const res = await fetch(NAI_BACKEND_STATUS, {
-            method: 'GET',
-            headers: getRequestHeaders(),
-            signal: controller.signal,
-        });
-        if (res.status === 404) return { ready: false, reason: 'not_installed' };
-        if (!res.ok) return { ready: false, reason: `http_${res.status}` };
-        const data = await res.json().catch(() => null);
-        if (data && data.ok === true) {
-            const version = String(data.version || '');
-            if (!isVersionAtLeast(version, NAI_BACKEND_MIN_VERSION)) {
-                return { ready: false, version, reason: 'outdated', minimumVersion: NAI_BACKEND_MIN_VERSION };
-            }
-            return {
-                ready: true,
-                version,
-                runtimeHostAbi: data.runtimeHostAbi,
-                capabilities: Array.isArray(data.capabilities) ? data.capabilities.map(String) : [],
-            };
-        }
-        return { ready: false, reason: 'bad_response' };
-    } catch (e) {
-        if (signal?.aborted) throw e;
-        return { ready: false, reason: 'unreachable' };
-    } finally {
-        clearTimeout(timeoutId);
-        signal?.removeEventListener('abort', forwardAbort);
-    }
-}
 
 // 探测后端 server plugin 是否已安装并就绪。短暂故障重试，调用方取消则立即退出。
 function waitBeforeStatusRetry(signal, duration) {
@@ -347,8 +291,8 @@ async function checkBackendPluginStatus({ signal } = {}) {
     let status;
     for (let attempt = 0; attempt < NAI_BACKEND_STATUS_ATTEMPTS; attempt++) {
         if (attempt > 0) await waitBeforeStatusRetry(signal, NAI_BACKEND_STATUS_RETRY_DELAY_MS);
-        status = await fetchBackendPluginStatus(signal);
-        const transient = status.reason === 'unreachable' || /^http_5\d\d$/.test(status.reason);
+        status = await fetchImageBackendJobsStatus({ getHeaders: getRequestHeaders, signal });
+        const transient = status.reason === 'unreachable' || status.reason === 'timeout' || status.httpStatus >= 500;
         if (!transient) return status;
     }
     return status;
@@ -368,22 +312,13 @@ function holdNovelPlanningReferences(settings, preset, cast) {
 
 async function assertDrawingRuntimeHost(signal) {
     const status = await checkBackendPluginStatus({ signal });
-    if (!status.ready) {
-        const reason = status.reason === 'not_installed'
-            ? '未安装'
-            : status.reason === 'outdated'
-                ? `版本过旧（当前 v${status.version || '未知'}）`
-                : '未就绪';
-        throw new NovelDrawError(
-            `绘图后端插件${reason}。${SERVER_PLUGIN_COPY.install}`,
-            ErrorType.NETWORK,
-        );
-    }
-    if (status.runtimeHostAbi !== DRAWING_RUNTIME_ABI) {
-        throw new NovelDrawError(
-            `请完成这一次后台升级，以后绘图功能随扩展更新。${SERVER_PLUGIN_COPY.update}`,
-            ErrorType.NETWORK,
-        );
+    const { reason, message } = describeNovelBackend(status);
+    if (reason) {
+        const type = reason === 'timeout' ? ErrorType.TIMEOUT
+            : reason === 'unreachable' ? ErrorType.NETWORK : ErrorType.BACKEND;
+        const error = new NovelDrawError(message, { ...type, desc: message });
+        error.backendReason = reason;
+        throw error;
     }
     return status;
 }
@@ -398,6 +333,7 @@ const ImageState = { PREVIEW: 'preview', SAVING: 'saving', SAVED: 'saved', REFRE
 const ErrorType = {
     INPUT: { code: 'input', label: '正文输入', desc: '正文没有可用的配图内容' },
     NETWORK: { code: 'network', label: '网络', desc: '连接超时或网络不稳定' },
+    BACKEND: { code: 'backend', label: '绘图后端' },
     AUTH: { code: 'auth', label: '认证', desc: 'API Key 无效或过期' },
     QUOTA: { code: 'quota', label: '额度', desc: 'Anlas 点数不足' },
     BUSY: { code: 'busy', label: '繁忙', desc: '当前并发繁忙，请稍后重试' },
@@ -481,6 +417,7 @@ const DEFAULT_SETTINGS = {
 let autoBusy = false;
 let overlayCreated = false;
 let frameReady = false;
+let backendCheckSequence = 0;
 let galleryExportAbort = null;
 let jsZipLoaded = false;
 let messagePackDecoderPromise = null;
@@ -682,7 +619,9 @@ function hasGenerationJob(messageId) {
 }
 
 function createGenerationJob(messageId, options) {
-    const job = acquireFloorImageJob(generationJobs, getContext(), messageId, () => ({
+    const context = getContext();
+    const job = acquireFloorImageJob(generationJobs, context, messageId, () => ({
+        generationAvatars: activeCards(context),
         phase: 'starting',
         messageId,
         controller: new AbortController(),
@@ -1659,40 +1598,45 @@ function countFields(char) {
 // NovelAI API
 // ═══════════════════════════════════════════════════════════════════════════
 
+function backendConnectionError(cause) {
+    if (cause?.name === 'AbortError') return cause;
+    const error = new NovelDrawError(DRAW_BACKEND_COPY.connectionLost, ErrorType.NETWORK);
+    error.backendReason = 'connectionLost';
+    error.cause = cause;
+    return error;
+}
+
+async function postNovelBackendImage(endpoint, payload, signal, attempt) {
+    const headers = { ...getRequestHeaders(), ...drawingRuntimeHeaders() };
+    const body = JSON.stringify(payload);
+    attempt.submit(signal);
+    try {
+        return await fetch(endpoint, { method: 'POST', headers, signal, body });
+    } catch (cause) {
+        throw backendConnectionError(cause);
+    }
+}
+
 // 后端发送：前端负责解析完整端点，ST server plugin 只代发并返回 base64。
 async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payload, signal, timeout, attempt, retryDelayMs }) {
-    let res;
-    try {
-        const request = endpoint => {
-            const legacy = endpoint === NAI_BACKEND_GENERATE;
-            const body = JSON.stringify({ url: legacy ? legacyBaseUrl : url,
-                key: apiKey, insecure: !!insecure, payload, timeout, retryDelayMs: legacy ? undefined : retryDelayMs });
-            attempt.submit(signal);
-            return fetch(endpoint, {
-                method: 'POST',
-                headers: { ...getRequestHeaders(), ...drawingRuntimeHeaders() },
-                signal,
-                body,
-            });
-        };
-        res = await request(NAI_BACKEND_GENERATE_V2);
-        // Compatibility with the upstream-released v1.0.1 server plugin.
-        // Remove this fallback when that public backend API is retired.
-        if (res.status === 404) {
-            await res.body?.cancel?.().catch((caughtError) => { console.debug({ source: import.meta.url, operation: "generateViaBackend" }, caughtError); });
-            res = await request(NAI_BACKEND_GENERATE);
-        }
-    } catch (e) {
-        if (e?.name === 'AbortError') throw e;
-        throw new NovelDrawError(`后端代发失败。${SERVER_PLUGIN_COPY.install}`, ErrorType.NETWORK);
+    const request = { key: apiKey, insecure: !!insecure, payload, timeout };
+    let res = await postNovelBackendImage(NAI_BACKEND_GENERATE_V2, { ...request, url, retryDelayMs }, signal, attempt);
+    // Compatibility with the upstream-released v1.0.1 server plugin.
+    // Remove this fallback when that public backend API is retired.
+    if (res.status === 404) {
+        await res.body?.cancel?.().catch((caughtError) => { console.debug({ source: import.meta.url, operation: "generateViaBackend" }, caughtError); });
+        res = await postNovelBackendImage(NAI_BACKEND_GENERATE, { ...request, url: legacyBaseUrl }, signal, attempt);
     }
     if (res.status === 404) {
-        throw imageHttpFailure(new NovelDrawError(`后端端点不存在。${SERVER_PLUGIN_COPY.install}`, ErrorType.NETWORK), 404);
+        throw imageHttpFailure(new NovelDrawError(DRAW_BACKEND_COPY.endpointMissing, ErrorType.BACKEND), 404);
     }
     if (!res.ok) {
         throw backendTransportError(res.status, await res.text().catch(() => ''));
     }
-    const data = await res.json().catch(() => null);
+    const data = await res.json().catch(cause => {
+        if (cause instanceof SyntaxError) return null;
+        throw backendConnectionError(cause);
+    });
     if (!data || typeof data !== 'object' || data.ok !== true) {
         const status = data?.status;
         const msg = data?.error || '后端生图失败';
@@ -1710,25 +1654,11 @@ async function generateViaBackend({ url, legacyBaseUrl, apiKey, insecure, payloa
 }
 
 async function generateV5ViaBackend({ url, apiKey, insecure, payload, signal, timeout, attempt, retryDelayMs }) {
-    let response;
-    try {
-        const body = JSON.stringify({ url, key: apiKey, insecure: !!insecure, payload, timeout, retryDelayMs });
-        attempt.submit(signal);
-        response = await fetch(NAI_BACKEND_GENERATE_STREAM, {
-            method: 'POST',
-            headers: { ...getRequestHeaders(), ...drawingRuntimeHeaders() },
-            signal,
-            body,
-        });
-    } catch (error) {
-        if (error?.name === 'AbortError') throw error;
-        throw new NovelDrawError(`V5 后端代发失败。${SERVER_PLUGIN_COPY.install}`, ErrorType.NETWORK);
-    }
+    const response = await postNovelBackendImage(NAI_BACKEND_GENERATE_STREAM, {
+        url, key: apiKey, insecure: !!insecure, payload, timeout, retryDelayMs,
+    }, signal, attempt);
     if (response.status === 404) {
-        throw imageHttpFailure(new NovelDrawError(
-            `V5 后端端点不存在。${SERVER_PLUGIN_COPY.install}`,
-            ErrorType.NETWORK,
-        ), 404);
+        throw imageHttpFailure(new NovelDrawError(DRAW_BACKEND_COPY.endpointMissing, ErrorType.BACKEND), 404);
     }
     if (!response.ok) {
         throw backendTransportError(response.status, await readNovelV5ErrorText(response), ErrorType.PROVIDER);
@@ -1773,9 +1703,7 @@ async function testApiConnection(apiKey, baseUrl, opts = {}) {
     try {
         // 后端发送模式：前端提供最终端点与探针报文，server plugin 只负责传输。
         if (sendMode === 'backend') {
-            if (probe.multipart) {
-                await assertDrawingRuntimeHost(controller.signal);
-            }
+            await assertDrawingRuntimeHost(controller.signal);
             const request = endpoint => fetch(endpoint, {
                 method: 'POST',
                 headers: { ...getRequestHeaders(), ...drawingRuntimeHeaders() },
@@ -1796,7 +1724,7 @@ async function testApiConnection(apiKey, baseUrl, opts = {}) {
                 await res.body?.cancel?.().catch((caughtError) => { console.debug({ source: import.meta.url, operation: "testApiConnection" }, caughtError); });
                 res = await request(NAI_BACKEND_TEST);
             }
-            if (res.status === 404) throw new NovelDrawError(`后端端点不存在。${SERVER_PLUGIN_COPY.install}`, ErrorType.NETWORK);
+            if (res.status === 404) throw new NovelDrawError(DRAW_BACKEND_COPY.endpointMissing, ErrorType.BACKEND);
             const data = await res.json().catch(() => null);
             if (data?.ok === true) return { success: true };
             if (data?.status === 401) throw new NovelDrawError('API Key 无效', ErrorType.AUTH);
@@ -1904,6 +1832,7 @@ export function createNovelGenerationRecipe({
         vibeReferences: Array.isArray(vibeReferences) ? cloneSettingsObject(vibeReferences) : [],
         // 只携带有效启用的角色（分组开着且角色自己开着），后台 500 条上限也按这个数计。
         knownCharacters: cloneSettingsObject(selectEnabledCharacters(currentCharacterLibrary(settings))),
+        ...(settings.autoLearnCharacters && { generationAvatars: settings.generationAvatars ?? activeCards(getContext()) }),
         autoLearnEnabled: settings.autoLearnCharacters === true,
         autoLearnMode: ['new_only', 'auto_update'].includes(settings.autoLearnMode)
             ? settings.autoLearnMode
@@ -1951,7 +1880,6 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal, retr
             : prepared.payload;
         if (requestConfig.sendMode === 'backend') {
             if (prepared.isV5) {
-                await assertDrawingRuntimeHost(controller.signal);
                 const response = await generateV5ViaBackend({
                     attempt,
                     url: prepared.apiUrl,
@@ -2016,6 +1944,9 @@ async function executePreparedNovelRequest(prepared, requestConfig, signal, retr
         console.log(`[NovelDraw] 完成 ${Date.now() - startedAt}ms`);
         return base64;
     } catch (error) {
+        if (requestConfig.sendMode === 'backend' && error instanceof NovelV5StreamError && error.code === 'V5_STREAM_READ_FAILED') {
+            throw attempt.failure(backendConnectionError(error));
+        }
         throw attempt.failure(handleFetchError(error));
     } finally {
         clearTimeout(timeoutId);
@@ -2076,7 +2007,8 @@ async function runNovelImageBatch({
     const outcomes = new Array(prepared.length);
     const signalOwner = generationJobSignals.get(signal);
     const effectiveCancelSignal = backendCancelSignal || signalOwner?.backendCancel.signal || signal;
-    const detachScope = transportMode === 'backend-job'
+    const background = transportMode === 'backend-job';
+    const detachScope = background
         ? backendJobMonitors.createScope(
             effectiveCancelSignal === signal ? null : signal,
             monitorGeneration ?? backendJobMonitors.captureGeneration(),
@@ -2084,32 +2016,18 @@ async function runNovelImageBatch({
         : null;
 
     if (transportMode !== 'frontend') {
-        let backendStatus;
         try {
-            backendStatus = await checkBackendPluginStatus({ signal });
+            await assertDrawingRuntimeHost(signal);
+            if (background && prepared.some(item => item.characterReferenceFile)) {
+                await prepareNovelReferenceBackend(getRequestHeaders, signal);
+            }
         } catch (error) {
             detachScope?.dispose();
-            if (signal?.aborted || error?.name === 'AbortError') {
-                throw new NovelDrawError('已取消', ErrorType.ABORTED);
-            }
-            throw handleFetchError(error);
+            const failure = signal?.aborted || error?.name === 'AbortError'
+                ? new NovelDrawError('已取消', ErrorType.ABORTED) : handleFetchError(error);
+            throw withImageRequestOutcome(failure, ImageRequestOutcome.NOT_SUBMITTED);
         }
-        if (!backendStatus.ready) {
-            detachScope?.dispose();
-            throw new NovelDrawError('NovelAI 后端插件状态探测失败，请检查插件安装和网络连接', ErrorType.NETWORK);
-        }
-        if (transportMode === 'backend-job') {
-            if (prepared.some(item => item.characterReferenceFile)) {
-                try { await prepareNovelReferenceBackend(getRequestHeaders, signal); }
-                catch (error) { detachScope.dispose(); throw error; }
-            }
-            if (!hasImageBackendJobsCapability(backendStatus)) {
-                detachScope.dispose();
-                throw new NovelDrawError(
-                    IMAGE_JOBS_UNAVAILABLE_MESSAGE,
-                    ErrorType.NETWORK,
-                );
-            }
+        if (background) {
             const minDelay = Number(settings.requestDelay?.min) || DEFAULT_SETTINGS.requestDelay.min;
             const backendRequest = compiledBatch
                 ? {
@@ -2302,7 +2220,11 @@ export const novelPublicGeneration = {
         } catch (cause) { throw new MediaApiError('invalid_request', { cause }); }
         onPrepared?.({ presetId: preset.id, vibeNames: getNovelVibeNames(model, vibeReferences) });
         const cooldownMs = randomDelay(settings.requestDelay?.min, settings.requestDelay?.max);
-        const result = await novelImageRequestQueue.enqueue(() => isNovelImageBackendJobEnabled(config)
+        const background = isNovelImageBackendJobEnabled(config);
+        if (!background && config.sendMode === 'backend' && isV5) {
+            await assertDrawingRuntimeHost(signal);
+        }
+        const result = await novelImageRequestQueue.enqueue(() => background
             ? runPublicImageJob(imageBackendJobsClient, {
                 provider: 'novelai', context: { key: config.apiKey, insecure: config.insecureTLS },
                 delay: settings.requestDelay,
@@ -2882,7 +2804,7 @@ async function maybeAutoLearnFromTasks(tasks = [], settings = {}) {
         // 学习用的是任务开始时的快照；写回时把操作列表合并到保存时最新的角色库，
         // 任务期间用户的整理（分组、移动、复制、删除、导入、启停）原样保留。
         const merge = draft => {
-            const library = currentCharacterLibrary(draft);
+            const library = currentCharacterLibrary(draft, settings.generationAvatars);
             const scope = scopedLearning(library);
             return mergeAutoLearnOps(library, learnResult.ops.filter(scope.accepts), {
                 mode: settings.autoLearnMode || 'new_only',
@@ -2927,6 +2849,7 @@ export async function applyNovelDrawRunAutoLearn(record = {}) {
         await loadSharedDrawSettings();
         await maybeAutoLearnFromTasks(tasks, {
             ...getRuntimeSettings(),
+            generationAvatars: metadata.generationAvatars ?? [],
             autoLearnCharacters: true,
             autoLearnMode: metadata.autoLearnMode,
         });
@@ -3044,6 +2967,7 @@ async function generateImagesFromText(options = {}) {
 
         const signal = job.controller.signal;
         const settings = cloneSettingsObject(getRuntimeSettings());
+        settings.generationAvatars = job.generationAvatars;
         const preset = cloneSettingsObject(getActiveParamsPreset());
         if (!preset) throw new NovelDrawError('无可用的 NovelAI 参数预设', ErrorType.PARSE);
 
@@ -3244,6 +3168,7 @@ async function generateAndInsertImages({
 
         const signal = job.controller.signal;
         const settings = cloneSettingsObject(getRuntimeSettings());
+        settings.generationAvatars = job.generationAvatars;
         const preset = cloneSettingsObject(getActiveParamsPreset());
 
         const filterRules = settings.messageFilterRules?.length
@@ -3303,6 +3228,7 @@ async function generateAndInsertImages({
                 messageId,
                 provider: DRAW_RUN_PROVIDER,
                 signal,
+                statusLoader: () => assertDrawingRuntimeHost(signal),
                 preparePlanner: async ({ maxPlanImages }) => {
                     if (possibleReferences.length || eggReferences.length) await prepareNovelReferenceBackend(getRequestHeaders, signal);
                     job.phase = 'llm';
@@ -3421,6 +3347,7 @@ async function generateSelectionImages({
 
         const signal = job.controller.signal;
         const settings = cloneSettingsObject(getRuntimeSettings());
+        settings.generationAvatars = job.generationAvatars;
         const preset = cloneSettingsObject(getActiveParamsPreset());
         if (!preset) throw new NovelDrawError('无可用的 NovelAI 参数预设', ErrorType.PARSE);
 
@@ -3654,7 +3581,6 @@ async function sendInitData() {
     // 由随后的 CACHE_DATA 带真实数据。带上占位的空摘要会让页面清空预览缓存并把图片管理画成空的，已展开的分组就丢了。
     const buildPayload = () => ({
         type: 'INIT_DATA',
-        backendCopy: DRAW_BACKEND_COPY,
         settings: {
             enabled: moduleInitialized,
             mode: settings.mode,
@@ -4192,11 +4118,10 @@ async function handleFrameMessage(event) {
         }
 
         case 'CHECK_BACKEND_PLUGIN': {
-            const status = { ...await checkBackendPluginStatus(), minimumVersion: NAI_BACKEND_MIN_VERSION };
-            const iframe = document.getElementById('xiaobaix-novel-draw-iframe');
-            if (iframe) postToIframe(iframe, {
-                type: 'BACKEND_PLUGIN_STATUS', status, copy: createDrawBackendStatusCopy(status),
-            }, 'LittleWhiteBox-NovelDraw');
+            const sequence = ++backendCheckSequence;
+            const status = await checkBackendPluginStatus();
+            if (sequence !== backendCheckSequence || !iframe.isConnected) break;
+            postToIframe(iframe, { type: 'BACKEND_PLUGIN_STATUS', ...describeNovelBackend(status) }, 'LittleWhiteBox-NovelDraw');
             break;
         }
 

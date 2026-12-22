@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { insertScenePlacements } from '../../draw/shared/scene-placement.js';
 import { hashSceneSource } from '../../draw/shared/scene-source.js';
-import { digest, lyric, parseScript, sourceKey, speechSource } from '../studio/script.js';
+import { digest, draftSource, speechBreaks, lyric, parseScript, sourceKey, speechSource } from '../studio/script.js';
 import { parseDialogue, readableLines } from '../studio/agent/dialogue.js';
-import { buildMessages, inlineGuide, modelInstructions, CUES } from '../studio/agent/prompts.js';
+import { buildMessages, inlineGuide, CUES } from '../studio/agent/prompts.js';
 import { compile } from '../studio/engine.js';
 import { playbackBlob, prepareAudio } from '../studio/recordings/export.js';
 
@@ -30,6 +30,10 @@ test('Draw block insertion, replacement, removal and inline markers leave speech
     } }], { block: true });
     assert.equal(key(illustrated), key(paragraph));
     assert.notEqual(key(illustrated.replace('林岚', '小夏')), key(paragraph));
+    // 插图引入的换行和原来就有的换行必须区分，双向复用台本都不能错位（读错句）。
+    assert.equal(draftSource(illustrated, speechBreaks(paragraph)), paragraph);
+    const laidOut = speechSource(illustrated);
+    assert.equal(draftSource(paragraph, speechBreaks(laidOut)), laidOut);
     assert.equal(lyric('[第一章]' + tag + '[shaky breath]出发。'), '[第一章]出发。');
 });
 
@@ -47,9 +51,7 @@ test('Fish action palette, scope and stage cues all anchor to exact spoken text'
 
 test('model scope follows the Fish role in a different default engine and survives model changes', () => {
     const mixed = buildMessages([], { provider: 'doubao', characters: [{ name: '小夏', provider: 'fish' }], fishModel: 'drama-3' });
-    assert.match(mixed[0].content, /drama-3.*[\s\S]*<whisper>/);
-    assert.match(modelInstructions('fish', 's3-pro-free'), /<whisper>/);
-    assert.doesNotMatch(modelInstructions('fish', 's2-pro'), /<whisper>/);
+    assert.equal(JSON.parse(mixed.at(-1).content).characters[0].provider, 'fish');
     assert.match(inlineGuide('fish', 's2-pro'), /\[break\]/);
     const line = { text: '我没事，[inhale]<whisper>真的。</whisper>', emotion: 'sad' };
     const forModel = model => compile(line, { provider: 'fish', voiceId: 'x' }, { fish: { model } });

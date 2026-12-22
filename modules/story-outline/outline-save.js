@@ -1,20 +1,9 @@
 import { getRequestHeaders, chat_metadata } from '../../../../../../script.js';
 import { saveGroupChat, editGroup } from '../../../../../group-chats.js';
 import { EXT_ID } from '../../core/constants.js';
-import { savedChatReader } from '../../shared/common/saved-chat-reader.js';
+import { savedChatWithGroupHeader } from '../../shared/common/saved-chat-reader.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-// 1.14 keeps the header in the group, not in its list of messages.
-async function groupHeader(ctx, signal) {
-    const response = await fetch('/api/groups/all', {
-        method: 'POST', headers: getRequestHeaders(), cache: 'no-store', body: '{}', signal,
-    });
-    if (!response.ok) throw new Error('群聊存档核对失败：HTTP ' + response.status);
-    const groups = await response.json();
-    const group = groups.find(item => String(item.id) === String(ctx.groupId));
-    return String(group?.chat_id) === String(ctx.chatId) ? group.chat_metadata : group?.past_metadata?.[ctx.chatId];
-}
 
 function prepareChatSave(job, original, cardSms) {
     const { ctx } = job;
@@ -51,7 +40,7 @@ function prepareChatSave(job, original, cardSms) {
 
     return async discard => {
         if (discard && !unconfirmed) return false;
-        const read = savedChatReader(ctx, getRequestHeaders, fetch, signal => groupHeader(ctx, signal));
+        const read = savedChatWithGroupHeader(ctx, getRequestHeaders);
         // A lost receipt is not a failed write. Reconcile before retrying or
         // discarding, against the snapshot from before the very first attempt.
         if (unconfirmed && await confirm(read)) return true;

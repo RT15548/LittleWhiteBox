@@ -4,7 +4,10 @@
     "type": "module",
     "scripts": {
         "build": "node scripts/build.mjs",
+        "cloud:push": "node scripts/cloud-receive.mjs --push",
+        "cloud:receive": "node scripts/cloud-receive.mjs",
         "release:prepare": "node scripts/prepare-release.mjs",
+        "release:publish": "node scripts/publish-release.mjs",
         "check": "node scripts/check.mjs",
         "test": "node scripts/test.mjs",
         "lint": "node scripts/check-project.mjs && node scripts/check-garbled.js && node scripts/check-relative-imports.mjs && eslint . --ext .js,.mjs,.cjs,.ts,.mts,.cts,.vue,.html --max-warnings 0",

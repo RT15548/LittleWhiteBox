@@ -2,13 +2,19 @@ import { autoReplyButton, el, button, ib, icon, input, select, small, host, noti
 import { anchorCard, dockBar, dragPanel } from './floating.js';
 import { lyric } from './script.js';
 import { createRadio } from './radio.js';
-import { ambienceControls, avatarChain, chorus, original, soundEditor, speaker, typeBadges } from './presentation.js';
+import { ambienceControls, avatarChain, chorus, original, repairLabel, soundEditor, speaker, typeBadges } from './presentation.js';
 
 const clock = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
 export const statuses = {
     playing: '正在朗读', paused: '已暂停', extracting: '准备台本', sending: '合成中', ended: '播放完毕',
-    idle: '待播放', blocked: '点击继续', error: '重试', waiting: '等待下一句',
+    idle: '待播放', prepared: '台词已就绪', blocked: '点击继续', error: '重试', waiting: '等待下一句',
 };
+
+function nextCaption(state) {
+    const index = state?.waitTarget ?? state?.resumeIndex;
+    const line = state?.rows[index];
+    return line ? '下一句 · ' + speaker(line, state.takes[index]) + '：' + lyric(line.text) : '';
+}
 
 export function playbackRate({ getConfig, preferences, transport }) {
     const current = transport.state?.rate || getConfig().studio?.rate || 1;
@@ -41,32 +47,38 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
     const { base, transport, latest, settings, preferences, getConfig } = ctx;
     let floating, quick, dock, radio;
 
+    function targetId() {
+        const state = transport.state;
+        if (!state || (state.status === 'ended' && state.resumeIndex == null)) return latest();
+        return state.messageId;
+    }
+
     function play() {
-        const id = transport.state?.messageId ?? latest();
+        const id = targetId();
         if (id < 0) return notify('没有可朗读的回复');
         return transport.start(id);
     }
 
     function playButton(run = play) {
-        const action = ib('play', '朗读', run, 'toggle-play');
+        const action = ib('play', '朗读', () => action.dataset.status === 'gap' ? openDrawer(transport.state) : run(), 'toggle-play');
         action.paint = state => {
-            const status = state?.status || 'ready';
+            const status = state?.status === 'error' && state.rows[state.index]?.invalid ? 'gap' : state?.status || 'ready';
             if (action.dataset.status === status) return;
             action.dataset.status = status;
             const working = status === 'extracting' || status === 'sending';
-            const label = { playing: '暂停', waiting: '立即播放下一句', error: '重试', ready: '朗读' }[status] ||
+            const label = { playing: '暂停', waiting: '立即播放下一句', gap: '查看待补充的台词', error: '重试', ready: '朗读' }[status] ||
                 (working ? '取消' : '播放');
             action.title = label;
             action.setAttribute('aria-label', label);
             action.replaceChildren(working ? el('span', 'mini-spinner')
-                : icon(status === 'playing' ? 'pause' : status === 'error' ? 'retry' : 'play'));
+                : icon(status === 'gap' ? 'list' : status === 'playing' ? 'pause' : status === 'error' ? 'retry' : 'play'));
         };
         return action;
     }
 
     function jumps() {
         const prev = ib('prev', '上一句', () => transport.jump(transport.state.index - 1), 'skip');
-        const nextIndex = state => state.waitTarget ?? (state.index + 1);
+        const nextIndex = state => state.waitTarget ?? state.resumeIndex ?? (state.index + 1);
         const next = ib('next', '下一句', () => transport.jump(nextIndex(transport.state)), 'skip');
         return { prev, next, paint(state) {
             prev.disabled = !state?.index;
@@ -145,9 +157,17 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
         }
         const budget = el('div', 'generation', small('合成时机'), generation);
         const auto = autoReplyButton(ctx, 'auto-reply');
-        auto.textContent = '自动朗读新回复';
+        const prepare = button('只准备台词', async () => {
+            const id = messageId ?? targetId();
+            if (id < 0) return notify('没有可朗读的回复');
+            const prepared = await transport.start(id, { prepareOnly: true });
+            if (prepared?.status === 'error') return openDrawer(prepared);
+            if (prepared?.rows.length && transport.state === prepared) {
+                notify('已准备 ' + prepared.rows.length + ' 句台词');
+            }
+        }, 'list');
         const prompts = button('提示词', () => { closeQuick(); return settings.open('prompt'); }, 'prompt');
-        const replies = el('div', 'reply-options', auto, prompts);
+        const replies = el('div', 'reply-options', auto, prepare, prompts);
         const config = ib('settings', '设置', () => { closeQuick(); settings.open(); }, 'gear');
         const listen = ib('radio', '电台模式', openRadio, 'radio-link');
         const current = () => messageId == null || transport.state?.messageId === messageId ? transport.state : null;
@@ -166,13 +186,14 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
         });
         const caption = button('', () => locateLine(current(), current().index), '', 'caption');
         const source = el('div', 'quick-source');
+        const upcoming = el('div', 'upcoming');
         const scrub = input(0, 'range');
         scrub.step = '0.05';
         scrub.setAttribute('aria-label', '本句进度');
         scrub.oninput = () => transport.seek(+scrub.value);
         const track = el('div', 'track', scrub, el('span', 'clock muted'));
         const sound = soundEditor(ctx.ambience, () => current().index);
-        const line = el('div', 'quick-line', el('div', 'now', who, tags, editBtn, retry), caption, source, track);
+        const line = el('div', 'quick-line', el('div', 'now', who, tags, editBtn, retry), caption, source, upcoming, track);
         const start = playButton(() => messageId == null ? play() : transport.start(messageId)), skip = jumps();
         const stop = ib('stop', '停止朗读', () => transport.stop());
         const more = ib('list', '台词与下载', () => openDrawer(current()));
@@ -188,21 +209,28 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
             const mode = getConfig().studio?.pacing || 'auto';
             for (const item of pace.children) item.setAttribute('aria-pressed', String(mode === item.dataset.pacing));
             for (const item of generation.children) {
-                item.setAttribute('aria-pressed', String(item.dataset.prefetch === String(getConfig().studio?.prefetch !== false)));
+                item.setAttribute('aria-pressed', String(item.dataset.prefetch === String(getConfig().studio?.prefetch === true)));
             }
             const i = state?.index, currentLine = state?.rows[i];
             auto.paint();
+            prepare.disabled = ['sending', 'extracting'].includes(transport.state?.status);
+            upcoming.textContent = nextCaption(state);
+            upcoming.hidden = !upcoming.textContent;
             sound.paint(currentLine);
             line.hidden = !currentLine && !state?.error;
             track.hidden = !currentLine;
-            retry.disabled = who.disabled = editBtn.disabled = caption.disabled = more.disabled = !currentLine;
+            retry.disabled = !currentLine || state.status === 'extracting';
+            who.disabled = editBtn.disabled = !currentLine || !!currentLine.invalid;
+            caption.disabled = more.disabled = !currentLine;
+            retry.title = currentLine?.invalid ? repairLabel : '重抽本句';
+            retry.setAttribute('aria-label', retry.title);
             editBtn.hidden = chorus(currentLine);
             const name = currentLine ? speaker(currentLine, state.takes[i]) : '朗读';
             const chain = avatarChain(ctx, currentLine);
             who.replaceChildren(chain, el('span', 'who-label', name));
             who.title = chain.title;
             who.setAttribute('aria-label', name + (chorus(currentLine) ? ' · 实验性合音详情' : ' · 更换本句音色'));
-            status.textContent = statuses[state?.status] || '';
+            status.textContent = (state?.coverage?.localFallback ? '本地规则 · ' : '') + (statuses[state?.status] || '');
             tags.replaceChildren(...(currentLine ? [typeBadges(currentLine)] : []), status);
             caption.textContent = state?.error || currentLine?.invalid || (currentLine ? lyric(currentLine.text) : '');
             caption.classList.toggle('failed', !!(state?.error || currentLine?.invalid));
@@ -229,7 +257,8 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
         const expand = view.expand = ib('up', '展开', () => toggleQuick(), 'resize');
         expand.setAttribute('aria-expanded', 'false');
         const dot = autoReplyButton(ctx);
-        const mini = el('div', 'mini', action, dot, count, el('span', 'mini-sep'), expand);
+        const upcoming = el('span', 'upcoming');
+        const mini = el('div', 'mini', action, dot, upcoming, count, el('span', 'mini-sep'), expand);
         main.classList.add('floating');
         main.append(skip.prev, mini, skip.next);
         view.unwatch = dragPanel(main, main, { capsule: true, onMove: closeQuick });
@@ -237,6 +266,9 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
             const status = state?.status || 'ready';
             mini.dataset.status = status;
             mini.title = state?.error || statuses[status] || '朗读';
+            upcoming.textContent = nextCaption(state);
+            upcoming.hidden = !upcoming.textContent;
+            upcoming.title = upcoming.textContent;
             action.paint(state);
             count.paint(state);
             dot.paint();
@@ -252,7 +284,10 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
         const action = playButton();
         const skip = jumps();
         const count = link();
-        const caption = button('', () => locateLine(transport.state, transport.state.index), '', 'caption');
+        const caption = button('', () => {
+            const state = transport.state;
+            locateLine(state, state.waitTarget ?? state.resumeIndex ?? state.index);
+        }, '', 'caption');
         const stop = ib('stop', '停止朗读', () => transport.stop());
         const config = ib('settings', '设置', () => settings.open());
         main.classList.add('docked');
@@ -261,7 +296,7 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
         view.paint = state => {
             const line = state?.rows[state.index];
             const text = line ? speaker(line, state.takes[state.index]) + ' · ' + lyric(line.text) : '';
-            caption.textContent = state?.error || text || statuses[state?.status] || '朗读最新回复';
+            caption.textContent = state?.error || nextCaption(state) || text || statuses[state?.status] || '朗读最新回复';
             caption.setAttribute('aria-label', '定位原文');
             caption.disabled = !line;
             action.paint(state);
@@ -289,7 +324,7 @@ export function createControls(ctx, { openDrawer, locateLine, choose, edit }) {
             dock ??= createDock();
             dock.paint(state);
         } else if (dock) { remove(dock); dock = null; }
-        if (active && (config.showFloatingButton || (state && !dock))) {
+        if (active && config.showFloatingButton !== false) {
             floating ??= createFloating();
             floating.paint(state);
         } else if (floating) {

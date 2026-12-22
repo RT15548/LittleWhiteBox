@@ -7,7 +7,7 @@ import { defaultVoice, mountVoices, mountPicker } from './voices/index.js';
 import { mountRecordings } from './recordings/index.js';
 import { mountAgent, mountPrompts } from './agent/index.js';
 import { clearDrafts } from './drafts.js';
-import { readingMode } from '../tts-config.js';
+import { readingMode, replyAction } from '../tts-config.js';
 import { dragPanel } from './floating.js';
 import { validModel, resolveApiBase } from '../providers/fish/protocol.js';
 import { resolveApiBase as geminiBase } from '../providers/gemini/protocol.js';
@@ -363,24 +363,64 @@ function home(root, ctx) {
     const picked = mode === 'agent';
     const main = el('div', 'group');
     function switchView(id) { main.replaceChildren(connection(ctx, id, switchView)); }
-    switchView(ctx.view || provider());
+    const legacy = mode === 'legacy';
+    if (legacy) {
+        const engine = engines.find(item => item.id === ctx.native);
+        main.append(section('当前引擎 · ' + engine.label, button('进入原版设置', () => ctx.advanced(ctx.native), 'settings', 'primary')));
+    } else switchView(ctx.view || provider());
     const method = select([['agent', '智能拉取 · 场景 Agent（默认）'], ['script', '原生标记 · 多引擎混读'], ['local', '本地规则 · 对话识别'], ['legacy', '原版单引擎 · 流式播放']], mode,
         async value => { await preferences({ mode: value }); open('audio'); });
     method.setAttribute('aria-label', '朗读方式');
+    const actions = [['manual', '手动开始'], ...(!legacy ? [['prepare', '只准备台词']] : []), ['play', '自动朗读新回复']];
+    const after = select(actions, replyAction(prefs), async value => {
+        after.disabled = true;
+        try { await ctx.setReply(value); }
+        finally { after.value = replyAction(getConfig().studio); after.disabled = false; }
+    });
+    after.setAttribute('aria-label', '收到新回复');
+    const scenes = el('div', 'tabs');
+    const narration = toggle('包含旁白', !!prefs.includeNarration, async includeNarration => {
+        await preferences({ includeNarration });
+        paintScenes();
+    });
+    const rhythm = readingOptions(prefs, async patch => {
+        await preferences(patch);
+        paintScenes();
+    });
+    function paintScenes() {
+        const current = getConfig().studio;
+        for (const item of scenes.children) {
+            const story = item.dataset.pacing === 'continuous';
+            item.setAttribute('aria-pressed', String(!!current.includeNarration === story && current.pacing === item.dataset.pacing));
+        }
+        narration.querySelector('input').checked = !!current.includeNarration;
+        rhythm.querySelector('select').value = current.pacing || 'auto';
+    }
+    if (picked || mode === 'local') {
+        for (const [label, pacing] of [['听故事', 'continuous'], ['边看边听', 'manual']]) {
+            const option = button(label, async () => {
+                await preferences({ includeNarration: pacing === 'continuous', pacing });
+                paintScenes();
+            }, pacing === 'continuous' ? 'audio' : 'prompt');
+            option.dataset.pacing = pacing;
+            scenes.append(option);
+        }
+        paintScenes();
+    }
     const read = section('朗读方式', method,
-        small(({ script: '可直接朗读正文。使用 <vic> 包裹台词时只读台词。', local: '点击播放后识别引号、角色名和语音标记。', agent: '白点为手动。点成绿色后，新回复会自动发送给 Agent 并生成语音，可能产生费用。手动/自动阅读只控制何时播下一句。', legacy: '使用扩展主菜单选定的引擎及原版播放队列。' })[mode]),
-        mode === 'legacy' ? null : row(button('环境音效库', () => open('sounds'), 'audio'),
-            toggle('句末播放键', prefs.inline !== false, inline => preferences({ inline })),
-            toggle('点句只读一句', !!prefs.inlineSingle, inlineSingle => preferences({ inlineSingle }))),
+        small(({ script: '可直接朗读正文。使用 <vic> 包裹台词时只读台词。', local: '本地识别引号、角色名和语音标记。', agent: 'Agent 阅读可读正文，只标注重点。遗漏会自动补充，切换旁白和心声复用新台本。分析、补充和语音合成都可能计费。', legacy: '使用扩展主菜单选定的引擎及原版播放队列。' })[mode]),
         picked ? button('配置场景 Agent', () => open('scene'), 'scene') : null,
-        row(toggle('自动朗读新回复', !!config.autoSpeak, ctx.setAuto),
-            ...(['local', 'agent'].includes(mode) ? [toggle('包含旁白', !!prefs.includeNarration, includeNarration => preferences({ includeNarration }))] : []),
-        ...(picked ? [toggle('抽取失败时用本地规则', !!prefs.fallback, fallback => preferences({ fallback }))] : [])),
+        scenes.childElementCount ? scenes : null,
+        field('收到新回复', after),
+        !legacy ? row(button('环境音效库', () => open('sounds'), 'audio'),
+            toggle('句末播放键', prefs.inline !== false, inline => preferences({ inline })),
+            toggle('点句只读一句', prefs.inlineSingle !== false, inlineSingle => preferences({ inlineSingle }))) : null,
+        scenes.childElementCount ? row(narration, picked ? toggle('抽取失败时用本地规则', !!prefs.fallback, fallback => preferences({ fallback })) : null) : null,
         row(toggle('楼层播放键', config.showFloorButton, showFloorButton => save({ showFloorButton })),
             toggle('悬浮播放器', config.showFloatingButton, showFloatingButton => save({ showFloatingButton })),
             mode !== 'legacy' ? toggle('底部播放条', !!prefs.bottomBar, bottomBar => preferences({ bottomBar })) : null),
-        mode === 'legacy' ? button('进入原版设置', () => ctx.advanced(ctx.native)) : row(
-            toggle('预取下一句', prefs.prefetch !== false, prefetch => preferences({ prefetch })),
+        legacy ? null : row(
+            toggle('预取下一句（可能计费）', prefs.prefetch === true, prefetch => preferences({ prefetch })),
             toggle('导出歌词', prefs.lyrics !== false, lyrics => preferences({ lyrics }))),
         mode !== 'legacy' ? row(toggle('均衡音量', prefs.normalize !== false, normalize => preferences({ normalize })),
             small('逐句调整播放和合并 WAV 的响度。分段下载与录音原件保持原声。')) : null);
@@ -399,7 +439,7 @@ function home(root, ctx) {
             '(tts:id=芙宁娜#1)[excited]你好！[sighing]好久不见。',
             '[tts:provider=gemini;id=Kore;context=轻柔地]<sigh>再晚一点吧。'].map(text => el('code', '', text))));
     root.append(el('div', 'home', main, el('div', 'group', read,
-        mode === 'legacy' ? null : readingOptions(prefs, preferences), rules, syntax)));
+        legacy ? null : rhythm, rules, legacy ? null : syntax)));
 }
 
 export function createSettings(ctx) {

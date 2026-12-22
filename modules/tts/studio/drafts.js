@@ -1,4 +1,4 @@
-import { digest, sourceKey, speechSource } from './script.js';
+import { digest, sourceKey, speechIdentity, speechSource, stableFloor } from './script.js';
 import { readingMode } from '../tts-config.js';
 import { defaultLanguage } from './voices/languages.js';
 
@@ -67,9 +67,17 @@ function priorKeys(current, id) {
     if (config.studio?.fishDefaultsApplied && config.studio.provider === 'fish' && readingMode(config.studio) === 'agent') {
         candidates.push({ ...config, studio: { ...config.studio, provider: undefined } });
     }
-    return [...new Set([undefined, clean, original])].flatMap(source => candidates.map(candidate => ({
+    // Early Studio builds used the current character index, and the first
+    // build also included the floor. Resolve these only at draft import.
+    const { chatId, characterId, groupId, messageId, message } = current;
+    const oldKeys = [...new Set([stableFloor(current), messageId])];
+    const prior = oldKeys.map(floor => ({
+        source: clean, key: playbackKey(digest([chatId, characterId, groupId, floor, message.swipe_id ?? 0,
+            message.send_date, speechIdentity(original)]), config),
+    }));
+    return prior.concat([...new Set([undefined, clean, original])].flatMap(source => candidates.map(candidate => ({
         source: source ?? clean, key: draftKey(sourceKey(current, source), candidate),
-    }))).filter(item => item.key !== id);
+    })))).filter(item => item.key !== id);
 }
 
 export async function getDraft(id, current) {
@@ -83,10 +91,10 @@ export async function getDraft(id, current) {
         const old = await transaction('readonly', store => store.get(key));
         if (!old?.rows?.length) continue;
         const sourceId = old.sourceId || replyKey(key, old.rows);
-        if (source === speechSource(source)) return { id, rows: old.rows, sourceId, migrated: true };
+        if (source === speechSource(source)) return { ...old, id, sourceId, migrated: true };
         const offset = i => speechSource(source.slice(0, i)).length;
         const rows = old.rows.map(row => ({ ...row, text: speechSource(row.text), start: offset(row.start), end: offset(row.end) }));
-        return { id, rows, sourceId, migrated: true };
+        return { ...old, id, rows, sourceId, migrated: true };
     }
 }
 // A chat may mount dozens of floors at once. Check only keys before loading
@@ -98,9 +106,9 @@ export async function hasDraft(id, current) {
     const ids = await knownDrafts;
     return ids.has(id) || ids.size > 0 && priorKeys(current, id).some(item => ids.has(item.key));
 }
-export function putDraft(id, rows, sourceId) {
+export function putDraft(id, rows, sourceId, coverage, breaks) {
     return transaction('readwrite', store => {
-        const save = store.put({ id, rows, sourceId, modified: Date.now() });
+        const save = store.put({ id, rows, sourceId, coverage, breaks, modified: Date.now() });
         const count = store.count();
         count.onsuccess = () => {
             let excess = count.result - 500;

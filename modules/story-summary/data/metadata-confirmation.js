@@ -9,6 +9,20 @@ const READ_RETRY_MAX_DELAY_MS = 10_000;
 
 export { MetadataConfirmationError, savedChatReader };
 
+// Preferences need only a saved header. Retry a lost read once, never the write.
+export async function readSavedHeaderWithRetry(read) {
+    const timeoutMs = (METADATA_CONFIRMATION_TIMEOUT_MS - READ_RETRY_DELAY_MS) / 2;
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const [header] = await runWithAbortDeadline(read, { timeoutMs });
+            return header;
+        } catch (error) {
+            if (attempt) throw new MetadataConfirmationError('metadata_save_unconfirmed', true, error);
+            await waitForAbortableDelay(READ_RETRY_DELAY_MS);
+        }
+    }
+}
+
 /** SillyTavern's saveMetadata can swallow a failed save. Read only the captured chat target. */
 export function createMetadataConfirmation(context, headers, fetcher = fetch) {
     const read = savedChatReader(context, headers, fetcher);

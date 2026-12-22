@@ -61,9 +61,9 @@
 
 | 功能 | 能做什么 |
 | --- | --- |
-| [AI 画图](draw.md) | 用 NovelAI、SD WebUI 或 ComfyUI 为剧情配图 |
+| [AI 画图](draw.md) | 用 NovelAI、SD WebUI、ComfyUI、Gemini 或 GPT Image 为剧情配图 |
 | [小白X 后端](server.md) | 让画图任务在酒馆服务器上继续，关掉页面也不中断 |
-| [语音](tts.md) | 为角色消息配音 |
+| [语音](tts.md) | 原版朗读，或用语音工作室分角色配音、逐句换录音和下载 |
 
 ### 小白 agent
 

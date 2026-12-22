@@ -59,14 +59,27 @@ export function mixPerformance(buffers, reverb) {
     return { sampleRate: rate, length, numberOfChannels: 2, getChannelData: i => channels[i] };
 }
 
-async function trackRequest(line, voice, request, signal) {
+// A paid response survives later failures in the same take, including a
+// local decode/mix failure. Repeated identical parts still own separate rolls.
+async function trackRequest(line, voice, request, signal, clips, track) {
     const chunks = splitParagraph(line);
-    if (chunks.length <= 1) return request(line, voice);
     const parts = [];
     for (const chunk of chunks) {
         signal.throwIfAborted();
-        parts.push(await request(chunk, voice));
+        const api = await request(chunk, voice);
+        const key = [track, parts.length, api.requestKey].join('/');
+        parts.push({
+            ...api,
+            async synthesize(abort, fresh) {
+                if (clips.has(key)) return clips.get(key);
+                const blob = await api.synthesize(abort, fresh);
+                abort.throwIfAborted();
+                if (blob?.size) clips.set(key, blob);
+                return blob;
+            },
+        });
     }
+    if (parts.length === 1) return parts[0];
     return {
         ...parts[0], requestKey: digest(parts.map(p => p.requestKey)),
         async synthesize(abort, fresh) {
@@ -89,15 +102,27 @@ async function trackRequest(line, voice, request, signal) {
     };
 }
 
-export async function preparePerformance(row, prefs, resolve, request, signal) {
+// The chosen take owns the effective binding. Keep credentials/config out
+// of history; read the current connection only when requesting a new take.
+export function adoptedLine(row, take) {
+    if (!take?.provider) return row;
+    if (row.parts?.length > 1 && take.stems?.length === row.parts.length) {
+        return { ...row, voice: undefined, parts: row.parts.map((part, i) => adoptedLine(part, take.stems[i])) };
+    }
+    const { provider, voiceId, resourceId, language, speaker, model } = take;
+    return { ...row, voice: { provider, voiceId, resourceId, language, speaker },
+        ...(provider === 'fish' && model ? { fishOverride: model } : {}) };
+}
+
+export async function preparePerformance(row, prefs, resolve, request, signal, clips = new Map()) {
     const reverb = row.thought ? Math.max(0, Math.min(100, prefs?.thoughtReverb ?? 25)) : 0;
     const group = !row.voice && row.parts?.length > 1;
-    const lines = group ? row.parts.map(part => ({ ...part, fishOverride: row.fishOverride })) : [{ ...row, parts: undefined }];
+    const lines = group ? row.parts.map(part => ({ ...part, fishOverride: part.fishOverride ?? row.fishOverride })) : [{ ...row, parts: undefined }];
     const tracks = [];
     for (const line of lines) {
         const voice = line.voice || await resolve(line, signal);
         signal.throwIfAborted();
-        const api = await trackRequest(line, voice, request, signal);
+        const api = await trackRequest(line, voice, request, signal, clips, tracks.length);
         signal.throwIfAborted();
         tracks.push({ line, voice, api });
     }
@@ -122,7 +147,7 @@ export async function preparePerformance(row, prefs, resolve, request, signal) {
                 abort.throwIfAborted();
                 decoded.push(buffer);
                 stems.push({ speaker: t.voice.speaker || t.line.speaker, text: lyric(t.line.text),
-                    model: t.api.model, provider: t.api.provider, voiceId: t.voice.voiceId, blob });
+                    model: t.api.model, provider: t.api.provider, voiceId: t.voice.voiceId, resourceId: t.voice.resourceId, language: t.voice.language, blob });
             }
             api.stems = stems;
             return encodeWav(mixPerformance(decoded, reverb), abort);

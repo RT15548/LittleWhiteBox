@@ -1,12 +1,12 @@
 import { hashStableValue } from './generation-fingerprint.js';
 import { stripDrawImageSlots } from './image-marker-syntax.js';
+import { quotationSpans, quoteClosers, quoteOpeners } from '../../../shared/quotation-spans.js';
 
 const IMAGE_MARKER_REGEX = /\[(?:image|ebook-image|tavern-image)\s*:\s*[a-z0-9_-]+\]/gi;
 const SCENE_POINT_MARKER_REGEX = /【插图点\s+\d+】/g;
 const USER_SCENE_POINT_MARKER_REGEX = /【插图点\s+(\d+)】/g;
 const SENTENCE_END_REGEX = /[。！？!?…]/;
-const SENTENCE_CLOSER_REGEX = /[”’」』】）》〉〕\]})"'*_~～]/;
-const ATTRIBUTION_CLOSER_REGEX = /[”’」』】）》〉〕\]})"']/;
+const isAttributionCloser = char => quoteClosers.includes(char) || /[】）》〉〕\]})']/.test(char);
 const COMMON_PERIOD_ABBREVIATIONS = new Set([
     'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'no', 'fig',
     'inc', 'ltd', 'co', 'corp', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug',
@@ -177,7 +177,7 @@ function hasSameLineQuoteContinuation(mapped, closerEnd) {
 
     // A new quoted or Markdown-emphasized span is a separate narrative beat,
     // not an attribution such as `”她问。` that belongs to the quotation.
-    return !/[*_~“‘「『《〈（(【[]/.test(mapped[cursor].char);
+    return !quoteOpeners.includes(mapped[cursor].char) && !/[*_~《〈（(【[]/.test(mapped[cursor].char);
 }
 
 function skipHorizontalWhitespace(mapped, start) {
@@ -186,8 +186,12 @@ function skipHorizontalWhitespace(mapped, start) {
     return cursor;
 }
 
-function collectScenePoints(mapped) {
+function collectScenePoints(mapped, content) {
     const points = [];
+    // Skip the entire spoken turn, even across newlines. Keep the trailing
+    // punctuation available to the existing attribution/Markdown rules.
+    const quotes = quotationSpans(content, index => mapped[index].kept);
+    let next = 0;
     let hasContent = false;
     const addPoint = (contentOffset) => {
         const previous = mapped[contentOffset - 1];
@@ -206,6 +210,17 @@ function collectScenePoints(mapped) {
     };
 
     for (let index = 0; index < mapped.length; index += 1) {
+        const quote = quotes[next];
+        if (quote?.start === index) {
+            next++;
+            hasContent = true;
+            index = quote.end - 2;
+            while (index > quote.start && isAttributionCloser(mapped[index].char)) index--;
+            if (!isSentenceEnd(mapped, index)) {
+                index = quote.end - 1;
+                continue;
+            }
+        }
         const char = mapped[index].char;
         if (char === '\r' || char === '\n') {
             let end = index + 1;
@@ -219,8 +234,9 @@ function collectScenePoints(mapped) {
             while (end < mapped.length && isSentenceEnd(mapped, end)) end += 1;
             const punctuationEnd = end;
             let hasAttributionCloser = false;
-            while (end < mapped.length && SENTENCE_CLOSER_REGEX.test(mapped[end].char)) {
-                if (ATTRIBUTION_CLOSER_REGEX.test(mapped[end].char)) hasAttributionCloser = true;
+            while (end < mapped.length && end !== quotes[next]?.start &&
+                (isAttributionCloser(mapped[end].char) || /[*_~～]/.test(mapped[end].char))) {
+                if (isAttributionCloser(mapped[end].char)) hasAttributionCloser = true;
                 end += 1;
             }
             const pointEnd = skipHorizontalWhitespace(mapped, end);
@@ -300,7 +316,7 @@ export function createSceneSource(sourceText, options = {}) {
     mapped = trimMappedText(mapped);
 
     const content = getMappedText(mapped);
-    const internalPoints = collectScenePoints(mapped);
+    const internalPoints = collectScenePoints(mapped, content);
     return {
         sourceText: original,
         sourceHash: hashSceneSource(original),

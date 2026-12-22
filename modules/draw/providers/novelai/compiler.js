@@ -354,6 +354,7 @@ export function compile(scenePlan, generationRecipe) {
                     ? task.chars
                     : [],
                 autoLearnMode: recipe.autoLearnMode,
+                ...(recipe.generationAvatars && { generationAvatars: recipe.generationAvatars }),
             },
         };
         return { artifact, item: { request: {

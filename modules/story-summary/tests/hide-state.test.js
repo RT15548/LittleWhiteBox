@@ -2,6 +2,30 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHideStateController, countOwnedHidden } from '../hide-state.js';
 
+// Acceptance: both progress modes respect the current opening, even after reload
+// or a delayed boundary read. Cost: losing example dialogue or revealing a manual hide.
+test('opening and trailing protection coexist across progress changes and late vector reads', async () => {
+    const f = fixture({ hiddenThrough: -1, length: 12, summaryBoundary: 8, vectorBoundary: 11 });
+    f.hideManually(2);
+    await f.controller.reconcile();
+    f.state.openingFloors = 5;
+    await f.controller.reconcile({ full: false });
+    assert.deepEqual(f.visible(), [0, 1, 3, 4, 8, 9, 10, 11]);
+    const read = deferred();
+    f.readWith(() => read.promise);
+    const late = f.controller.reconcile();
+    f.state.openingFloors = 3;
+    read.resolve(11);
+    assert.equal(await late, false);
+    f.state.useVectorBoundary = false;
+    await f.controller.reconcile();
+    assert.deepEqual(f.visible(), [0, 1, 5, 6, 7, 8, 9, 10, 11]);
+    f.state.openingFloors = 20;
+    await f.controller.reconcile();
+    assert.equal(countOwnedHidden(f.chat), 0);
+    assert.equal(f.chat[2].is_system, true);
+});
+
 function deferred() {
     let resolve;
     let reject;

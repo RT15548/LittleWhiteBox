@@ -21,3 +21,6 @@ scripts/.story-summary-replay-cache/
 .playwright-cli/
 /output/
 .lwb-runtime-key.pem
+
+# Local design previews are not distributed or indexed.
+**/docs/prototypes/

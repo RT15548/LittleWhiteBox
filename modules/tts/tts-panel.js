@@ -583,6 +583,7 @@ const STYLES = `
     content:"";display:block;width:6px;height:6px;border-radius:50%;background:#cdced2;
 }
 .xb-tts-panel[data-message-id] .xb-tts-auto-dot[aria-pressed=true]::before {background:#53d997;box-shadow:0 0 5px #4fe59555}
+.xb-tts-panel[data-message-id] .xb-tts-auto-dot[data-action=prepare]::before {background:#ffcb73;box-shadow:none}
 .xb-tts-panel[data-message-id] .xb-tts-auto-dot:hover {background:#ffffff10}
 .xb-tts-panel[data-message-id] :is(.xb-tts-info,.xb-tts-loading) {display:none}
 .xb-tts-panel[data-message-id]:is([data-status=playing],[data-status=waiting]) .xb-tts-capsule {border-color:var(--success)}
@@ -786,7 +787,7 @@ function createCapsuleElement(mode) {
         capsule.append(autoReplyButton({
             getConfig: () => getConfigFn?.() || {},
             async setAuto(enabled) {
-                if (setAutoFn && getConfigFn?.()?.studio) await setAutoFn(enabled);
+                if (setAutoFn) await setAutoFn(enabled);
                 else await saveConfigFn?.({ autoSpeak: enabled });
                 updateAutoSpeakAll();
             },
@@ -900,11 +901,12 @@ function bindCommonEvents($cache, parentEl = null) {
     $cache.autoToggle?.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (!getConfigFn?.()) return;
-        const saveConfig = saveConfigFn;
+        const toggle = setAutoFn;
         // 翻转在保存队列内基于最新配置计算：连点两次若都读保存前的旧值会算出同一个
         // 结果，第二次点击的意图就丢了。
-        await saveConfig?.(current => ({ autoSpeak: current?.autoSpeak === false }));
-        if (saveConfig !== saveConfigFn) return;
+        if (toggle) await toggle();
+        else await saveConfigFn?.(current => ({ autoSpeak: current?.autoSpeak === false }));
+        if (toggle !== setAutoFn) return;
         updateAutoSpeakAll();
     });
     $cache.voiceSelect?.addEventListener('change', async (e) => {
@@ -1287,6 +1289,9 @@ function updatePanelStateCore($cache, el, state) {
         case 'waiting':
             statusText = '下一句';
             showStop = true;
+            break;
+        case 'prepared':
+            statusText = '台词已就绪';
             break;
         case 'ended':
             statusText = '完成';

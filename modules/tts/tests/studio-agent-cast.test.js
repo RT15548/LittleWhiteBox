@@ -21,11 +21,11 @@ const voice = { voiceId: 'fixture', provider: 'fish', language: 'ja' };
 
 test('one Agent request translates only when required and anchors to the public original', async t => {
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({
-        choices: [{ message: { content: JSON.stringify({ segments: [quote] }) }, finish_reason: 'stop' }],
+        choices: [{ message: { content: JSON.stringify({ segments: [{ id: 1, type: '话语', speaker: quote.speaker, translations: quote.translations }] }) }, finish_reason: 'stop' }],
     }));
     const api = { ...newConnection(), model: 'fixture', baseUrl: 'https://fixture.invalid' };
     delete api.maxTokens;
-    const [line] = await extractDialogue({ source, settings: { apiPresets: [api], retries: 0 }, characters });
+    const [, line] = await extractDialogue({ source, settings: { apiPresets: [api], retries: 0 }, characters });
     assert.equal(fetch.mock.callCount(), 1);
     const req = JSON.parse(fetch.mock.calls[0].arguments[1].body);
     assert.equal(req.max_tokens, 20000);
@@ -112,9 +112,9 @@ test('character thoughts are opt-in and never expose private reasoning or unanch
     assert.equal(row.start, '<think>等我！</think>玛丽想：“'.length);
     assert.throws(() => parse([thought], settings, '<think>等我！</think>玛丽没说话。'), /对应原文/);
     assert.equal(parse([{ ...thought, speaker: '' }], settings)[0].thought, true);
-    const messages = buildMessages([], { model: 's3-pro-free', fishAuto: true, settings });
-    assert.match(messages[0].content, /"thought":false/);
-    assert.match(messages[0].content, /"fishModel":"s3-pro-free"/);
+    const options = { model: 's3-pro-free', fishAuto: true };
+    const messages = buildMessages(readableLines('<think>私密推理</think>玛丽想：“等我！”'), { ...options, settings });
+    assert.ok(!JSON.parse(messages.at(-1).content).passage.includes('私密推理'));
 });
 
 test('Agent controls persist independently of connection selection and preserve custom token limits', async t => {

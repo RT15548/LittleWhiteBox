@@ -15,6 +15,7 @@ import { createSummaryDiagnostics } from '../summary-diagnostics.js';
 import { maintenanceRanges } from '../maintenance/ranges.js';
 import { readMaintenanceDiagnostics } from '../maintenance/diagnostics.js';
 import { getChatIdentity } from '../data/chat-identity.js';
+import { isDeliveryTool } from '../../agent-core/runtime/response-delivery.js';
 import { entry } from './helpers/story-summary-entry.js';
 import { hostSaveEntry, hostSaveVersions } from './helpers/host-save-entry.js';
 
@@ -91,7 +92,7 @@ beforeEach(() => {
     };
     host.agent = () => ({
         adapter: { chat: async request => { host.requests.push(request); return host.respond(request); } },
-        config: { provider: 'openai', model: 'fixture', maxTokens: 1000 },
+        config: { provider: 'openai-compatible', model: 'fixture', maxTokens: 1000 },
         countTokens: async () => ({ tokens: 100, source: 'test' }),
     });
     const diagnostics = createSummaryDiagnostics();
@@ -441,8 +442,8 @@ test('a manual diagnostic question can inspect missing summary history without t
         : { text: '还没有可维护的总结。' };
     await host.maintenance.chat.send(chatRequest('为什么没有维护？'));
     assert.equal(host.requests.length, 2);
-    assert.deepEqual(host.requests[0].tools.map(tool => tool.function.name), ['ReadMaintenance']);
-    const response = JSON.parse(host.requests[1].messages.find(message => message.role === 'tool').content);
+    assert.deepEqual(host.requests[0].tools.map(tool => tool.function.name).filter(name => !isDeliveryTool(name)), ['ReadMaintenance']);
+    const response = JSON.parse(host.requests[1].messages.find(message => message.tool_call_id === 'inspect').content);
     assert.equal(response.total, 0);
     assert.equal(host.writes, 0);
     assert.equal(host.maintenance.chat.snapshot().turns[0].status, 'completed');
@@ -614,7 +615,7 @@ for (const history of [{ corrupt: true }, [{ endMesId: 23, maintenance: [{ runId
             ? { text: '', toolCalls: [{ id: 'diagnose', name: 'ReadMaintenance', arguments: '{}' }] }
             : { text: '历史结构损坏，不能确认维护进度。' };
         await host.maintenance.chat.send(chatRequest('检查维护状态'));
-        const reply = JSON.parse(host.requests[1].messages.find(message => message.role === 'tool').content);
+        const reply = JSON.parse(host.requests[1].messages.find(message => message.tool_call_id === 'diagnose').content);
         assert.equal(reply.historyValid, false);
         assert.equal(reply.code, 'invalid_history');
         assert.equal(reply.total, null);

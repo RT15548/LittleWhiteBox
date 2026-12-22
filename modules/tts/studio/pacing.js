@@ -58,7 +58,7 @@ export function readingClock(chars, prefs, now, distance) {
             outside = false;
         }
         if (!wasOutside && !gap) return 0;
-        const duration = wasOutside ? settle : Math.min(gap, settle);
+        const duration = wasOutside ? settle : gap;
         return duration ? (wasOutside ? 0.22 : 1) * Math.max(0, 1 - (time - visibleAt) / duration) : 0;
     };
 }
@@ -67,9 +67,9 @@ export function readingPause(current, previous, next) {
     const prefs = current.config.studio || {};
     if (prefs.pacing === 'continuous') return null;
     if (prefs.pacing === 'manual') return previous ? () => null : null;
-    if (!previous && prefs.followViewport === false) return null;
     const source = speechSource(current.message.mes);
-    const chars = previous ? gapCharacters(source, previous, next, current.config.skipRanges) : 0;
+    const skipIntro = !previous && (prefs.mode === 'script' || prefs.includeNarration || current.config.readRangesEnabled && prefs.mode === 'local');
+    const chars = skipIntro ? 0 : gapCharacters(source, previous || { end: 0 }, next, current.config.skipRanges);
     const range = prefs.followViewport === false ? null : findRange(current.messageId, next, source);
     const clock = readingClock(chars, prefs, performance.now(), viewportDistance(range));
     return () => clock(performance.now(), viewportDistance(range));

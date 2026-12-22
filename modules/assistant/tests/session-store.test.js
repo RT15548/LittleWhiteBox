@@ -1,4 +1,5 @@
 import { currentHistorySummary } from '../app-src/state/compaction-history.js';
+import { measureContextInput, recordMainUsage } from '../app-src/runtime/context-stats.js';
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -104,6 +105,7 @@ test('session store keeps legacy default session on first restore', async () => 
         id: 'default',
         updatedAt: 1,
         historySummary: 'legacy summary',
+        modelUsage: { total: { inputTokens: 9000, cachedInputTokens: 1000, reportedInputTokens: 9000 } },
     });
     await messagesTable.put({
         sessionId: 'default',
@@ -120,10 +122,30 @@ test('session store keeps legacy default session on first restore', async () => 
 
     assert.equal(state.assistantSessionId, 'default');
     assert.equal(currentHistorySummary(state), 'legacy summary');
+    assert.equal(state.modelUsage, null, 'old mixed totals cannot be attributed to the main assistant');
     await store.persistSession();
     assert.equal(Object.hasOwn(await sessionsTable.get('default'), 'historySummary'), false);
     assert.equal(state.messages.length, 1);
     assert.equal(state.messages[0].content, 'hello');
+});
+
+// Wrong cache and budget: a reload must keep the main measurement and routing key, a new chat must get neither.
+test('the main usage and cache identity live exactly as long as the conversation', async () => {
+    await resetDb();
+    const state = createState(), store = createStore(state);
+    await store.restoreSession();
+    const providerConfig = { provider: 'openai-responses', modelId: 'id', model: 'fixture' };
+    recordMainUsage(state, { providerConfig },
+        { input_tokens: 1000, input_tokens_details: { cached_tokens: 800 } }, measureContextInput([], [], providerConfig));
+    assert.equal((await store.persistSession()).ok, true);
+    db.close(); await db.open();
+    const restored = createState(), next = createStore(restored);
+    await next.restoreSession();
+    assert.deepEqual(restored.modelUsage, state.modelUsage);
+    assert.equal(restored.assistantSessionId, state.assistantSessionId);
+    assert.equal((await next.clearSession()).ok, true);
+    assert.notEqual(restored.assistantSessionId, state.assistantSessionId);
+    assert.equal(restored.modelUsage, null);
 });
 
 // Contract: reopening restores each historical disclosure at its own position and only the

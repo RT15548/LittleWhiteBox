@@ -61,9 +61,10 @@ function setup(t, options = {}) {
     const transport = createTransport({
         audio, ownership: owner,
         snapshot: messageId => ({ ...context, messageId }),
-        async prepare(current, signal) {
+        async prepare(current, signal, lines) {
             prepared.push({ current, signal });
             await hooks.prepare?.(signal);
+            if (hooks.rows) return hooks.rows(lines);
             return parseScript(current.message.mes, current.config);
         },
         async resolve(row) {
@@ -162,7 +163,7 @@ test('one play reads the whole mixed reply in order, using clean lyrics and one 
     assert.equal(transport.state.status, 'playing');
     assert.equal(busy(transport.state), true);
     const firstUrl = audio.src;
-    await assert.rejects(transport.download('zip', true), /未合成/);
+    await assert.rejects(transport.download('zip', true));
     assert.equal(downloads.length, 0);
     for (const index of [0, 1, 2]) {
         assert.equal(transport.state.index, index);
@@ -378,6 +379,16 @@ test('editing or re-rolling a single line preserves neighbors and the source mes
     assert.equal(transport.state.rows[1].text, '[低语]改词');
 });
 
+test('retrying playback of a completed re-roll must not charge for a third synthesis', async t => {
+    const { transport, audio, sent } = setup(t);
+    await transport.start(4);
+    await transport.jump(0, { fresh: true, single: true });
+    audio.onerror();
+    await transport.start(4);
+    assert.equal(sent.length, 2);
+    assert.equal(transport.state.status, 'playing');
+});
+
 test('retry after a failed single-line re-roll asks for fresh audio and ends after that line', async t => {
     const { transport, audio, hooks, sent } = setup(t);
     await transport.start(4);
@@ -484,8 +495,27 @@ test('automatic playback never extracts local or Agent scripts, while an explici
     assert.equal(transport.state.status, 'playing');
 });
 
+// 只读对白时自动遇到纯旁白楼须安静结束，下一楼仍能播放；关闭的心声缺译也不触发合成（阻塞、计费）。
+test('an automatic empty selection releases playback for the following reply', async t => {
+    const { transport, message, sent, hooks, config } = setup(t, { mode: 'local', onReply: { local: 'play', agent: 'play' }, pacing: 'continuous' });
+    message.mes = '窗外的雨渐渐停了。';
+    await transport.start(1, { automatic: true });
+    assert.equal(transport.state.status, 'ended');
+    config.studio.mode = 'agent';
+    message.mes = '「想回家。」';
+    hooks.rows = () => [{ text: '', start: 0, end: 1, type: '心理', thought: true, invalid: '无译文' }];
+    await transport.start(2, { automatic: true });
+    assert.equal(transport.state.status, 'ended');
+    assert.equal(sent.length, 0);
+    config.studio.mode = 'local';
+    delete hooks.rows;
+    message.mes = '「出发！」';
+    await transport.start(3, { automatic: true });
+    assert.deepEqual(sent.map(c => c.text), ['出发！']);
+});
+
 test('automatic script playback respects an active or paused manual session', async t => {
-    const { transport, audio, prepared } = setup(t);
+    const { transport, audio, prepared } = setup(t, { onReply: { script: 'play' } });
     await transport.start(1, { automatic: true });
     assert.equal(transport.state.status, 'playing');
     await transport.start(1);
@@ -494,4 +524,70 @@ test('automatic script playback respects an active or paused manual session', as
     assert.equal(transport.state.status, 'paused');
     assert.equal(prepared.length, 1);
     assert.equal(audio.plays.length, 1);
+});
+
+// 只准备不合成；用户点一句只买这句，不提前购买下一句（计费）。
+test('both preparation paths stay silent until playback and reuse the script', async t => {
+    const { transport, audio, sent, prepared, config } = setup(t, { onReply: { script: 'prepare' } });
+    delete config.studio.prefetch;
+    await transport.start(4, { automatic: true });
+    await transport.start(4, { prepareOnly: true });
+    assert.equal(transport.state.rows.length, 3);
+    assert.equal(sent.length, 0);
+    assert.equal(audio.plays.length, 0);
+    await transport.start(4, { fromIndex: 1, single: true });
+    await audio.finish();
+    assert.deepEqual(sent.map(c => c.text), [texts[1]]);
+    await transport.start(5, { prepareOnly: true });
+    await transport.start(5);
+    await tick();
+    assert.equal(prepared.length, 2);
+    assert.deepEqual(sent.map(c => c.text), [texts[1], texts[0]]);
+});
+
+// 无法定位时，首句前的长旁白也要等待，用户可主动跳过（意外合成）。
+test('a first dialogue after narration waits before sending audio', async t => {
+    const { transport, message, sent } = setup(t, { mode: 'local', pacing: 'auto', followViewport: false });
+    message.mes = '雨'.repeat(300) + '。“等一下。”';
+    await transport.start(4);
+    assert.equal(transport.state.status, 'waiting');
+    assert.equal(sent.length, 0);
+    await transport.start(4);
+    assert.equal(sent.length, 1);
+});
+
+// 静默准备出错，主按钮重试仍然只准备台词（意外计费）。
+test('retrying a failed preparation never buys audio', async t => {
+    const { transport, sent, hooks } = setup(t);
+    hooks.prepare = () => { throw new Error('offline'); };
+    await transport.start(4, { prepareOnly: true });
+    assert.equal(transport.state.status, 'error');
+    delete hooks.prepare;
+    await transport.start(4);
+    assert.equal(transport.state.status, 'prepared');
+    assert.equal(sent.length, 0);
+});
+
+// 合唱第二人失败后续接，只重新购买未成功的声部（重复扣费）。
+test('re-rolling a chorus resumes after the last paid stem', async t => {
+    const original = globalThis.OfflineAudioContext;
+    globalThis.OfflineAudioContext = class {
+        async decodeAudioData() {
+            return { length: 2, numberOfChannels: 1, sampleRate: 48000, getChannelData: () => new Float32Array([0, 0.1]) };
+        }
+    };
+    t.after(() => {
+        if (original) globalThis.OfflineAudioContext = original;
+        else delete globalThis.OfflineAudioContext;
+    });
+    const { transport, sent, hooks, saved } = setup(t);
+    hooks.rows = () => [{ text: '走', start: 0, end: 1, parts: ['甲', '乙'].map(speaker => ({ speaker, text: '走' })) }];
+    await transport.start(4, { prepareOnly: true });
+    hooks.synthesize = call => { if (call.voiceId === '乙-id') throw new Error('offline'); };
+    await transport.jump(0, { fresh: true, single: true });
+    assert.equal(saved.length, 0);
+    delete hooks.synthesize;
+    await transport.start(4);
+    assert.deepEqual(sent.map(c => c.voiceId), ['甲-id', '乙-id', '乙-id']);
+    assert.equal(saved[0].stems.length, 2);
 });

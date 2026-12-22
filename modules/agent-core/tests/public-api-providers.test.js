@@ -161,7 +161,8 @@ function expectedHistory(provider, wires, round) {
                     tool_use_id: call.id, content: JSON.stringify(values[previous][index]) })) });
             } else {
                 history.push(...wire.calls.map((call, index) => ({ role: 'tool', tool_call_id: call.id,
-                    content: JSON.stringify(values[previous][index]), ...(protocol === 'openai-compatible' ? {} : { toolName: call.name }) })));
+                    // The hosted Google converter uses the name; hosted Claude pairs results by ID.
+                    content: JSON.stringify(values[previous][index]), ...(provider === 'sillytavern-google' ? { toolName: call.name } : {}) })));
             }
         }
     }

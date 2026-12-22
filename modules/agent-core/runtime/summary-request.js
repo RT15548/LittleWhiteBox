@@ -73,19 +73,24 @@ export function buildSummaryRequest(source, providerConfig, signal, instructions
     };
 }
 
-export function readSubmittedSummary(result) {
-    if (result.truncated) throw new Error('模型生成的摘要被截断');
+export function readSubmittedSummary(result, textField) {
+    const field = textField ?? 'content';
+    // Prefix summaries are plain text. The established tool path also accepts
+    // a complete, validated tool receipt from relays that omit the finish reason.
+    if (result.truncated || (textField && result.completion === 'incomplete')) throw new Error('模型生成的摘要被截断');
     const calls = result.toolCalls || [];
-    if (calls.length !== 1 || calls[0].name !== SUMMARY_TOOLS.submit) throw new Error('模型没有提交摘要');
+    const submitted = textField ? calls.length === 0 : calls.length === 1 && calls[0].name === SUMMARY_TOOLS.submit;
+    if (!submitted) throw new Error('模型没有提交摘要');
+    const value = textField ? result.text : calls[0].arguments;
     let args;
     try {
-        args = typeof calls[0].arguments === 'string' ? JSON.parse(calls[0].arguments) : calls[0].arguments;
+        args = typeof value === 'string' ? JSON.parse(value) : value;
     } catch (cause) {
         throw new Error('模型提交的摘要格式不完整', { cause });
     }
-    if (!args || typeof args !== 'object' || Array.isArray(args) || typeof args.content !== 'string'
-        || Object.keys(args).some(key => key !== 'content')) throw new Error('模型提交的摘要格式不完整');
-    const summary = args.content.trim();
+    if (!args || typeof args !== 'object' || Array.isArray(args) || typeof args[field] !== 'string'
+        || Object.keys(args).some(key => key !== field)) throw new Error('模型提交的摘要格式不完整');
+    const summary = args[field].trim();
     if (!summary) throw new Error('模型返回了空摘要');
     return summary;
 }

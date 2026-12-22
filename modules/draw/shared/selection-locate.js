@@ -1,6 +1,7 @@
 import { collectFilterRuleRanges, normalizeMessageSceneSourceText } from './scene-source.js';
 import { createDrawImageSlotRegex } from './image-marker-syntax.js';
 import { mapDisplayedSelection } from './selection-alignment.js';
+import { quotationSpans } from '../../../shared/quotation-spans.js';
 
 export const MIN_SELECTION_LENGTH = 2;
 
@@ -473,8 +474,19 @@ export function resolveSelectionInSource(sourceText, selection, filterRules) {
     const selectionStart = srcMap[match.start][0];
     const selectionEnd = srcMap[match.end - 1][1];
     if (intersectsFilter(selectionStart, selectionEnd)) return { reason: 'protected' };
-    const paragraphEnd = paragraphs.find(({ start, end }) => start <= selectionEnd && selectionEnd < end)?.end
-        ?? advanceToParagraphEnd(cleanSource, selectionEnd, excluded, inlineSpans);
+    // Keep the selected prompt unchanged. Only the placement may advance
+    // to a later paragraph if a quotation continues across a line break.
+    const paragraphAt = offset => paragraphs.find(({ start, end }) => start <= offset && offset < end)?.end
+        ?? advanceToParagraphEnd(cleanSource, offset, excluded, inlineSpans);
+    let paragraphEnd = paragraphAt(selectionEnd);
+    const quotes = quotationSpans(vis, i => intersectsFilter(...srcMap[i]));
+    for (const quote of quotes) {
+        const start = srcMap[quote.start][0], end = srcMap[quote.end - 1][1];
+        if (start >= paragraphEnd) break;
+        if (end <= paragraphEnd) continue;
+        if (intersectsFilter(start, end)) return { reason: 'protected' };
+        paragraphEnd = paragraphAt(end);
+    }
     const insertOffset = advancePastTrailingParagraphSlots(rawSource, paragraphEnd);
     if (excluded.some(([start, end]) => start < insertOffset && paragraphEnd < end)) return { reason: 'protected' };
 

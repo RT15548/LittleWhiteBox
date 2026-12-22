@@ -109,6 +109,9 @@ import { isRelationFact, parseRelationTarget } from "./data/fact-predicates.js";
 import { formatStorySummaryL2Events } from "./prompt-events.js";
 import { projectStoryCharacters } from "./prompt-characters.js";
 import { getAutoSummaryPlan } from './generate/summary-trigger.js';
+import { getOpeningFloors, getSummarySourceStart, setOpeningFloors } from './data/summary-opening.js';
+import { readSavedHeaderWithRetry } from './data/metadata-confirmation.js';
+import { savedChatWithGroupHeader } from '../../shared/common/saved-chat-reader.js';
 import { buildEventVectorText, selectMissingEventVectorPairs } from './vector/pipeline/event-vector-input.js';
 import { createHideStateController, countOwnedHidden, HIDE_OWNERSHIP_CLAIMED_KEY } from './hide-state.js';
 import { removesSuffix } from './data/source-operation.js';
@@ -321,6 +324,7 @@ export function getStorySummaryChatState() {
         hasChat,
         chatId: context?.chatId || null,
         chatIdentity: getChatIdentity(context),
+        openingFloors: getOpeningFloors(context?.chatMetadata),
         globalEnabled,
         chatEnabled,
         effectiveEnabled,
@@ -398,6 +402,56 @@ export async function setStorySummaryEnabledForCurrentChat(enabled) {
     }
 
     return getStorySummaryChatState();
+}
+
+async function changeOpeningFloors(identity, count) {
+    const context = getContext();
+    const { chatId, chatMetadata } = context;
+    if (!chatId || identity !== getChatIdentity(context)) return;
+    if (chatSummaryStateChanging || isSummaryGenerating()) throw new Error('summary_busy');
+    const previous = getOpeningFloors(chatMetadata);
+    if (count === previous) return;
+    assertMemoryWritable(chatId);
+    const read = savedChatWithGroupHeader(context, context.getRequestHeaders);
+    const ownsChat = () => {
+        const current = getContext();
+        return current.chatMetadata === chatMetadata && current.chatId === chatId;
+    };
+    let restore = previous;
+    let unconfirmed;
+    setOpeningFloors(chatMetadata, count);
+    chatSummaryStateChanging = true;
+    try {
+        cancelRecallAndClearPrompt('evidence-visibility-changed');
+        // ST 1.14 saves group metadata separately from the messages. For groups
+        // let normal reconciliation persist changed message flags after confirmation.
+        if (context.groupId == null) await applyHideState({ persist: false });
+        if (!ownsChat()) throw new Error('summary_chat_changed_before_save');
+        assertMemoryWritable(chatId);
+        // The host can lose the response after writing, or return normally on failure.
+        let saveError;
+        try { await saveChatSummaryState(context); }
+        catch (error) { saveError = error; }
+        const header = await readSavedHeaderWithRetry(read);
+        restore = getOpeningFloors(header.chat_metadata);
+        if (restore !== count) throw new Error('metadata_not_saved', { cause: saveError });
+    } catch (error) {
+        if (error.uncertain) {
+            unconfirmed = error;
+        } else {
+            setOpeningFloors(chatMetadata, restore);
+            if (ownsChat()) {
+                cancelRecallAndClearPrompt('evidence-visibility-changed');
+                await applyHideState({ persist: false });
+            }
+            throw error;
+        }
+    } finally {
+        chatSummaryStateChanging = false;
+    }
+    if (ownsChat() && context.groupId != null) await applyHideState({ persist: !unconfirmed });
+    if (ownsChat()) await sendFrameBaseData(getPublishedSummaryStore(), context.chat.length);
+    if (unconfirmed) throw unconfirmed;
 }
 
 function compactRecallRuntimeStatsForLog(statsList = getRecallRuntimeStats()) {
@@ -2500,7 +2554,8 @@ function setHideUiSettings(patch = {}) {
 
 async function sendFrameBaseData(store, totalFloors) {
     const ui = getHideUiSettings();
-    const hiddenCount = countOwnedHidden(getContext().chat);
+    const { chat, chatMetadata } = getContext();
+    const hiddenCount = countOwnedHidden(chat);
 
     const lastSummarized = store?.lastSummarizedMesId ?? -1;
     const rollbackTargetEndMesId = getRollbackOnceTargetEndMesId(store);
@@ -2510,7 +2565,8 @@ async function sendFrameBaseData(store, totalFloors) {
             totalFloors,
             summarizedUpTo: lastSummarized + 1,
             eventsCount: store?.json?.events?.length || 0,
-            pendingFloors: totalFloors - lastSummarized - 1,
+            pendingFloors: Math.max(0, totalFloors - getSummarySourceStart(lastSummarized, chatMetadata)),
+            rollbackWarning: lastSummarized === totalFloors,
             hiddenCount,
         },
         hideSummarized: ui.hideSummarized,
@@ -3070,6 +3126,7 @@ const hideState = createHideStateController({
             summaryBoundary: store?.lastSummarizedMesId ?? -1,
             useVectorBoundary: !!getVectorConfig()?.enabled && ui.useVectorBoundary,
             keepVisibleCount: ui.keepVisibleCount,
+            openingFloors: getOpeningFloors(context.chatMetadata),
         };
     },
     readVectorBoundary: async chatId => Math.min((await getMeta(chatId)).lastChunkFloor,
@@ -3243,12 +3300,12 @@ function clearHideState(options) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 async function maybeAutoRunSummary(reason) {
-    const { chatId, chat } = getContext();
+    const { chatId, chat, chatMetadata } = getContext();
     if (!chatId || !Array.isArray(chat)) return;
     if (!isStorySummaryEnabledForCurrentChat()) return;
     if (isSummaryGenerating()) return;
     const initiallyTriggered = getAutoSummaryPlan(chat, getPublishedSummaryStore()?.lastSummarizedMesId ?? -1,
-        getSummaryPanelConfig().trigger || {}, reason).triggered;
+        getSummaryPanelConfig().trigger || {}, reason, chatMetadata).triggered;
     if (!initiallyTriggered) return;
     if (['saving', 'unconfirmed'].includes(getMemoryCommitState())) {
         await waitForMemoryCommit();
@@ -3263,7 +3320,8 @@ async function maybeAutoRunSummary(reason) {
 
     const store = getSummaryStore();
     const lastSummarized = store?.lastSummarizedMesId ?? -1;
-    const { target, triggered } = getAutoSummaryPlan(getContext().chat, lastSummarized, trig, reason);
+    const current = getContext();
+    const { target, triggered } = getAutoSummaryPlan(current.chat, lastSummarized, trig, reason, current.chatMetadata);
     if (!triggered) return;
 
     await autoRunSummaryWithRetry(target, { trigger: trig });
@@ -3441,6 +3499,20 @@ async function handleFrameMessage(event) {
         case "SETTINGS_CLOSED":
             removeBackupManagerModal();
             break;
+
+        case 'SET_OPENING_FLOORS': {
+            try {
+                await changeOpeningFloors(data.identity, data.count);
+            } catch (error) {
+                const copy = SUMMARY_FEEDBACK_COPY.summaryControls;
+                const message = error.uncertain ? copy.openingSaveUnconfirmed : copy.openingSaveFailed;
+                xbLog.warn(MODULE_ID, message, error);
+                postToFrame({ type: 'OPENING_FLOORS_ERROR', identity: data.identity, message });
+            } finally {
+                notifyStorySummaryChatState();
+            }
+            break;
+        }
 
         case "SET_CURRENT_CHAT_ENABLED": {
             try {

@@ -26,13 +26,8 @@ export const entries = {
     'runtime/draw-settings': 'modules/draw/shared/settings-page.js',
 };
 
-// These are design/asset-authoring pages, not plugin pages. They still receive lint.
-const developmentPages = new Set([
-    'modules/xiaobai-os/docs/prototypes/xiaobai-space-2d.html',
-]);
 export function discoverPages(directory) {
     return collectSourceFiles(directory, new Set(['.html']))
-        .map(file => path.relative(directory, file).split(path.sep).join('/'))
-        .filter(file => !developmentPages.has(file));
+        .map(file => path.relative(directory, file).split(path.sep).join('/'));
 }
 export const pages = discoverPages(root);

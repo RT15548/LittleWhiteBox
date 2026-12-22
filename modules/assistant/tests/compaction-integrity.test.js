@@ -208,7 +208,7 @@ test('a parallel batch above the raw cap is archived whole even below the trigge
     assert.equal(h.requests.length, count);
 });
 
-// Lost usage: invalidate the old input only on commit, never discard paid summary usage.
+// Wrong main usage: invalidate the old input only on commit, never include summary receipts.
 test('a checkpoint only replaces the prior context measurement when it commits', async () => {
     for (const ok of [true, false]) {
         const h = harness({ saveResult: { ok, error: 'quota' },
@@ -218,7 +218,7 @@ test('a checkpoint only replaces the prior context measurement when it commits',
         else await assert.rejects(h.run(), error => error.compactionReported === true);
         assert.equal(h.saved.at(-1).modelUsage.last, undefined);
         assert.equal(h.state.modelUsage.last?.inputTokens, ok ? undefined : 9000);
-        assert.equal(h.state.modelUsage.total.inputTokens, 9000 + h.requests.length * 300);
+        assert.equal(h.state.modelUsage.total.inputTokens, 9000);
     }
 });
 

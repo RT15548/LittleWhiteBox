@@ -142,7 +142,7 @@ test('generation timing is independent of pacing, radio shares ambience and chor
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         toggle() { this.state.enabled = !this.state.enabled; listeners.forEach(fn => fn()); },
     };
-    const config = { studio: { pacing: 'manual' } };
+    const config = { studio: { pacing: 'manual', prefetch: true } };
     const view = createPlayerView({
         transport, ambience, getConfig: () => config, provider: () => 'fish',
         preferences(patch) { Object.assign(config.studio, patch); view.refresh(); },
@@ -218,7 +218,7 @@ test('reply switch, per-line sound editor, and radio preserve the host composer 
         open: (...args) => actions.push(['sound', ...args]),
     };
     const view = createPlayerView({
-        getConfig: () => config, setAuto(value) { config.autoSpeak = value; view.refresh(); },
+        getConfig: () => config, setAuto(value) { config.studio.onReply = { agent: value ? 'play' : 'manual' }; view.refresh(); },
         settings: { open: page => actions.push(['settings', page]) }, provider: () => 'fish', transport, ambience,
     });
     cleanup(view);

@@ -175,7 +175,7 @@ export async function selectL1Evidence(parents, data, options = {}) {
     for (const [floor, chunks] of data.chunksByFloor) {
         await checkpoint();
         if (floor >= (options.blockedFromFloor ?? Infinity) || blockedFloors.has(floor)) continue;
-        if (Number.isInteger(options.hiddenThrough) && floor > options.hiddenThrough) continue;
+        if (floor < (options.hiddenFrom ?? 0) || (Number.isInteger(options.hiddenThrough) && floor > options.hiddenThrough)) continue;
         if (!sourceFloors.has(floor) && !ranges.some(range => floor >= range.start && floor <= range.end)) continue;
         const rows = [];
         for (const chunk of chunks) {

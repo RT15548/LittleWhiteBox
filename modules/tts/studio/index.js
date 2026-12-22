@@ -3,13 +3,13 @@ import { createSettings } from './settings.js';
 import { createPlayerView } from './player.js';
 import { makeRequest, modelFor, selectedEngine } from './engine.js';
 import { parseScript, speechSource, sourceKey } from './script.js';
-import { splitParagraph } from './segments.js';
+import { selectionKey } from './timeline.js';
 import { notify } from './ui.js';
 import { createAmbience } from './ambience.js';
 import { createInline } from './inline.js';
 import { getAvatar, getCharacters, learnNames, resolveVoice } from './voices/index.js';
 import { extractDialogue } from './agent/index.js';
-import { readingMode } from '../tts-config.js';
+import { readingMode, replyAction, withReplyAction } from '../tts-config.js';
 import * as recordings from './recordings/index.js';
 import * as drafts from './drafts.js';
 
@@ -19,9 +19,13 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
     let view;
     const pending = new Map();
     const seen = new Set();
-    const setAuto = enabled => save(c => ({ autoSpeak: !!enabled, studio: { ...c.studio, autoAfterReply: !!enabled } }));
+    function setReply(action) {
+        const mode = readingMode(getConfig().studio);
+        return save(c => ({ studio: withReplyAction(c.studio, action, mode) }));
+    }
+    const setAuto = enabled => setReply((enabled ?? (replyAction(getConfig().studio) === 'manual')) ? 'play' : 'manual');
     function afterReply(id) {
-        if (!getConfig()?.autoSpeak) return;
+        if (replyAction(getConfig()?.studio) === 'manual') return;
         const current = snapshot(id);
         if (!current) return;
         const key = sourceKey(current);
@@ -32,7 +36,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
         return drain();
     }
     function drain() {
-        if (!getConfig()?.autoSpeak || busy(transport.state)) return;
+        if (replyAction(getConfig()?.studio) === 'manual' || busy(transport.state) || transport.state?.status === 'error') return;
         for (const [id, key] of pending) {
             pending.delete(id);
             const current = snapshot(id);
@@ -41,25 +45,28 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
     }
     const latest = () => (getContext().chat || []).findLastIndex(m => m && !m.is_user && !m.is_system);
     function snapshot(messageId) {
-        const { chatId, characterId, groupId, chat } = getContext();
+        const { chatId, characterId, characters, groupId, chat } = getContext();
         const message = chat?.[messageId];
         if (!getConfig() || message?.is_user || message?.is_system || typeof message?.mes !== 'string') return null;
-        return { messageId, message, characterId, groupId, chatId, config: getConfig() };
+        return { messageId, message, characterId, characters, groupId, chatId, chat, config: getConfig() };
     }
     async function save(patch) {
         const previous = getConfig();
         if (!await saveConfig(patch)) throw new Error('设置保存失败，请检查酒馆连接');
         transport.invalidate();
         const next = getConfig();
-        if (!next.autoSpeak) pending.clear();
+        const replyChanged = previous.studio?.mode !== next.studio?.mode || replyAction(previous.studio) !== replyAction(next.studio);
+        if (replyChanged) pending.clear();
         if (['pacing', 'readingSpeed', 'readingDelay', 'followViewport'].some(k => previous.studio?.[k] !== next.studio?.[k])) {
             await transport.updatePacing();
         }
-        if (previous.studio?.mode !== next.studio?.mode || previous.autoSpeak !== next.autoSpeak ||
+        if (replyChanged ||
             previous.showFloorButton !== next.showFloorButton || previous.showFloatingButton !== next.showFloatingButton) {
             changed(previous);
         }
-        if (previous.studio?.inline !== next.studio?.inline || previous.showFloorButton !== next.showFloorButton || drafts.playbackKey('', previous) !== drafts.playbackKey('', next)) {
+        if (previous.studio?.inline !== next.studio?.inline || previous.showFloorButton !== next.showFloorButton ||
+            selectionKey(previous.studio) !== selectionKey(next.studio) ||
+            drafts.playbackKey('', previous) !== drafts.playbackKey('', next)) {
             view.history.refresh();
         }
         view.refresh();
@@ -69,20 +76,26 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
     }
     const preferences = patch => save(c => ({ studio: { ...c.studio, ...patch } }));
     const saveChild = (child, value) => preferences({ [child]: value });
-    async function prepare({ message, config }, signal, retryLines) {
+    async function prepare({ message, config }, signal, target, coverage) {
         const prefs = config.studio || {};
         if (readingMode(prefs) !== 'agent') return parseScript(message.mes, config, characters());
         try {
-            return await extractDialogue({
+            const rows = await extractDialogue({
                 source: speechSource(message.mes), provider: provider(), model: modelFor(provider(), config),
-                fishModel: modelFor('fish', config), fishAuto: prefs.fishAuto, settings: { ...prefs.agent, ...await ambience.context() }, retryLines,
+                fishModel: modelFor('fish', config), fishAuto: prefs.fishAuto, settings: { ...prefs.agent, ...await ambience.context() }, target,
                 recentCast: characters().filter(c => c.temporary).map(c => ({ speaker: c.name, aliases: c.aliases, voiceHint: c.voiceHint })),
                 learnNames: entries => learnNames({ getConfig, getContext, signal, save: next => saveChild('voices', next) }, entries),
-                includeNarration: !!prefs.includeNarration, skipRanges: config.skipRanges, signal, characters: characters(),
+                skipRanges: config.skipRanges, signal, characters: characters(),
+                onCompletion: count => notify('正在补充 ' + count + ' 处台词…'),
             });
+            signal.throwIfAborted();
+            if (coverage) Object.assign(coverage, { narration: true, thought: true });
+            return rows;
         } catch (error) {
             signal.throwIfAborted();
-            if (retryLines || !prefs.fallback || error.name === 'AbortError') throw error;
+            if (target || !coverage || !prefs.fallback || error.name === 'AbortError') throw error;
+            coverage.localFallback = true;
+            coverage.thought = false;
             notify('智能拉取失败，改用本地规则 · ' + error.message, true);
             return parseScript(message.mes, { ...config, readRangesEnabled: false, studio: { ...prefs, mode: 'local' } }, characters());
         }
@@ -98,8 +111,11 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
         if (state && !state.detached) inline.sync(state.messageId, state.rows, state.draftId, state);
     }
     const transport = createTransport({
-        snapshot, prepare: async (...args) => (await prepare(...args)).flatMap(splitParagraph),
+        snapshot, prepare,
         ownership, recordings, drafts, notify, resolve, request, ambience,
+        onManualStart(id, key) {
+            if (pending.get(id) === key) pending.delete(id);
+        },
         render(state, progress) {
             panel(state.messageId, {
                 status: state.status === 'extracting' ? 'sending' : state.status,
@@ -109,7 +125,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
             view?.refresh(state, progress);
             if (!progress) {
                 mark(state);
-                if (state.status === 'ended' || state.status === 'error') queueMicrotask(() => { drain()?.catch(e => notify(e.message, true)); });
+                if (state.status === 'ended' || state.status === 'prepared') queueMicrotask(() => { drain()?.catch(e => notify(e.message, true)); });
                 if (state.status === 'idle' && !state.detached) pending.clear();
             }
         },
@@ -117,7 +133,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
     const source = () => speechSource(snapshot(transport.state?.messageId ?? latest())?.message.mes || '');
     const inline = createInline({ snapshot, getConfig, transport, edit: (...args) => view.edit(...args) });
     const avatar = (speaker, roleId, language) => getAvatar(getConfig(), { roleId, speaker, language }, getContext());
-    const ctx = { setAuto, base, getConfig, getContext, avatar, inline, ambience, provider, native, characters, latest, snapshot, source, save, saveChild, preferences, transport, advanced };
+    const ctx = { setAuto, setReply, base, getConfig, getContext, avatar, inline, ambience, provider, native, characters, latest, snapshot, source, save, saveChild, preferences, transport, advanced };
     const settings = createSettings({ ...ctx, clearHistory: () => { view.history.clear(); inline.clear(); } });
     view = createPlayerView({ ...ctx, settings });
     return {
@@ -131,7 +147,7 @@ export function createStudio({ native, getConfig, getContext, saveConfig, owners
             }
             view.history.sync(id);
         },
-        refresh() { transport.invalidate(); view.refresh(); view.history.refresh(); mark(transport.state); },
+        refresh() { if (replyAction(getConfig()?.studio) === 'manual') pending.clear(); transport.invalidate(); view.refresh(); view.history.refresh(); mark(transport.state); },
         reset() { pending.clear(); seen.clear(); settings.close(); transport.stop(true); transport.stopPreview(); ambience.reset(); inline.clear(); view.history.clear(); view.refresh(); },
         dispose() { pending.clear(); seen.clear(); settings.close(); transport.dispose(); inline.clear(); ambience.dispose(); view.dispose(); },
     };

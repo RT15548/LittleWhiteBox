@@ -4,9 +4,9 @@ import { characterLibraryFromSettings, selectEnabledCharacters } from './charact
 
 // Keep UI, persistence and imports on the complete library. Only the
 // generation snapshot is scoped; the browser owns the current chat context.
-export function currentCharacterLibrary(settings) {
+export function currentCharacterLibrary(settings, avatars = settings?.generationAvatars) {
     const scoped = settings?.characterTags?.some(c => c?.cardAvatar);
-    return characterLibraryFromSettings(settings, scoped ? activeCards(getContext()) : undefined);
+    return characterLibraryFromSettings(settings, avatars ?? (scoped ? activeCards(getContext()) : undefined));
 }
 
 export function currentCharacterSettings(settings) {

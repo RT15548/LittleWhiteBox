@@ -1,5 +1,5 @@
 import { findRange } from './anchor.js';
-import { speechSource } from './script.js';
+import { draftSource } from './script.js';
 import { guard } from './ui.js';
 
 // Markers live only in the render tree. The empty host adds no characters
@@ -55,15 +55,15 @@ export function createInline({ snapshot, getConfig, transport, edit }) {
         const message = snapshot(id)?.message;
         const target = document.querySelector('.mes[mesid="' + id + '"] .mes_text');
         if (!rows?.length || !message || !target || config.studio?.inline === false ||
-            config.studio?.mode === 'legacy' || !config.showFloorButton) return remove(id);
+            config.studio?.mode === 'legacy') return remove(id);
         let entry = floors.get(id);
         if (entry?.rows !== rows || entry.raw !== message.mes || entry.target !== target ||
             entry.items.some(item => !target.contains(item.host))) {
             remove(id);
-            const source = speechSource(message.mes);
-            const index = {};
+            const source = state?.sourceText ?? draftSource(message.mes, state?.breaks);
+            const index = { afterQuote: true };
             const positions = rows.map(row => !row.invalid && findRange(id, row, source, index));
-            const play = guard(i => transport.start(id, { fromIndex: i, single: !!getConfig().studio?.inlineSingle, expectedDraft }));
+            const play = guard(i => transport.start(id, { fromIndex: i, single: getConfig().studio?.inlineSingle !== false, expectedDraft }));
             const change = guard(async i => {
                 const live = await transport.start(id, { review: true, expectedDraft });
                 if (live && live === transport.state) await edit(live, i);
@@ -74,11 +74,6 @@ export function createInline({ snapshot, getConfig, transport, edit }) {
                 const range = positions[i];
                 if (!range?.insertNode || range.endContainer.parentElement?.closest('button,a,textarea,[contenteditable=true]')) continue;
                 const item = marker(i, play, change);
-                const { endContainer: end, endOffset } = range;
-                if (end.nodeType === 3) {
-                    const close = end.data.slice(endOffset).match(/^[”’」』》〉】"']+/u);
-                    if (close) range.setEnd(end, endOffset + close[0].length);
-                }
                 range.collapse(false);
                 range.insertNode(item.host);
                 entry.items.push(item);

@@ -567,7 +567,7 @@ export function createEbookAgentRunner(deps = {}) {
         const runBook = { ...state.book };
         const runBookId = runBook.id;
         const turn = {};
-        const onDelegateUsage = usage => recordModelUsage(state, turn, usage, { auxiliary: true });
+        const onDelegateUsage = (usage, providerConfig) => recordModelUsage(state, turn, usage, { auxiliary: true, providerConfig });
         await persistConversation?.(runBookId);
 
         const providerConfig = getActiveProviderConfig();
@@ -728,7 +728,7 @@ export function createEbookAgentRunner(deps = {}) {
                         usesFinalAnswerReminder: !!requestTask.finalAnswerReminderText,
                         messageCount: Array.isArray(requestTask.messages) ? requestTask.messages.length : 0,
                     });
-                    result = await chatWithUsage(adapter, requestTask, usage => recordModelUsage(state, turn, usage));
+                    result = await chatWithUsage(adapter, requestTask, usage => recordModelUsage(state, turn, usage, { providerConfig }));
                     console.info('[Ebook][ModelRequest] round:result', {
                         round,
                         provider: String(providerConfig?.provider || ''),

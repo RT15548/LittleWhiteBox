@@ -1,5 +1,5 @@
 import { DRAW_RUNS_ENDPOINT } from './draw-run-coordinator.js';
-import { createImageBackendJobsClient, hasDrawWorkCancellationCapability, REQUIRED_IMAGE_JOBS_PLUGIN_VERSION } from './backend-image-jobs.js';
+import { createImageBackendJobsClient, hasDrawWorkCancellationCapability } from './backend-image-jobs.js';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
@@ -10,7 +10,6 @@ export const DRAW_RUN_PLANNER_RETRY_CAPABILITY = 'draw-run-planner-retry-v1';
 // 增量能力：后台规划接受“多条消息 / system、assistant 角色”的请求结构。
 // 缺少它的旧插件只认“单条 user 消息”，所以只有默认形状才能发给旧插件。
 export const DRAW_RUN_PLANNER_LAYOUT_CAPABILITY = 'draw-run-planner-layout-v1';
-export const REQUIRED_DRAW_RUN_PLUGIN_VERSION = REQUIRED_IMAGE_JOBS_PLUGIN_VERSION;
 
 export function hasDrawRunsCapability(status) {
     return status?.ready === true

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseHTML } from 'linkedom';
 import { normalizeAgentConfig } from '../../agent-core/config.js';
+import { MODEL_COPY } from '../../agent-core/models.js';
 import { bindDeliveryPanel } from '../plugins/delivery/panel.js';
 import { DEFAULT_REQUIREMENTS } from '../plugins/delivery/protocol.js';
 import { bindSettingsMenu } from '../app-src/ui/settings-menu.js';
@@ -92,7 +93,7 @@ test('compression can open management, pin a smaller model, then resume followin
     panel.refresh();
     const select = get('#xb-assistant-compaction-api');
     select.click();
-    doc.querySelector('dialog > button').click();
+    [...doc.querySelectorAll('dialog button')].find(button => button.textContent === MODEL_COPY.manage).click();
     assert.deepEqual(changes, []);
     get('#xb-assistant-api-close').click();
     select.click();
