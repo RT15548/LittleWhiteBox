@@ -13,6 +13,7 @@ import { directCharacterRoster } from './planning-input.js';
 import { captureReferenceSettings, holdReferenceSnapshot, withHeldReferences } from './reference-snapshot.js';
 import { prepareNovelReferenceBackend } from '../novelai/character-reference-backend.js';
 import { loadSharedDrawSettings } from '../../shared/draw-settings.js';
+import { currentCharacterSettings } from '../../shared/character-library-runtime.js';
 import { getActiveParamsPreset, PROVIDERS } from './settings-model.js';
 import { getSettings, loadSettings } from './settings.js';
 import { createMultimodalFrontendTransport } from './frontend-transport.js';
@@ -26,7 +27,7 @@ export function createMultimodalPublicGeneration(provider, jobs = client, plan =
         prepareReferences: signal => prepareNovelReferenceBackend(getRequestHeaders, signal) });
     return { ...adapter, async generate(request, settings, options = {}) {
         options.signal?.throwIfAborted();
-        const shared = await loadSharedDrawSettings();
+        const shared = currentCharacterSettings(await loadSharedDrawSettings());
         const presentCharacters = options.presentCharacters ?? directCharacterRoster(request, shared);
         const captured = settings.characterReferences ? settings : captureReferenceSettings(provider, settings, shared, presentCharacters);
         return withHeldReferences(captured, config => adapter.generate(request, config, { ...options, presentCharacters }));
@@ -41,7 +42,7 @@ export function captureMultimodalGeneration(execution, input, resolveScene = res
 async function prepareSnapshot(execution, input, resolveScene, provider) {
     const { apiBaseUrl, apiKey, timeout, sendMode, authMode, imageApi, responsesModel, overrideSize, promptPresets, selectedPromptPresetId } = execution;
     const { styleReferenceEnabled, styleReferenceFiles, ...paramsPreset } = getActiveParamsPreset(execution);
-    const [{ providerConfig: sceneConfig }, shared] = await Promise.all([resolveScene({ timeout }), loadSharedDrawSettings()]);
+    const [{ providerConfig: sceneConfig }, shared] = await Promise.all([resolveScene({ timeout }), loadSharedDrawSettings().then(currentCharacterSettings)]);
     const presentCharacters = directCharacterRoster(input, shared);
     const captured = captureReferenceSettings(provider, execution, shared, presentCharacters);
     // Cache the actual portrait attached to each form, independently of local IDs.

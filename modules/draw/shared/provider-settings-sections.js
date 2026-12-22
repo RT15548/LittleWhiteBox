@@ -204,6 +204,8 @@ export function createProviderSettingsSections({
         characterListAutofit = installTextareaAutofit(list);
         characterLibraryUi = createCharacterLibraryUi({
             document: doc,
+            listHostCharacters: groupPresetRuntime.listHostCharacters,
+            getActiveAvatars: groupPresetRuntime.getActiveCharacterAvatars,
             listElement: list,
             toolbarElement: toolbar,
             searchInput: querySettings('#sd-char-search'),

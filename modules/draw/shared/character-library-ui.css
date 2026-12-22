@@ -276,3 +276,11 @@ body.lwb-cl-is-dragging, body.lwb-cl-is-dragging * { cursor: grabbing !important
 .lwb-cl-group-body > .sd-char-card + .sd-char-card { margin-top: 4px; }
 .lwb-cl-group-body > .sd-char-card[open] { background: var(--ct-open); border-color: var(--border-focus, var(--border)); }
 .lwb-cl-group-body > .sd-char-card[open] .sd-char-form { background: var(--ct-form); }
+.lwb-cl-card-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    margin-block: 8px;
+    font-size: 13px;
+}
+.lwb-cl-card-scope { max-width: 100%; min-width: 0; width: 100%; }

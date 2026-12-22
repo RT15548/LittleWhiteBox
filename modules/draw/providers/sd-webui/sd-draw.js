@@ -38,7 +38,8 @@ import {
 import { normalizeMaxImagesOverride, resolveEffectiveMaxImages } from "../../shared/max-images-override.js";
 import { getDrawAgentDiagnosticHistory } from "../../shared/draw-agent.js";
 import { createLlmRecordsView } from "../../shared/llm-records-view.js";
-import { characterLibraryFromSettings, selectEnabledCharacters } from "../../shared/character-library.js";
+import { selectEnabledCharacters } from "../../shared/character-library.js";
+import { currentCharacterLibrary } from "../../shared/character-library-runtime.js";
 import { attachDrawAgentSettingsSurface } from "../../shared/agent-settings-surface.js";
 import { createSerialImageRequestQueue } from "../../shared/serial-image-request-queue.js";
 import { runSequentialImageBatch } from '../../shared/sequential-image-batch.js';
@@ -644,7 +645,7 @@ export function getEffectiveParams(settings = getSettings(), overrides = {}) {
 
 export function createSdGenerationRecipe({
     settings = getSettings(),
-    characterLibrary = characterLibraryFromSettings(getSharedDrawSettings()),
+    characterLibrary = currentCharacterLibrary(getSharedDrawSettings()),
     paramsOverride = {},
     promptOverride = '',
     negativePromptOverride = '',
@@ -2467,7 +2468,7 @@ async function buildSdScenePlannerOptions({
     const sceneSource = selected ? selected.fullSource : createSceneSource(sourceText, { filterRules });
     if (!sceneSource.content) throw new Error('消息内容为空（可能被过滤规则清空）');
 
-    const presentCharacters = detectPresentCharacters(sceneSource.content, characterLibraryFromSettings(sharedDrawSettings));
+    const presentCharacters = detectPresentCharacters(sceneSource.content, currentCharacterLibrary(sharedDrawSettings));
     let worldbookEntries = null;
 
     if (useWorldbook && sharedDrawSettings.worldbooks?.enabled && sharedDrawSettings.worldbooks.uploadedBooks?.length) {
@@ -3009,7 +3010,7 @@ export async function generateImagesFromText(options = {}) {
     let successCount = 0;
     const generationRecipe = createSdGenerationRecipe({
         settings: sdSettings,
-        characterLibrary: characterLibraryFromSettings(sharedDrawSettings),
+        characterLibrary: currentCharacterLibrary(sharedDrawSettings),
         paramsOverride: options.paramsOverride || {},
         promptOverride: options.promptOverride || '',
         negativePromptOverride: options.negativePromptOverride || '',
@@ -3113,7 +3114,7 @@ async function runPreparedSdSlots(input) {
 
         const recipe = createSdGenerationRecipe({
             settings,
-            characterLibrary: characterLibraryFromSettings(getSharedDrawSettings()),
+            characterLibrary: currentCharacterLibrary(getSharedDrawSettings()),
             paramsOverride: input.paramsOverride || {},
             promptOverride: input.promptOverride || '',
             negativePromptOverride: input.negativePromptOverride || '',
@@ -3191,7 +3192,7 @@ export async function generateAndInsertImages({
                 },
                 createGenerationRecipe: () => createSdGenerationRecipe({
                     settings: sdSettings,
-                    characterLibrary: characterLibraryFromSettings(sharedSettingsSnapshot),
+                    characterLibrary: currentCharacterLibrary(sharedSettingsSnapshot),
                     paramsOverride,
                     promptOverride,
                     negativePromptOverride,

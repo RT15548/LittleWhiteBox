@@ -11,6 +11,6 @@ export { playbackPreferences };
 export const changeVoiceNotice = (config, speaker) => defaultVoiceNotice(config.volc, speaker);
 export const voicePatch = defaultSpeaker => ({ volc: { defaultSpeaker } });
 export { speedPatch } from './config.js';
-export const setLiveSpeed = (player, rate) => player.setPlaybackRate(rate);
+export { setLiveSpeed } from './speed.js';
 
 export { normalizeEmotion } from './emotion.js';

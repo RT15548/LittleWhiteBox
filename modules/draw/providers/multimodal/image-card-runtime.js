@@ -16,6 +16,7 @@ import { imageFilePrefix } from '../../shared/image-autosave.js';
 import { IMAGE_SAVE_COPY } from '../../shared/image-save-core.js';
 import { DRAW_SLOT_COPY, hasPreviewImage } from '../../shared/image-record.js';
 import { getSharedDrawSettings } from '../../shared/draw-settings.js';
+import { currentCharacterSettings } from '../../shared/character-library-runtime.js';
 import { findEnabledCharacterForm } from '../../shared/character-selection.js';
 import { createPromptRecipe, selectCharacterPortraits } from './compiler.js';
 import { redrawPlannerInput } from './planning-input.js';
@@ -27,7 +28,7 @@ import {
 } from '../../shared/draw-common.js';
 
 function editedPrompt(provider, scene, characterPrompts) {
-    const shared = getSharedDrawSettings();
+    const shared = currentCharacterSettings(getSharedDrawSettings());
     const settings = captureReferenceSettings(provider, getSettings(provider), shared);
     const recipe = createPromptRecipe(settings);
     const bindings = new Map(recipe.characterReferences?.map(ref => [ref.id, ref]));

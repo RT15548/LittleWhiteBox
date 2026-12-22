@@ -2,7 +2,7 @@
 // 只依赖同目录纯模块；NovelAI iframe 会动态 import 本文件，不能依赖酒馆宿主模块。
 // 库对象为 { characters: [], groups: [] }；所有函数返回新对象，不修改入参。
 // 启用采用嵌套模型：分组有自己的开关（groups[].enabled，缺省=开，只在关闭时才写 enabled:false），角色有自己的 enabled；
-// 角色实际是否参与出图（“有效启用”）= 所在分组是开的 且 角色自己 enabled !== false。未分组没有开关，始终视为开。
+// 分组和角色开关同时开启才参与出图。绑定卡片时还要匹配当前聊天，本卡角色优先于未绑定的同名角色。
 // 分组开关与角色自己的状态互不改写：关掉分组再打开，组内每个角色保持关闭前的样子。
 // 上锁（locked）是本机状态：角色与分组都可以上锁，导入按 id 或名字命中替换时默认保护上锁角色；
 // 键只在为 true 时才写，不进入导出文件，也不读取导入文件。角色“有效上锁”= 自己上锁 或 所在分组上锁。
@@ -15,6 +15,7 @@
 // 排序的唯一事实来源是 characters 数组顺序；groupId 缺省（空）表示“未分组”。
 
 import { CHARACTER_LOCK_COPY as LOCK_COPY } from './character-lock-copy.js';
+import { inCardScope } from './character-card-scope.js';
 import { applyLocalNamedTagEnabled, normalizeNamedTagList, stripNamedTagEnabled } from './named-tag-items.js';
 import { characterReference, setCharacterReference } from './character-reference.js';
 import {
@@ -112,6 +113,7 @@ function stripLocked(item) {
 function stripLocalEnabled(character) {
     const rest = { ...character };
     delete rest.enabled;
+    delete rest.cardAvatar;
     delete rest.formDisabled;
     setCharacterReference(rest, null);
     return {
@@ -132,6 +134,7 @@ export function normalizeCharacter(raw, { id } = {}) {
         id: String(id ?? char.id ?? ''),
         enabled: char.enabled !== false,
         name: String(char.name || ''),
+        ...(typeof char.cardAvatar === 'string' && char.cardAvatar ? { cardAvatar: char.cardAvatar } : {}),
         aliases: (Array.isArray(char.aliases) ? char.aliases : [])
             .map(alias => String(alias || '').trim())
             .filter(Boolean),
@@ -220,10 +223,11 @@ function disabledGroupIdSet(library) {
 }
 
 /** 从共享设置（characterTags / characterGroups）取出角色库；缺省字段按空处理。 */
-export function characterLibraryFromSettings(settings) {
+export function characterLibraryFromSettings(settings, activeAvatars) {
     return {
         characters: Array.isArray(settings?.characterTags) ? settings.characterTags : [],
         groups: Array.isArray(settings?.characterGroups) ? settings.characterGroups : [],
+        ...(activeAvatars && { activeAvatars }),
     };
 }
 
@@ -246,9 +250,13 @@ export function isCharacterLocked(library, character) {
     return Boolean(character) && (character.locked === true || isGroupLocked(library, ownGroupId(character)));
 }
 
-/** 有效启用 = 所在分组是开的 且 角色自己 enabled !== false。 */
+/** 单个角色的生效状态。整表筛选使用 selectEnabledCharacters 一次计算。 */
 export function isCharacterEffectivelyEnabled(library, character) {
-    return Boolean(character) && character.enabled !== false && isGroupEnabled(library, ownGroupId(character));
+    if (!character || character.enabled === false || !isGroupEnabled(library, ownGroupId(character))) return false;
+    if (character.cardAvatar) return !!library?.activeAvatars?.includes(character.cardAvatar);
+    if (!library?.activeAvatars?.length) return true;
+    const bound = (library.characters || []).filter(c => c.cardAvatar && c.enabled !== false && isGroupEnabled(library, ownGroupId(c)));
+    return inCardScope([character, ...bound], library.activeAvatars).includes(character);
 }
 
 /** 有效启用的角色数。 */
@@ -263,9 +271,17 @@ export function countEnabledCharacters(library) {
 export function selectEnabledCharacters(library) {
     const characters = Array.isArray(library?.characters) ? library.characters : [];
     const disabledGroups = disabledGroupIdSet(library);
-    return characters.filter(character => (
+    const enabled = characters.filter(character => (
         character?.enabled !== false && !disabledGroups.has(ownGroupId(character))
     ));
+    // The card filename is local only. It must never enter prompts, reference
+    // snapshots or server-side generation recipes.
+    return inCardScope(enabled, library?.activeAvatars).map(character => {
+        if (!character?.cardAvatar) return character;
+        const copy = { ...character };
+        delete copy.cardAvatar;
+        return copy;
+    });
 }
 
 /** 展示结构：未分组在最前，其后按分组顺序；组内保持数组相对顺序。visibleIds 用于筛选，计数仍按完整成员。 */

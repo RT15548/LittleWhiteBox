@@ -29,6 +29,23 @@ test('合法：key 只含会存盘的内容，折叠 / 展开这类界面状态�
     assert.notEqual(readCharacterEditor(card).key, first.key);
 });
 
+test('changing and clearing the bound card participates in NovelAI autosave even with untouched character text', () => {
+    const card = cardOf();
+    const input = card.ownerDocument.createElement('input');
+    input.className = 'char-edit-card';
+    card.append(input);
+    const first = readCharacterEditor(card);
+    input.value = 'story.png';
+    const selected = readCharacterEditor(card);
+    assert.notEqual(first.key, selected.key);
+    const role = {};
+    applyCharacterEdit(role, selected.value);
+    assert.equal(role.cardAvatar, 'story.png');
+    input.value = '';
+    applyCharacterEdit(role, readCharacterEditor(card).value);
+    assert.equal(Object.hasOwn(role, 'cardAvatar'), false);
+});
+
 test('名称为空：给出原因而不是 key；别名按中英文逗号拆开', () => {
     const card = cardOf({ name: '  ', aliases: '小璃, 阿离，璃璃' });
     const read = readCharacterEditor(card);

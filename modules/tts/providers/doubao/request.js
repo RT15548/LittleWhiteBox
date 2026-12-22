@@ -1,4 +1,5 @@
 import { FREE_DEFAULT_VOICE, FREE_VOICES } from './voices.js';
+import { normalizeSpeed } from './speed.js';
 import { hasVoiceCredentials, inferResourceIdBySpeaker } from './catalog.js';
 import { SEED3_FORMATS, SEED3_MAX_TEXT, SEED3_MODEL, seed3Language } from './seed3.js';
 import { copyRequest, MediaApiError, requireFields } from '../../../../shared/media-api.js';
@@ -12,9 +13,7 @@ export const TTS_OPTION_FIELDS = Object.freeze([
 ]);
 
 export function speedToSpeechRate(speed) {
-    const number = Number.isFinite(speed) ? speed : 1;
-    const normalized = number >= 0.5 && number <= 2 ? number : Math.min(2, Math.max(0.5, 1 + number / 100));
-    return Math.round((normalized - 1) * 100);
+    return Math.round(normalizeSpeed(speed) * 100) - 100;
 }
 
 /** The configured authentication synthesis defaults used by both playback and public calls. */
@@ -27,7 +26,7 @@ export function buildSynthesizeParams({ text, speaker, resourceId, language, exp
         return {
             providerMode: 'auth', resourceId, speaker, text, format: 'mp3',
             cacheAccount: sha256(config.volc.seed3ApiKey || ''),
-            speed: 1 + speedToSpeechRate(config.volc.speechRate) / 100,
+            speed: normalizeSpeed(config.volc.speechRate),
             explicitLanguage: languageCode,
             postProcessPitch: Number.isInteger(config.volc.postProcessPitch) && Math.abs(config.volc.postProcessPitch) <= 12
                 ? config.volc.postProcessPitch : undefined,
@@ -122,7 +121,7 @@ export function prepareTtsRequest(config, text, input = {}) {
         for (const field of Object.keys(options)) {
             if (!['speaker', 'emotion', 'speed'].includes(field)) throw new MediaApiError('unsupported_field', { field });
         }
-        return { providerMode: 'free', text: text.trim(), speaker, emotion: options.emotion ?? '', speed: options.speed ?? config.volc.speechRate };
+        return { providerMode: 'free', text: text.trim(), speaker, emotion: options.emotion ?? '', speed: options.speed ?? normalizeSpeed(config.volc.speechRate) };
     }
     const resourceId = inferResourceIdBySpeaker(speaker, options.resourceId ?? configured?.resourceId);
     if (!hasVoiceCredentials(config.volc, resourceId)) throw new MediaApiError('not_configured');
