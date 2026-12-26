@@ -80,6 +80,7 @@ description: 制作或修改角色卡、世界书与提示词结构；按需接�
 | 人物、对白、开场白、世界设定与文风的写法 | [写给模型的文字](<references/writing.md>) |
 | 世界观与人物资料拆分、蓝绿灯、插入位置、排序、触发和最终请求 | [提示词组织](<references/prompt-organization.md>) |
 | 正文排版、状态栏、楼层网页、全屏或单界面应用、图片 | ReadSkill builtin-card-frontend |
+| 角色卡图库、替换立绘、图片资源包 | CardGallery；批量整理和发布见 ReadSkill builtin-card-gallery |
 | 数值、资源、条件、结算 | ReadSkill builtin-state3；已有 2.0 卡读 builtin-state2 |
 | 条件触发、阶段分支、解锁、世界书或快捷回复联动 | [条件规则与动作 `<varevent>`](<references/xiaobaix-capabilities.md#varevent>) |
 | 循环任务的时机、挂载与清理 | [能力参考](<references/xiaobaix-capabilities.md>)第 2 节 |

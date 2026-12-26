@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { COPY } from './copy.js';
 import { runWithAbortDeadline } from '../../shared/common/abort-utils.js';
+import { assertCharacterWriteTarget } from '../../shared/common/character-write.js';
 
 const source = readFileSync(new URL('./avatar.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
 const avatar = '测试 角色.png';
@@ -30,7 +31,7 @@ function harness({ read, selectedAvatar = avatar, saved = cover, thumbnailOK = t
     const other = imageElement(thumbnail('other.png'));
     const invalid = imageElement('http://[/thumbnail?broken');
     const context = {
-        COPY, FormData, URL, runWithAbortDeadline, location: { origin: 'http://localhost', href: 'http://localhost/' },
+        COPY, FormData, URL, runWithAbortDeadline, assertCharacterWriteTarget, location: { origin: 'http://localhost', href: 'http://localhost/' },
         console: { warn() {} },
         toastr: { warning: message => { warnings.push(message); } },
         getRequestHeaders: options => { assert.equal(options.omitContentType, true); return {}; },
@@ -84,7 +85,7 @@ test('an existing workspace picture goes straight to the avatar endpoint and onl
 test('a card name the host would write to a different file sends no upload (wrong card overwrite)', async () => {
     const selectedAvatar = 'A.png备份.png';
     const { set, requests } = harness({ selectedAvatar });
-    await assert.rejects(set(selectedAvatar, sourcePath), { message: COPY.avatarUnsafeFileName });
+    await assert.rejects(set(selectedAvatar, sourcePath));
     assert.deepEqual(requests, []);
 });
 

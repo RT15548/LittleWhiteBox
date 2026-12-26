@@ -33,7 +33,7 @@ function bindJobs(plan: Plan, context: EvaluationContext, creation: Creation) {
             writers.add(path, job);
             jobs.push(job);
             seeded ||= node.init;
-            if (node.observesAction) {participants.push(job);}
+            if (node.during.size) {participants.push(job);}
             for (const input of inputs) {
                 const users = parameters.get(input) ?? [];
                 users.push(job);

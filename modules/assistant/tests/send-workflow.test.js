@@ -5,6 +5,10 @@ import { appendHostDraft, createSendWorkflow } from '../app-src/runtime/send-wor
 import { closeAssistantWorkspace } from '../app-src/workspace/workspace-lifecycle.js';
 import { captureHandoff, commitUserTurn } from '../app-src/context/handoff.js';
 import { createAttachmentsManager } from '../app-src/attachments.js';
+import { pastedTextFile } from '../app-src/runtime/text-drafts.js';
+import { buildWorkspacePreconditions, observeRunWorkspace } from '../shared/workspace-preconditions.js';
+import { flattenLocalSourceFiles, upsertLocalSourceFile } from '../shared/local-workspace-kernel.js';
+import { workspaceRepository } from '../shared/workspace-repository.js';
 
 const { createSessionStore } = await import('../app-src/state/session-store.js');
 const { default: db, messagesTable } = await import('../shared/session-db.js');
@@ -44,11 +48,12 @@ async function setup(t, { fail = false, finishHostFlush = async () => {}, messag
         events.push(['ack', payload.id]);
         if (hostHandoff?.id === payload.id) hostHandoff = null;
     });
-    const commit = args => commitUserTurn({ ...args, state, post, pushMessage(message) {
+    const commit = args => commitUserTurn({ ...args, state, post, pushMessage(message, files) {
         state.messages.push(message);
-        return store.persistSession();
+        return store.persistSession(undefined, files);
     } });
-    const flow = createSendWorkflow({ state, normalizeAttachments, commit, freezeHandoff: () => captureHandoff(state),
+    const flow = createSendWorkflow({ state, normalizeAttachments, commit, persistSession: store.persistSession, freezeHandoff: () => captureHandoff(state),
+        onFilesSaved: observeRunWorkspace,
         prepareRun, cancelRun: () => events.push(['stop']), executeRun: async () => { dispatched.push(state.messages.at(-1).content); },
         render() {}, describeError: String, reportFailure: error => { events.push(['failed', !!error]); } });
     const attachmentNotices = [];
@@ -70,10 +75,76 @@ async function setup(t, { fail = false, finishHostFlush = async () => {}, messag
     };
     const rows = () => messagesTable.where('sessionId').equals(state.assistantSessionId).toArray();
     const send = () => flow.submit(input, () => {});
-    return { state, input, preview: () => flow.previewDraft(input), entered: entered.promise, release: release.resolve,
-        events, dispatched, deliveries, close, send, resume: flow.continueFromNotice, reroll: flow.reroll, flushHostWrites, rows, hostHandoff: () => hostHandoff,
+    return { state, input, store, preview: () => flow.previewDraft(input), entered: entered.promise, release: release.resolve,
+        events, dispatched, deliveries, close, send, resume: flow.reconnect, pause: flow.waitForReconnect, reroll: flow.reroll, flushHostWrites, rows, hostHandoff: () => hostHandoff,
         appendDraftImageFiles, attachmentNotices };
 }
+
+// Lost text / unnecessary paid input: submit a TXT alone, roll back both writes
+// on failure, then retry alongside new typing and an image. Clear only the chat.
+test('long pastes commit once with the user message and remain readable after reload and clear', async t => {
+    const run = { workspaceBaseline: [] };
+    const h = await setup(t, { fail: true, prepareRun: () => run });
+    const files = async () => flattenLocalSourceFiles((await workspaceRepository.readWorkspace()).localSources);
+    const source = '  ' + '一段角色卡🦊'.repeat(18000) + '\r\n ';
+    assert.equal(pastedTextFile('short', 224000), null);
+    const draft = pastedTextFile(source, 224000);
+    h.input.value = '';
+    h.state.draftAttachments = [];
+    h.state.draftTextFiles = [draft];
+    const preview = h.preview();
+    assert.ok(preview.content.includes(draft.path) && !preview.content.includes('🦊'));
+    assert.deepEqual(await files(), []);
+    const saving = h.send();
+    await h.entered;
+    h.input.value = 'Check';
+    h.state.draftAttachments = [image('more')];
+    h.release();
+    await saving;
+    assert.deepEqual(h.dispatched, []);
+    assert.deepEqual(await files(), []);
+    assert.deepEqual(await h.rows(), []);
+    assert.deepEqual(h.state.draftTextFiles, [draft]);
+    assert.equal(h.input.value, 'Check');
+    const next = h.preview();
+    await h.send();
+    assert.deepEqual(h.dispatched, [next.content]);
+    assert.equal(flattenLocalSourceFiles(run.workspaceBaseline)[0].content, source);
+    await h.store.restoreSession();
+    assert.equal(h.state.messages[0].content, next.content);
+    assert.equal(h.state.messages[0].attachments[0].name, 'more');
+    assert.ok(!JSON.stringify(await h.rows()).includes('🦊'));
+    await h.store.clearSession();
+    await h.store.restoreSession();
+    assert.deepEqual(h.state.messages, []);
+    assert.deepEqual((await files()).map(file => [file.path, file.content]), [[draft.path, source]]);
+});
+
+// Losing old workspace text or paying for a message whose attachment was never
+// saved is unacceptable, including a collision on the second file in a batch.
+test('a TXT collision rolls back every new file and message without replacing existing work', async t => {
+    const h = await setup(t);
+    h.release();
+    const drafts = ['a', 'b'].map(text => pastedTextFile(text.repeat(60000), 224000));
+    const path = drafts[1].path;
+    const args = { path, content: 'Existing work' };
+    await workspaceRepository.commitWorkspaceMutation({
+        name: 'Write', args, preconditions: buildWorkspacePreconditions('Write', args, []),
+        execute(sources) {
+            return { nextSources: upsertLocalSourceFile(sources, path, args.content).nextSources, result: { ok: true } };
+        },
+    });
+    h.state.draftTextFiles = drafts;
+    await h.send();
+    assert.deepEqual(h.dispatched, []);
+    assert.deepEqual(h.state.messages, []);
+    assert.deepEqual(await h.rows(), []);
+    assert.deepEqual(h.state.draftTextFiles, drafts);
+    assert.equal(h.input.value, 'First message');
+    assert.deepEqual(h.state.draftAttachments.map(file => file.name), ['first']);
+    const stored = flattenLocalSourceFiles((await workspaceRepository.readWorkspace()).localSources);
+    assert.deepEqual(stored.map(file => [file.path, file.content]), [[path, 'Existing work']]);
+});
 
 // 删除模型后，新请求不能消耗草稿或覆盖旧回答，正在计费的请求仍能停止。
 test('a missing model leaves the original reply and draft intact and never blocks stop', async t => {
@@ -91,17 +162,21 @@ test('a missing model leaves the original reply and draft intact and never block
     await h.resume();
     h.state.isBusy = true;
     await h.send();
-    assert.equal(prepareRun.mock.callCount(), 3);
+    assert.equal(prepareRun.mock.callCount(), 2);
     assert.deepEqual(h.events, [['stop']]);
     assert.deepEqual(h.dispatched, []);
 });
 
-// 继续只提交一条独立 USER；保存失败可再点，双击不能多发、误发草稿或消耗附件和页面选区（聊天丢失、重复计费）。
-test('continue retries a failed write, then commits exactly one user turn without consuming the composer', async t => {
+// 保存失败不能发请求，双击重连只能唤醒原任务，不得开新任务或消耗草稿（聊天丢失、重复计费）。
+test('reconnect wakes only the waiting request after a successful save, leaving the composer intact', async t => {
     const previous = [{ role: 'user', content: 'Search' }, { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'Search' }] },
         { role: 'tool', toolCallId: '1', content: 'Evidence' }];
     const notice = { role: 'notice', content: 'Interrupted' };
     const h = await setup(t, { fail: true, messages: [...previous, notice] });
+    const run = {};
+    const waiting = h.pause(run, notice);
+    const file = pastedTextFile('draft'.repeat(24000), 224000);
+    h.state.draftTextFiles = [file];
     const saving = h.resume();
     await h.entered;
     await h.resume();
@@ -113,14 +188,36 @@ test('continue retries a failed write, then commits exactly one user turn withou
     await Promise.all([h.resume(), h.resume()]);
     await h.resume();
     await h.flushHostWrites();
-    assert.deepEqual(h.dispatched, ['基于已有结果继续']);
-    assert.deepEqual(h.state.messages, [...previous, { role: 'user', content: h.dispatched[0], attachments: [] }]);
+    assert.equal(await waiting, true);
+    assert.equal(h.state.activeRun, run);
+    assert.deepEqual(h.dispatched, []);
+    assert.deepEqual(h.state.messages, [...previous, notice]);
     assert.deepEqual((await h.rows()).sort((a, b) => a.order - b.order).map(m => [m.role, m.content]),
         h.state.messages.map(m => [m.role, m.content]));
     assert.equal(h.input.value, 'First message');
     assert.deepEqual(h.state.draftAttachments.map(a => a.name), ['first']);
+    assert.deepEqual(h.state.draftTextFiles, [file]);
     assert.equal(h.state.pendingHandoff.id, 'A');
     assert.deepEqual(h.events, [['failed', true], ['flush']]);
+});
+
+// 关闭时未发出的重连不能消耗请求，重开也不能把旧提示当作活任务。
+test('closing during reconnect keeps the last output without waking the request', async t => {
+    const notice = { role: 'notice', content: 'offline' };
+    const h = await setup(t, { messages: [{ role: 'user', content: 'Q' }, { role: 'assistant', content: 'partial' }, notice] });
+    const waiting = h.pause({}, notice);
+    const reconnect = h.resume();
+    await h.entered;
+    const closing = h.close();
+    h.release();
+    // Both operations are already in flight. Leave the suspended Dexie write
+    // context before reading the saved conversation as a new session.
+    await reconnect;
+    assert.equal(await closing, true);
+    assert.equal(await waiting, false);
+    await h.store.restoreSession();
+    assert.deepEqual(h.state.messages.map(message => message.content), ['Q', 'partial', 'offline']);
+    assert.deepEqual(h.dispatched, []);
 });
 
 // Contract: the submitted input is independent of anything composed after clicking Send.

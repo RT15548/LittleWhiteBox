@@ -25,6 +25,7 @@ import type { createState3Updater } from '../model/updater.js';
 import { checkOperands, needsModel } from '../model/tools.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
 import { createUpdateRetries } from '../model/retry.js';
+import { diagnosticFacts } from '../engine/diagnostic-facts.js';
 import type { ChatMessage } from '../runtime/host.js';
 import type { Bundle, Result } from '../types.js';
 import type { AgentChatInput } from '../../../agent-core/public-api.js';
@@ -63,7 +64,7 @@ async function harness(bundle?: Bundle) {
         toolCalls: [{ name: 'write', arguments: JSON.stringify({ state: [{ action: 'unequip', params: {} }] }) }] });
     const env = {
         getContext: ctx, latestUserIndex, digest, modelSource, beforeReceipt, beforeOutcome, beforeFloorOutcome, beforeProsePrompt, captureReplyVersion,
-        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, needsModel, checkOperands, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
+        compileDefinition, buildUpdateTask, correctionTask, handoffReceipt, mergeAbortSignals, diagnostic, reject, CHAT_KEY, activeTools, TOOL_CALL_LIMIT, createUpdateRetries, diagnosticFacts, needsModel, checkOperands, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
         AbortController, setTimeout, structuredClone, Promise, isGenerating: () => generating, inGroup: () => false,
         document: { getElementById: () => ({ value: composer }) },
         state3Selected: () => selected, passageText: (text: string) => text, exposeVariableReads: () => () => {},
@@ -309,6 +310,11 @@ test('D9: malformed submissions preserve their cause and stop after three correc
             assert.equal(correction.errors[0].arguments,argument);
             assert.equal(correction.errors[0].cause.errorName,'SyntaxError');
             assert.ok(correction.errors[0].cause.message);
+            assert.equal(correction.errors[0].cause.stack, undefined);
+            assert.equal(correction.errors[0].syntax.kind, 'expected-key');
+            assert.equal(correction.errors[0].syntax.offset, 1);
+            assert.equal(JSON.stringify(result).includes(argument), false);
+            assert.equal('cause' in result.diagnostics[0], false);
         } else {assert.deepEqual(correction.errors[0].actual,{state:{}});}
     }
 });

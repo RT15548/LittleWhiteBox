@@ -17,7 +17,7 @@ function summary({ key, digest, mime, size } = {}) {
 
 export const taskHasAssets = task => Object.hasOwn(task?.x ?? {}, ASSET_FIELD);
 
-export function projectAssetTask(task) {
+export function projectAssetTask(task, verified) {
     if (!taskHasAssets(task)) return task;
     const raw = task.x[ASSET_FIELD];
     const counts = new Map();
@@ -26,7 +26,10 @@ export function projectAssetTask(task) {
         try {
             const asset = summary(item ?? {});
             if (counts.get(asset.key) !== 1) throw new Error(COPY.assetInvalid);
-            savedBytes(item, asset);
+            if (!verified?.has(item)) {
+                savedBytes(item, asset);
+                verified?.add(item);
+            }
             return asset;
         } catch {
             return { ...(isAssetKey(item?.key) ? { key: item.key } : {}), damagedAsset: sha256(JSON.stringify(item)) };
@@ -144,7 +147,9 @@ function savedBytes(entry, asset) {
     let bytes;
     try {
         if (typeof entry.base64 !== 'string') throw new Error(COPY.assetInvalid);
-        bytes = Uint8Array.from(atob(entry.base64), byte => byte.charCodeAt(0));
+        const binary = atob(entry.base64);
+        bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     }
     catch { throw new Error(COPY.assetInvalid); }
     if (bytes.byteLength !== asset.size || sha256(bytes) !== asset.digest) throw new Error(COPY.assetInvalid);
@@ -163,11 +168,11 @@ async function encodeBlob(asset, blob) {
     return { ...asset, base64: btoa(binary) };
 }
 
-export async function compileAssetTask(target, previous, next, readImage, signal) {
+export async function compileAssetTask(target, previous, next, readImage, signal, { projectedPrevious, verified } = {}) {
     if (!taskHasAssets(next) && !taskHasAssets(previous)) return next;
     const original = previous?.x?.[ASSET_FIELD], raw = next.x?.[ASSET_FIELD];
     const withAssets = entries => ({ ...next, x: { ...previous?.x, ...next.x, [ASSET_FIELD]: entries } });
-    const baseline = previous && projectAssetTask(previous).x?.[ASSET_FIELD];
+    const baseline = previous && (projectedPrevious ?? projectAssetTask(previous)).x?.[ASSET_FIELD];
     if (taskHasAssets(previous) && (!taskHasAssets(next) || raw === original || equalJson(raw, baseline))
         && next.commands === previous.commands) return withAssets(original);
     if (next.commands.replace(/\r\n/g, '\n') !== assetCommands(target.id)) throw new Error(COPY.assetTaskRequired);
@@ -202,7 +207,9 @@ export async function compileAssetTask(target, previous, next, readImage, signal
                     code: 'CARD_ASSET_IMAGE_UNAVAILABLE', key: asset.key, path, recovery: 'reselect',
                 });
             }
-            entries.push(await encodeBlob(asset, image.blob));
+            const encoded = await encodeBlob(asset, image.blob);
+            verified?.add(encoded);
+            entries.push(encoded);
         }
     }
     return withAssets(entries);

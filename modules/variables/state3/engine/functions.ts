@@ -81,7 +81,7 @@ const UNRESPONSIVE_TICKS = 30;
  */
 export function createFunctionRunner() {
     let worker: Worker | undefined, ready = false, closed = false;
-    let waiting: { id: string; send(): void; finish(error: Error | null, value?: Json): void } | undefined;
+    let waiting: { id: string; observed?: FunctionOptions['observed']; send(): void; finish(error: Error | null, value?: Json): void } | undefined;
     function destroy() {
         if (worker) {
             worker.onmessage = null; worker.onerror = null; worker.onmessageerror = null;
@@ -93,6 +93,7 @@ export function createFunctionRunner() {
         worker = new Worker(new URL('./functions-worker.ts', import.meta.url), { type: 'module' });
         // These handlers belong to the runner, not to any call's input/state.
         worker.onmessage = event => {
+            if (waiting?.observed && event.data.observed) {Object.assign(waiting.observed, event.data.observed);}
             if (event.data.type === 'ready') { ready = true; waiting?.send(); }
             else if (event.data.error) {
                 const { code, functionId, ...details } = event.data.error;
@@ -136,7 +137,7 @@ export function createFunctionRunner() {
                     }
                     catch (error) { finish(failure('function_message_error', id, { cause: diagnostic(error) })); }
                 };
-                waiting = { id, send, finish };
+                waiting = { id, send, finish, observed: options.observed };
                 signal?.addEventListener('abort', abort, { once: true });
                 // Only continuous foreground waiting diagnoses an unresponsive
                 // environment. A hidden or suspended page spends no allowance.

@@ -1,4 +1,4 @@
-import { ACTIVITY_COPY } from '../ui/activity-copy.js';
+import { messageWithFiles } from './text-drafts.js';
 
 export function appendHostDraft(input, value) {
     const text = String(value || '').trim();
@@ -9,7 +9,7 @@ export function appendHostDraft(input, value) {
     return true;
 }
 
-export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff, commit, prepareRun, executeRun, cancelRun, render, reportFailure, describeError }) {
+export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff, commit, persistSession, onFilesSaved, prepareRun, executeRun, cancelRun, render, reportFailure, describeError }) {
     let pendingSend = null;
     let pendingClose = null;
     // A failed message returns to the composer with the position it was sent from.
@@ -21,24 +21,33 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
     function draftHandoff(draft) {
         const retry = failed && failed.sessionId === state.assistantSessionId
             && draft.content.trimStart().startsWith(failed.content.trim())
-            && failed.attachments.every(attachment => draft.attachments.includes(attachment)) ? failed.handoff : null;
+            && failed.attachments.every(attachment => draft.attachments.includes(attachment))
+            && failed.files.every(file => draft.files.includes(file)) ? failed.handoff : null;
         return retry ?? freezeHandoff();
     }
 
     function previewDraft(input) {
-        const content = input.value.trim();
-        const attachments = state.draftAttachments;
+        const draft = readDraft(input);
+        const content = messageWithFiles(draft.content, draft.files);
+        const attachments = draft.attachments;
         if (!content && !attachments.length) return;
-        return { role: 'user', content, attachments, handoff: draftHandoff({ content, attachments }).text };
+        return { role: 'user', content, attachments, handoff: draftHandoff(draft).text };
+    }
+
+    function readDraft(input) {
+        return { content: input.value, attachments: state.draftAttachments, files: state.draftTextFiles ?? [] };
     }
 
     function closeWith(attemptClose) {
         // Publish the attempt before the close path can read the send barrier.
-        pendingClose ??= Promise.resolve().then(attemptClose).finally(() => { pendingClose = null; });
+        pendingClose ??= Promise.resolve().then(attemptClose).then(closed => {
+            if (closed) discardReconnect();
+            return closed;
+        }).finally(() => { pendingClose = null; });
         return pendingClose;
     }
 
-    async function saveTurn(save, restoreDraft) {
+    async function saveTurn(save, rollback) {
         let saved;
         try {
             saved = await save();
@@ -46,7 +55,7 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
             saved = { ok: false, error: describeError(error) };
         }
         if (!saved.ok) {
-            restoreDraft?.();
+            rollback?.();
             reportFailure(saved.error);
         } else {
             state.editingMessageIndex = -1;
@@ -64,29 +73,49 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
             return;
         }
         if (sendLocked()) return;
-        const draft = { content: input.value, attachments: state.draftAttachments };
+        const draft = readDraft(input);
+        const content = messageWithFiles(draft.content, draft.files);
         const attachments = normalizeAttachments(draft.attachments);
-        if (!draft.content.trim() && !attachments.length) return;
+        if (!content && !attachments.length) return;
         const run = prepareRun();
         if (!run) return;
         const handoff = draftHandoff(draft);
         failed = null;
         input.value = '';
         state.draftAttachments = [];
+        state.draftTextFiles = [];
         state.composeMenuOpen = false;
         resizeComposer();
-        return sendTurn(run, () => commit({ content: draft.content.trim(), attachments, handoff }), draft.attachments.length, () => {
+        return sendTurn(run, () => commit({ content, attachments, handoff, files: draft.files }), draft.attachments.length, () => {
             input.value = [draft.content, input.value].filter(Boolean).join('\n\n');
             state.draftAttachments = [...draft.attachments, ...state.draftAttachments];
+            state.draftTextFiles = [...draft.files, ...state.draftTextFiles];
             failed = { ...draft, handoff, sessionId: state.assistantSessionId };
             resizeComposer();
         });
     }
 
-    function continueFromNotice() {
-        if (state.isBusy || sendLocked() || state.messages.at(-1)?.role !== 'notice') return;
-        const run = prepareRun();
-        if (run) return sendTurn(run, () => commit({ content: ACTIVITY_COPY.continueMessage, attachments: [], handoff: { text: '', hostId: null } }), 0);
+    // The original request is still waiting in the model loop. Only its own
+    // notice can wake it; a stored notice alone never starts a run.
+    function waitForReconnect(run, notice) {
+        return new Promise(resolve => {
+            state.activeRun = null;
+            state.isBusy = false;
+            state.progressLabel = '';
+            state.reconnect = { run, notice, resolve };
+            render();
+        });
+    }
+
+    function discardReconnect() {
+        state.reconnect?.resolve(false);
+        state.reconnect = null;
+    }
+
+    function reconnect() {
+        const pending = state.reconnect;
+        if (!pending || state.isBusy || sendLocked() || state.messages.at(-1) !== pending.notice) return;
+        return sendTurn(pending.run, persistSession, 0, undefined, pending);
     }
 
     function reroll(rewind) {
@@ -95,15 +124,16 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
         if (run) return sendTurn(run, rewind, 0);
     }
 
-    async function sendTurn(run, save, attachmentSlots, restoreDraft) {
+    async function sendTurn(run, save, attachmentSlots, rollback, pending) {
         state.isPreparingRun = true;
-        const saving = saveTurn(save, restoreDraft).finally(() => { pendingSend = null; });
+        const saving = saveTurn(save, rollback).finally(() => { pendingSend = null; });
         pendingSend = { saving, attachmentSlots };
         let dispatch = false;
         try {
             render();
             const saved = await saving;
             if (saved.ok) {
+                if (saved.observations) onFilesSaved(run, saved.observations);
                 // A refused close leaves this committed message in the open window.
                 // Resume its one dispatch, unless another close is already pending.
                 while (pendingClose) {
@@ -113,12 +143,21 @@ export function createSendWorkflow({ state, normalizeAttachments, freezeHandoff,
             }
         } finally {
             state.isPreparingRun = false;
-            if (!dispatch) run.imagePolicy?.release();
+            if (!dispatch && !pending) run.imagePolicy?.release();
         }
-        if (dispatch) await executeRun(run);
-        else render();
+        if (!dispatch) return render();
+        if (pending) {
+            state.reconnect = null;
+            state.activeRun = run;
+            state.isBusy = true;
+            pending.resolve(true);
+            render();
+            return;
+        }
+        discardReconnect();
+        await executeRun(run);
     }
 
-    return { submit, previewDraft, continueFromNotice, reroll, closeWith, waitForPendingSend: () => pendingSend?.saving,
+    return { submit, previewDraft, waitForReconnect, reconnect, discardReconnect, reroll, closeWith, waitForPendingSend: () => pendingSend?.saving,
         reservedAttachmentSlots: () => pendingSend?.attachmentSlots ?? 0 };
 }

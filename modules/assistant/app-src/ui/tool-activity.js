@@ -35,6 +35,9 @@ export function toolOutcome(result, toolName = result?.toolName) {
         return { status: 'unconfirmed', note: [TOOL_NAMES.RUN_JAVASCRIPT_API, TOOL_NAMES.DRAW_IMAGE].includes(toolName) ? shortText(result.message) : '' };
     }
     if (result.skipped === true || result.approved === false) return { status: 'skipped', note: '' };
+    if (toolName === TOOL_NAMES.CARD_FILES && result.results?.some(item => item.unconfirmed)) {
+        return { status: 'unconfirmed', note: CARD_COPY.unconfirmed };
+    }
     if (result.execution?.isAborted === true) return {
         status: toolName === TOOL_NAMES.RUN_JAVASCRIPT_API ? 'unconfirmed' : 'stopped',
         note: shortText(result.execution.abortReason),
@@ -59,7 +62,7 @@ export function toolOutcome(result, toolName = result?.toolName) {
     // Current read/search tools return their data directly; failures use ok:false
     // or the host error channel. An absent ok field is not a legacy format.
     return { status: 'succeeded', note: toolName === TOOL_NAMES.CARD_ASSETS && result.draft && result.requiresWriteback
-        ? result.unchanged ? CARD_COPY.assetDraftUnchanged : CARD_COPY.assetDraftNote : '' };
+        ? CARD_COPY.assetReceipt(result) : '' };
 }
 
 export function isToolProcessStep(message) {

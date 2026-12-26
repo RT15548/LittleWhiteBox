@@ -1,4 +1,7 @@
 import { parseArgs } from 'node:util';
+import { readFile } from 'node:fs/promises';
+import { parseFailureFile } from '../runtime/failure-record.js';
+import { replayRecord } from '../verification/replay.js';
 import { compileDefinition } from '../definition/compile.js';
 import { checkOpenings, trySettlement } from '../engine/settle.js';
 import { equipmentExample } from '../definition/example.js';
@@ -16,9 +19,14 @@ export async function runCommand(args: string[]) {
         } });
         if (values.help || !args.length) {return { ok: true, help: C.help };}
         const [command, source, argument, output] = positionals;
-        const counts: Record<string, number> = { schema: 1, init: 2, check: 2, try: 3, verify: 3, pack: 4, unpack: 3 };
+        const counts: Record<string, number> = { schema: 1, init: 2, check: 2, try: 3, verify: 3, replay: 2, pack: 4, unpack: 3 };
         if (positionals.length !== counts[command] || (command !== 'try' && Object.keys(values).length)) {throw new Error(C.arguments);}
         if (command === 'schema') {return { ok: true, format: FORMAT, cardExtension: CARD_EXTENSION, definition: definitionSchema };}
+        if (command === 'replay') {
+            const record = parseFailureFile(await readFile(source, 'utf8'));
+            const report = await replayRecord(record, record.bundle);
+            return { ok: report.status === 'reproduced', ...report };
+        }
         if (command === 'init') {
             const bundle = equipmentExample();
             await writeDirectory(source, bundle, { spec: 'chara_card_v2', spec_version: '2.0', data: {

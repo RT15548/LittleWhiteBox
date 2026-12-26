@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectPlannerContext, replacePlannerSlot } from '../ena-planner-context.js';
 import { renderPlannerEjs } from '../ena-planner-ejs.js';
-import { migratePlannerPromptConfig } from '../ena-planner-prompt-migration.js';
+import { migratePlannerPromptConfig, PROMPT_ROLE_VERSION } from '../ena-planner-prompt-migration.js';
+import { buildPlannerTurnMessages } from '../ena-planner-messages.js';
 
 // Contracts: no credentials/media/tool capabilities cross the projection;
 // rendered text is never evaluated twice; filling a slot preserves the native
@@ -57,6 +58,29 @@ test('native-context migration preserves user prompt contents and output selecti
         worldbookExcludeNames: ['mvu_update'], chatExcludeTags: ['state'], plotCount: 3,
         promptBlocks: [{ role: 'system', content: 'kept' }], responseKeepTags: ['plot'] };
     assert.deepEqual(migratePlannerPromptConfig(config), {
-        enabled: true, promptBlocks: [{ role: 'system', content: 'kept' }], responseKeepTags: ['plot'],
+        enabled: true, promptRoleVersion: PROMPT_ROLE_VERSION, promptBlocks: [{ role: 'system', content: 'kept' }], responseKeepTags: ['plot'],
     });
+});
+
+// Contract: legacy seeds retain their original user tail; new AI examples round-trip
+// in both the live prompt and named templates. A role change silently alters paid requests.
+test('legacy seeds upgrade once; saved AI turns split user text without repeating the story', async () => {
+    // Original Assistant Seed shipped with 779b08b7.
+    const seed = { id: 'ena-default-assistant-001', role: 'assistant', name: 'Assistant Seed', content: 'Ena 和 Shiro 出动！' };
+    const config = migratePlannerPromptConfig({ promptBlocks: [seed], promptTemplates: { saved: [structuredClone(seed)] } });
+    const assemble = blocks => buildPlannerTurnMessages('story', blocks, async text =>
+        text.replace('{{char}}', 'Ena').replace('{{empty}}', ' \n'));
+    for (const blocks of [config.promptBlocks, config.promptTemplates.saved]) {
+        assert.deepEqual(await assemble(blocks), [{ role: 'user', content: 'story\n\n' + seed.content }]);
+        blocks.push({ role: 'assistant', content: '{{char}}' }, { role: 'user', content: 'next' },
+            { role: 'assistant', content: ' ' }, { role: 'assistant', content: '{{empty}}' },
+            { role: 'user', content: 'more' }, { role: 'assistant', content: 'last' }, { role: 'user', content: '{{empty}}' });
+    }
+    const loaded = migratePlannerPromptConfig(JSON.parse(JSON.stringify(config)));
+    for (const blocks of [loaded.promptBlocks, loaded.promptTemplates.saved]) {
+        assert.deepEqual(await assemble(blocks), [
+            { role: 'user', content: 'story\n\n' + seed.content }, { role: 'assistant', content: 'Ena' },
+            { role: 'user', content: 'next\n\nmore' }, { role: 'assistant', content: 'last' },
+        ]);
+    }
 });

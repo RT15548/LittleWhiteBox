@@ -33,6 +33,10 @@ export function createPreviewUrlScope() {
     const urls = new Map();
     return {
         get(record) {
+            if (record?.blob instanceof Blob && record.imgId) {
+                if (!urls.has(record.imgId)) urls.set(record.imgId, URL.createObjectURL(record.blob));
+                return urls.get(record.imgId);
+            }
             const savedUrl = normalizeMediaUrl(record?.savedUrl);
             if (savedUrl) return savedUrl;
             const parsed = parseBase64Image(record?.base64);

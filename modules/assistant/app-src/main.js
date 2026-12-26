@@ -4,7 +4,7 @@ import {
     formatToolResultDisplay,
     getAssistantToolDefinitions,
 } from './tooling.js';
-import { IMAGE_ERRORS } from '../shared/image-tools.js';
+import { ADD_GALLERY_IMAGE, IMAGE_ERRORS } from '../shared/image-tools.js';
 import { DRAW_COPY } from '../../draw/assistant/contract.js';
 import { createDrawingRecovery } from '../../draw/assistant/recovery.js';
 import { createAssistantRuntime } from './runtime.js';
@@ -20,6 +20,9 @@ import {
 import { storedCardWorkspacePath } from '../../card-workspace/paths.js';
 import { captureHandoff, commitUserTurn } from './context/handoff.js';
 import { appendHostDraft, createSendWorkflow } from './runtime/send-workflow.js';
+import { pastedTextFile } from './runtime/text-drafts.js';
+import { renderTextDrafts } from './ui/text-drafts.js';
+import { applyWorkspaceObservations, observeRunWorkspace } from '../shared/workspace-preconditions.js';
 import { clearWorkspaceSelection, reconcileWorkspaceSelection, updateSelectionFromDom, updateSelectionFromEditor } from './context/workspace-selection.js';
 import { INVALID_LOOKUP_SCOPE, describeInvalidLookupScope } from '../shared/lookup-scope.js';
 import { hostToolErrorFacts } from '../shared/host-tool-error.js';
@@ -43,6 +46,7 @@ import { workspaceRepository } from '../shared/workspace-repository.js';
 import { createWorkspaceScriptFiles } from './workspace/script-files.js';
 import { closeAssistantWorkspace } from './workspace/workspace-lifecycle.js';
 import { ACTIVITY_COPY } from './ui/activity-copy.js';
+import { galleryProgress } from '../../card-gallery/controls.js';
 import { bindComposerActions, composerBusy, confirmCardReload } from './ui/composer.js';
 import { bindModelPicker } from './ui/model-picker.js';
 import { resolveActiveProviderConfig } from '../../agent-core/provider-resolution.js';
@@ -55,6 +59,7 @@ import { isLocalSourceFileModified } from '../shared/local-workspace-kernel.js';
 import { locateFile } from '../../card-workspace/files.js';
 import { isPrivateFile } from '../../card-workspace/project-paths.js';
 import { COPY as CARD_COPY } from '../../card-workspace/copy.js';
+import { CARD_SAVE_TIMEOUT_MS } from '../../card-workspace/save-timeout.js';
 import { createAttachmentsManager } from './attachments.js';
 import { applySidebarLayout, applyWorkspaceLayout, renderAppChrome, resolveWorkspaceWidth } from './ui/app-chrome.js';
 import { bindSettingsMenu } from './ui/settings-menu.js';
@@ -137,6 +142,7 @@ const state = {
     currentRound: 0,
     progressLabel: '',
     activeRun: null,
+    reconnect: null,
     autoScroll: true,
     uiMessageWindowLimit: 5,
     toast: '',
@@ -151,6 +157,7 @@ const state = {
     modelOptionsByProvider: {},
     pullStateByProvider: {},
     draftAttachments: [],
+    draftTextFiles: [],
     localSources: [],
     composeMenuOpen: false,
     isWorkspaceOpen: false,
@@ -172,7 +179,6 @@ const state = {
     configPage: 'main',
     configFormSyncPending: true,
     editingMessageIndex: -1,
-    messageActionFeedback: {},
     configSave: {
         status: 'idle',
         requestId: '',
@@ -188,7 +194,6 @@ let configSaveTimeout = null;
 let configSaveResetTimer = null;
 let suppressNextIdentityUpdatedToast = false;
 let suppressNextMemoryRefreshToast = false;
-const messageActionFeedbackTimers = new Map();
 let contextStatsRenderTimer = null;
 let lastContextStatsRenderAt = 0;
 const workspaceToolBridge = {
@@ -292,8 +297,8 @@ async function persistWorkspaceUiState() {
     return result;
 }
 
-function persistSession(appendedMessage) {
-    return sessionStore?.persistSession(appendedMessage);
+function persistSession(appendedMessage, files) {
+    return sessionStore?.persistSession(appendedMessage, files);
 }
 
 async function saveHistoryEdit(next) {
@@ -303,6 +308,7 @@ async function saveHistoryEdit(next) {
     let saved;
     try {
         saved = await persistSession();
+        if (saved?.ok) sendWorkflow.discardReconnect();
         return saved;
     } finally {
         if (!saved?.ok) Object.assign(state, { messages, compactions, archivedSkillIds, modelUsage });
@@ -561,10 +567,11 @@ function requestHostTool(name, args) {
             resolve(value);
         };
 
+        const savingCard = name === TOOL_NAMES.CARD_FILES && args.action === 'save';
         timer = setTimeout(() => {
             post('xb-assistant:tool-abort', { requestId });
-            finishReject(new Error('tool_timeout'));
-        }, REQUEST_TIMEOUT_MS);
+            finishReject(new Error(savingCard ? CARD_COPY.unconfirmed : 'tool_timeout'));
+        }, savingCard ? CARD_SAVE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
 
         pendingToolCalls.set(requestId, {
             cleanup,
@@ -966,11 +973,12 @@ function isAbortError(error) {
     const message = String(error?.message || error || '').toLowerCase();
     return error?.name === 'AbortError'
         || message === 'assistant_aborted'
-        || message === 'tool_aborted'
-        || message.includes('aborted');
+        || message === 'tool_aborted';
 }
 
+const addToGallery = image => requestHost(ADD_GALLERY_IMAGE, image);
 const attachmentsManager = createAttachmentsManager({
+    addToGallery,
     state,
     showToast,
     render,
@@ -1136,6 +1144,7 @@ const chatUi = createChatUi({
     state,
     getToolActivity: call => runtime.getToolActivity(call),
     getToolActions: (call, result) => drawingRecovery.actions(call.name, result),
+    addToGallery,
     normalizeAttachments,
     renderAttachmentGallery,
     isImageInputEnabled: () => isRuntimeImageEnabled(),
@@ -1270,6 +1279,7 @@ async function reloadCurrentCard(run) {
     const preview = await callHostTool(TOOL_NAMES.CARD_FILES, { action: 'prepare' }, { runId: run.id, requestType, signal });
     try {
         if (!await confirmCardReload(confirmAction, preview, signal)) return;
+        sendWorkflow.discardReconnect();
         const card = await runtime.loadCurrentCard(run, options =>
             callHostTool(TOOL_NAMES.CARD_FILES, { action: 'apply', id: preview.id }, { ...options, requestType }));
         // A handoff about the previous card no longer describes this workspace; the host drops its copy too.
@@ -1296,7 +1306,11 @@ async function executeComposerAction(action) {
         if (action === 'card') {
             if (!await flushPendingWorkspaceChanges()) return;
             await reloadCurrentCard(run);
-        } else await runtime.compactConversation(run);
+        } else {
+            const history = state.messages;
+            await runtime.compactConversation(run);
+            if (history !== state.messages) sendWorkflow.discardReconnect();
+        }
     } catch (error) {
         if (!error.compactionReported && !isAbortError(error) && !run.controller.signal.aborted) showToast(describeError(error));
         await persistSession();
@@ -1309,9 +1323,14 @@ async function executeComposerAction(action) {
 }
 
 const sendWorkflow = createSendWorkflow({
-    state, normalizeAttachments,
+    state, normalizeAttachments, persistSession,
     freezeHandoff: () => captureHandoff(state),
-    commit: ({ content, attachments, handoff }) => commitUserTurn({ state, pushMessage, post, content, attachments, handoff }),
+    commit: draft => commitUserTurn({ state, pushMessage, post, ...draft }),
+    onFilesSaved(run, observations) {
+        observeRunWorkspace(run, observations);
+        state.localSources = applyWorkspaceObservations(state.localSources, observations);
+        post(WORKSPACE_MESSAGE_TYPES.HYDRATE, { localSources: state.localSources, kernelVersion: WORKSPACE_KERNEL_VERSION });
+    },
     prepareRun: createAssistantRun,
     executeRun: executeAssistantRun,
     cancelRun: cancelActiveRun,
@@ -1354,21 +1373,21 @@ async function executeAssistantRun(run) {
     render();
 
     try {
-        await runAssistantLoop(run);
+        await runAssistantLoop(run, sendWorkflow.waitForReconnect);
     } catch (error) {
-        const notice = isAbortError(error) || error.compactionReported ? ''
+        const notice = run.controller.signal.aborted || error.compactionReported ? ''
             : describeModelRequestFailure(describeError(error), error, run);
         settleAssistantRunFailure({ messages: state.messages,
             notice,
             pushMessage, persistSession });
     } finally {
-        if (state.activeRun?.id === run.id) {
+        if (state.activeRun === run) {
             state.activeRun = null;
+            state.isBusy = false;
+            state.currentRound = 0;
+            state.progressLabel = '';
+            render();
         }
-        state.isBusy = false;
-        state.currentRound = 0;
-        state.progressLabel = '';
-        render();
     }
 }
 
@@ -1423,7 +1442,8 @@ function renderActivity() {
     const run = state.activeRun;
     const retry = run?.controller.signal.aborted ? undefined : run?.modelRetry;
     const status = root.querySelector('#xb-assistant-retry-status');
-    const retryText = retry ? ACTIVITY_COPY.modelRetry(retry) : '';
+    const gallery = [...pendingToolCalls.values()].find(call => call.galleryProgress && call.runId === run?.id);
+    const retryText = retry ? ACTIVITY_COPY.modelRetry(retry) : gallery?.galleryProgress ?? '';
     if (status.textContent !== retryText) status.textContent = retryText;
     renderMessages(root.querySelector('#xb-assistant-chat'));
     renderApprovalPanel(root.querySelector('#xb-assistant-approval-slot'));
@@ -1457,6 +1477,7 @@ function render() {
     scheduleContextStatsUpdateForRender();
     ensureWorkspaceSelection();
     renderActivity();
+    renderTextDrafts(root, state, render);
     renderAppChrome(root, state, {
         maxImageAttachments: MAX_IMAGE_ATTACHMENTS,
         getWorkspaceSummary,
@@ -1508,10 +1529,10 @@ async function runBackup(direction, signal, { onDownload, onUnpack, onApply }) {
                 onApply();
             },
         });
+        sendWorkflow.discardReconnect();
         resetCompactionState();
         sessionStore.adoptSession(sessionId, data, data.messages);
         state.workspaceSelectionContext = null;
-        state.messageActionFeedback = {};
         resumeChatFollowing();
         await localSourcesManager.applyExternalLocalSources(data.localSources);
         post(WORKSPACE_MESSAGE_TYPES.HYDRATE, { localSources: state.localSources, kernelVersion: WORKSPACE_KERNEL_VERSION });
@@ -1548,8 +1569,8 @@ function bindEvents(root) {
         state.composeMenuOpen = false;
         render();
     };
-    bindComposerActions(root, { state, confirm: confirmAction, loadCard: () => executeComposerAction('card'),
-        compact: () => executeComposerAction('compact'), changePermission: changeComposerPermission, closeMenu: closeComposeMenu });
+    bindComposerActions(root, { state, loadCard: () => executeComposerAction('card'),
+        changePermission: changeComposerPermission, closeMenu: closeComposeMenu });
     let workspaceResizeActive = false;
     let workspaceResizeStartX = 0;
     let workspaceResizeStartWidth = 0;
@@ -1614,7 +1635,7 @@ function bindEvents(root) {
     deliveryPanel = bindDeliveryPanel(root, { load: loadDeliverySettings, save: saveDeliverySettings,
         getProviderConfig: getActiveProviderConfig, bindPopover: bindPage, onSaved: scheduleContextStatsUpdateForRender });
     compactionPanel = bindCompactionPanel(root, { getConfig: () => state.config, choose: settingsPanel.choose,
-        openApi: openApiPopover, disabled: () => composerBusy(state) });
+        openApi: openApiPopover, disabled: () => composerBusy(state), compact: () => executeComposerAction('compact') });
 
     root.querySelector('#xb-assistant-workspace-backdrop')?.addEventListener('click', () => {
         closeWorkspace();
@@ -1659,31 +1680,6 @@ function bindEvents(root) {
     bindChatScrollInput(chat);
     chat.addEventListener('scroll', () => handleAssistantChatScroll(root));
 
-    const flashMessageActionButton = (messageIndex, action, copied) => {
-        if (!Number.isInteger(messageIndex) || messageIndex < 0 || !action) return;
-        const feedbackKey = `${action}:${messageIndex}`;
-        if (messageActionFeedbackTimers.has(feedbackKey)) {
-            clearTimeout(messageActionFeedbackTimers.get(feedbackKey));
-            messageActionFeedbackTimers.delete(feedbackKey);
-        }
-        state.messageActionFeedback = {
-            ...(state.messageActionFeedback || {}),
-            [feedbackKey]: copied ? 'success' : 'error',
-        };
-        render();
-        const timer = window.setTimeout(() => {
-            messageActionFeedbackTimers.delete(feedbackKey);
-            if (!state.messageActionFeedback || !Object.prototype.hasOwnProperty.call(state.messageActionFeedback, feedbackKey)) {
-                return;
-            }
-            const nextFeedback = { ...(state.messageActionFeedback || {}) };
-            delete nextFeedback[feedbackKey];
-            state.messageActionFeedback = nextFeedback;
-            render();
-        }, 1200);
-        messageActionFeedbackTimers.set(feedbackKey, timer);
-    };
-
     const handleSend = async (send) => {
         try {
             await send();
@@ -1692,7 +1688,7 @@ function bindEvents(root) {
         }
     };
     const handleAssistantPanelClick = async (event) => {
-        if (event.target.closest('button.xb-assistant-continue')) return handleSend(sendWorkflow.continueFromNotice);
+        if (event.target.closest('button.xb-assistant-continue')) return handleSend(sendWorkflow.reconnect);
         const approvalButton = event.target.closest('[data-approval-id][data-approval-decision]');
         if (approvalButton) {
             const approvalId = approvalButton.dataset.approvalId || '';
@@ -1720,10 +1716,16 @@ function bindEvents(root) {
         if (!getMessageActions(state.messages, messageIndex).includes(requiredAction)) return;
         if (requiredAction !== action && state.editingMessageIndex !== messageIndex) return;
 
+        const bubble = () => chat.querySelector(`.xb-assistant-bubble[data-message-index="${messageIndex}"]`);
+        const editor = () => bubble()?.querySelector('.xb-assistant-message-editor');
+        const returnFocus = () => {
+            if (event.detail === 0 && document.activeElement === document.body) bubble()?.focus({ preventScroll: true });
+        };
+
         if (action === 'copy') {
             const copied = await copyText(deliveredText(state.messages, messageIndex) ?? String(message.content || ''), actionButton.ownerDocument);
-            flashMessageActionButton(messageIndex, action, copied);
-            showToast(copied ? MESSAGE_ACTION_COPY.copied : MESSAGE_ACTION_COPY.error.label);
+            showToast(copied ? MESSAGE_ACTION_COPY.copied : MESSAGE_ACTION_COPY.copyFailed);
+            returnFocus();
             return;
         }
 
@@ -1731,35 +1733,43 @@ function bindEvents(root) {
             if (state.isBusy) return;
             state.editingMessageIndex = messageIndex;
             render();
-            const textarea = root.querySelector(`.xb-assistant-bubble[data-message-index="${messageIndex}"] .xb-assistant-message-editor`);
+            const textarea = editor();
             textarea?.focus();
             textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
             return;
         }
 
-        if (action === 'cancel-edit') {
-            state.editingMessageIndex = -1;
-            render();
-            return;
-        }
-
-        if (action === 'save-edit') {
-            if (state.isBusy) return;
-            const textarea = root.querySelector(`.xb-assistant-bubble[data-message-index="${messageIndex}"] .xb-assistant-message-editor`);
-            const nextContent = String(textarea?.value || '').trim();
-            if (!nextContent && !message.attachments?.length) {
+        if (action === 'save-edit' || action === 'cancel-edit') {
+            const textarea = editor();
+            const content = textarea.value.trim();
+            if (action === 'cancel-edit' || content === String(message.content || '').trim()) {
+                state.editingMessageIndex = -1;
+                render();
+                returnFocus();
+                return;
+            }
+            if (!content && !message.attachments?.length) {
                 showToast(MESSAGE_ACTION_COPY.empty);
                 return;
             }
-            state.messages[messageIndex] = {
-                ...message,
-                content: nextContent,
-            };
-            invalidateContextUsage(state);
-            state.editingMessageIndex = -1;
-            const saved = await persistSession();
-            showToast(saved.ok ? MESSAGE_ACTION_COPY.updated : MESSAGE_ACTION_COPY.saveFailed(saved.error));
+            const messages = state.messages.slice();
+            messages[messageIndex] = { ...message, content };
+            state.isPreparingRun = true;
+            textarea.readOnly = true;
             render();
+            let saved;
+            try {
+                saved = await saveHistoryEdit({ messages });
+            } catch (error) {
+                saved = { ok: false, error: describeError(error) };
+            } finally {
+                state.isPreparingRun = false;
+                textarea.readOnly = false;
+            }
+            if (saved.ok) state.editingMessageIndex = -1;
+            showToast(saved.ok ? MESSAGE_ACTION_COPY.updated : MESSAGE_ACTION_COPY.saveFailed(saved.error));
+            if (saved.ok) returnFocus();
+            else editor().value = textarea.value;
             return;
         }
 
@@ -1823,9 +1833,9 @@ function bindEvents(root) {
                 showToast(ACTIVITY_COPY.clearFailed(result.error));
                 return;
             }
-            state.draftAttachments = [];
             state.pendingApproval = null;
             state.editingMessageIndex = -1;
+            sendWorkflow.discardReconnect();
             resetCompactionState();
             showToast(ACTIVITY_COPY.conversationCleared);
         } catch (error) {
@@ -1891,17 +1901,20 @@ function bindEvents(root) {
     }
 
     input.addEventListener('paste', async (event) => {
-        if (state.isBusy) return;
         const items = Array.from(event.clipboardData?.items || []);
-        if (!items.length) return;
-        const pastedImageFiles = items
+        const pastedImageFiles = state.isBusy ? [] : items
             .filter((item) => item.kind === 'file' && String(item.type || '').startsWith('image/'))
             .map((item) => item.getAsFile())
             .filter(Boolean);
-        if (!pastedImageFiles.length) return;
+        const file = pastedTextFile(event.clipboardData?.getData('text/plain'), runtime.requestInputLimit());
+        if (!file && !pastedImageFiles.length) return;
 
         event.preventDefault();
-        await appendDraftImageFiles(pastedImageFiles);
+        if (file) {
+            state.draftTextFiles = [...state.draftTextFiles, file];
+            render();
+        }
+        if (pastedImageFiles.length) await appendDraftImageFiles(pastedImageFiles);
     });
 
     root.querySelector('#xb-assistant-form').addEventListener('submit', async (event) => {
@@ -2095,6 +2108,16 @@ window.addEventListener('message', (event) => {
 
     if (data.type === 'xb-assistant:host-result') {
         resolveHostRequest(data.payload || {});
+        return;
+    }
+
+    if (data.type === 'xb-assistant:gallery-progress') {
+        const { requestId, done, total, sizes } = data.payload;
+        const entry = pendingToolCalls.get(requestId);
+        if (entry?.toolName !== TOOL_NAMES.CARD_GALLERY || entry.runId !== state.activeRun?.id) return;
+        entry.galleryProgress = galleryProgress(done, total, sizes);
+        const status = document.getElementById('xb-assistant-retry-status');
+        if (status) status.textContent = entry.galleryProgress;
         return;
     }
 

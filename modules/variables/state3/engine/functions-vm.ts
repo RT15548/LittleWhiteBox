@@ -1,6 +1,8 @@
-import type { Json, Path } from '../types.js';
+import type { Denial, Json, Path } from '../types.js';
 import { errorDetails } from '../../../../shared/common/error-details.js';
-export interface FunctionOptions { id: string; source: string; input?: Json; reads?: Path[]; state: Json; beforeState?: Json; signal?: AbortSignal; compileOnly?: true }
+export interface FunctionReads { paths: { path: Path; before: boolean }[]; omitted: number }
+export interface FunctionObservation { reads?: FunctionReads; condition?: boolean; denial?: Denial }
+export interface FunctionOptions { id: string; source: string; input?: Json; reads?: Path[]; state: Json; beforeState?: Json; signal?: AbortSignal; compileOnly?: true; observed?: FunctionObservation }
 import { DefaultIntrinsics, newQuickJSWASMModuleFromVariant, type QuickJSHandle, type QuickJSWASMModule, type QuickJSContext } from 'quickjs-emscripten-core';
 import variant from '@jitl/quickjs-singlefile-cjs-release-sync';
 
@@ -46,7 +48,8 @@ const BOOTSTRAP = `(() => {
     'use strict';
     const parse = JSON.parse, stringify = JSON.stringify;
     const keys = Object.keys, getPrototypeOf = Object.getPrototypeOf;
-    const getDescriptor = Object.getOwnPropertyDescriptor;
+    const getDescriptor = Object.getOwnPropertyDescriptor, define = Object.defineProperty, freeze = Object.freeze;
+    const trim = Function.prototype.call.bind(String.prototype.trim);
     const arrayIsArray = Array.isArray, numberIsFinite = Number.isFinite;
     const objectPrototype = Object.prototype, arrayPrototype = Array.prototype;
     const SetCtor = Set, ErrorCtor = Error;
@@ -90,7 +93,7 @@ const BOOTSTRAP = `(() => {
             guestStack: text(error, 'stack')
         });
     };
-    const invoke = (fn, inputJson, read, readBefore) => {
+    const invoke = (fn, inputJson, read, readBefore, condition) => {
         if (typeof fn !== 'function') throw new ErrorCtor('function_invalid_source');
         const get = path => {
             const result = parse(read(stringify(path)));
@@ -100,7 +103,20 @@ const BOOTSTRAP = `(() => {
             const result = parse(readBefore(stringify(path)));
             return result.length ? result[0] : undefined;
         };
-        return encode(fn(parse(inputJson), Object.freeze({ get, before })));
+        const helpers = { get, before };
+        let denial;
+        if (condition) {
+            define(helpers, 'deny', { value: (code, message) => {
+                if (typeof code !== 'string' || code.length > 64 || !trim(code) ||
+                    typeof message !== 'string' || message.length > 512 || !trim(message)) {
+                    throw new ErrorCtor('function_invalid_denial');
+                }
+                denial = { code, message };
+                return false;
+            } });
+        }
+        const result = fn(parse(inputJson), freeze(helpers));
+        return condition ? encode([result, result === false && denial ? denial : null]) : encode(result);
     };
     return { invoke, describeError };
 })()`;
@@ -113,7 +129,7 @@ const BOOTSTRAP = `(() => {
  * Missing values read as undefined; before() requires an explicit beforeState.
  * This entry cannot observe same-thread timer aborts while executing synchronous JS.
  */
-export async function runFunctionInVm({ id, source, input = [], reads = [], state, beforeState, signal, compileOnly }: FunctionOptions): Promise<Json> {
+export async function runFunctionInVm({ id, source, input = [], reads = [], state, beforeState, signal, compileOnly, observed }: FunctionOptions): Promise<Json> {
     if (signal?.aborted) {throw failure('function_aborted', id);}
     if (typeof source !== 'string' || !Array.isArray(reads) || !reads.every(isPath)) {
         throw failure('function_invalid_source', id);
@@ -162,6 +178,10 @@ export async function runFunctionInVm({ id, source, input = [], reads = [], stat
             }
             if (isBefore && beforeState === undefined) {throw failure('function_before_unavailable', id, { path });}
             const value = readValue(snapshot, path);
+            if (observed?.reads) {
+                if (observed.reads.paths.length < 256) {observed.reads.paths.push({ path, before: isBefore });}
+                else {observed.reads.omitted++;}
+            }
             return context.newString(JSON.stringify(value === undefined ? [] : [value]));
         } catch (error) {
             violation = error instanceof FunctionExecutionError ? error : failure('function_invalid_read', id);
@@ -180,10 +200,16 @@ export async function runFunctionInVm({ id, source, input = [], reads = [], stat
         const inputJson = JSON.stringify(input);
         if (inputJson === undefined) {throw failure('function_invalid_input', id);}
         phase = 'execute';
-        const result = unwrap(context.callFunction(invoke, context.undefined, fn, hold(context.newString(inputJson)), bridge(state, false), bridge(beforeState, true)));
+        const result = unwrap(context.callFunction(invoke, context.undefined, fn, hold(context.newString(inputJson)),
+            bridge(state, false), bridge(beforeState, true), observed?.condition ? context.true : context.false));
         if (violation) {throw violation;}
         if (signal?.aborted) {throw failure('function_aborted', id);}
-        return JSON.parse(context.getString(result));
+        const decoded = JSON.parse(context.getString(result));
+        if (!observed?.condition) {return decoded;}
+        // The VM alone wraps predicate results. Ordinary returned JSON never acts as a refusal.
+        const [value, denial] = decoded;
+        if (denial) {observed.denial = denial;}
+        return value;
     } catch (error) {
         if (error instanceof FunctionExecutionError) {throw error;}
         throw failure('function_exception', id, { phase, cause: errorDetails(error) });

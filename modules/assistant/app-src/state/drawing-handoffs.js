@@ -1,4 +1,4 @@
-import { SAVE_DRAW_IMAGES } from '../../../draw/assistant/contract.js';
+import { DRAW_IMAGE, SAVE_DRAW_IMAGES } from '../../../draw/assistant/contract.js';
 import { imageResultFiles } from '../../shared/image-tools.js';
 import { DELEGATE_RUN } from '../../shared/plan-contract.js';
 
@@ -15,7 +15,7 @@ export function archivedDrawingHandoffs(messages) {
             saves = new Map((message.toolCalls || []).filter(call => call.name === SAVE_DRAW_IMAGES)
                 .map(call => [call.id, readJson(call.arguments)?.receiptId]));
         }
-        if (message.role !== 'tool' || ![DELEGATE_RUN, SAVE_DRAW_IMAGES].includes(message.toolName)) continue;
+        if (message.role !== 'tool' || ![DELEGATE_RUN, DRAW_IMAGE, SAVE_DRAW_IMAGES].includes(message.toolName)) continue;
         const result = readJson(message.content);
         const images = imageResultFiles(result).map(file => file.path);
         if (message.toolName === SAVE_DRAW_IMAGES) {
@@ -27,8 +27,12 @@ export function archivedDrawingHandoffs(messages) {
             }
             continue;
         }
-        const drawingFailures = (Array.isArray(result?.drawingFailures) ? result.drawingFailures : []).filter(Boolean)
-            .map(({ error, receiptId, receivedCount }) => ({ error, receiptId, receivedCount }));
+        // DrawImage returns a pending save on the receipt itself. An error with
+        // saved images is a partial generation, not a batch awaiting a save.
+        const failures = message.toolName === DRAW_IMAGE
+            ? (result?.ok === false && result.receiptId && !images.length ? [result] : [])
+            : (Array.isArray(result?.drawingFailures) ? result.drawingFailures : []);
+        const drawingFailures = failures.filter(Boolean).map(({ error, receiptId, receivedCount }) => ({ error, receiptId, receivedCount }));
         if (images.length || drawingFailures.length) handoffs.set(message, { images, drawingFailures });
     }
     return handoffs;

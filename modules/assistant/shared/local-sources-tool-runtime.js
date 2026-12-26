@@ -21,7 +21,7 @@ function readObservation(path, expected, result) {
     if (expected.file?.kind === 'image') return workspaceImageObservations([expected.file]);
     if (expected.kind !== 'file') return [{ path, scope: 'entry', expected }];
     const source = expected.file.content === '' ? [] : splitSourceLines(expected.file.content);
-    const quote = parseNumberedQuote(result.content ?? '');
+    const quote = result.contentFormat === 'numbered_lines' && parseNumberedQuote(result.content ?? '');
     const rows = (quote?.content ?? []).map((text, i) => [quote.first + i, text])
         .filter(([line, text]) => source[line - 1] === text);
     if (result.contentFormat === 'numbered_lines' && rows.length === source.length) return [{ path, scope: 'entry', expected }];

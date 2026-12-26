@@ -48,7 +48,7 @@ description: 给角色卡做前端：正文排版、辅助面板或一体游玩�
 
 简易状态栏也可以用一幅动态图讲清处境。先想玩家抬头能看见什么、哪个变化值得一眼看出来。[雾港的灯塔](<../../../variables/state3/skill/references/examples/wugang.md#harbour>)把剩余时间画进天色和扫光里。换题材时从故事里另找一个有用的细节。
 
-图片可自备、运行时生成或混合使用。固定素材用[随卡图片](<portable-images.md>)装进卡，前端可按变量状态选择图。聊天已有图片时，在自定义阅读器里复用图片卡及其操作，接法见[一体界面参考](<../references/xiaobaix-heavy-ui.md#host-features>)；独立绘图和语音见[媒体接口](<../references/xiaobaix-capabilities.md#media>)。
+固定素材沿用作品的发布方式。完整作品 CharX 或独立图片包用 CardGallery list 查目录、reference 取页面用法，管理素材和发布见 ReadSkill builtin-card-gallery。嵌入 PNG 卡本体时，用[随卡图片](<portable-images.md>)。聊天已有图片时，在自定义阅读器里复用图片卡及其操作，接法见[一体界面参考](<../references/xiaobaix-heavy-ui.md#host-features>)；独立绘图和语音见[媒体接口](<../references/xiaobaix-capabilities.md#media>)。
 
 ## 在哪里执行代码
 

@@ -8,6 +8,8 @@ export const TASK_SAVE_COPY = Object.freeze({
     commandsRequired: '请输入脚本命令。',
     characterRequired: '请先打开要保存任务的角色卡。',
     changed: '任务已变化，请重新读取后保存。',
+    pending: '上次写回结果尚未确认。请稍后重试；如果仍未恢复，请刷新酒馆后核对角色卡。',
     presetRequired: '请先选择一个 OpenAI 预设。',
     presetChanged: 'Preset was replaced during task save',
+    failure: error => error?.unconfirmed ? TASK_SAVE_COPY.pending : TASK_SAVE_COPY.failed,
 });

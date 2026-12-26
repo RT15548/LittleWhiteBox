@@ -1,5 +1,7 @@
 import { CARD_FIELDS, TEXT_FIELDS } from './files.js';
 import { CHECKS_DIR, DESIGN_FILE, WORK_FILE } from './project-paths.js';
+import { CARD_IMAGE_DEFAULTS, CARD_IMAGE_MODES } from './asset-image.js';
+import { CARD_GALLERY } from '../card-gallery/assistant-contract.js';
 
 export const CARD_FILES = 'CardFiles';
 export const CARD_SAVE_RECOVERY = 'Successful files are already saved. Ask which version to keep for the conflicting files. Keeping the saved version takes no action and leaves the workspace drafts intact. If the user chooses the drafts, retry just those paths with overwritePaths.';
@@ -10,14 +12,14 @@ export const CARD_SKILL = Object.freeze({
     id: 'builtin-card-files', title: '小白X角色卡制作',
     summary: 'Write or revise characters, world settings, dialogue, greetings and narrative style; create or edit character cards. Supports brainstorming and drafting directly in conversation as well as working with card files. The skill covers content writing, prompt organization, CardFlow design notes and card writeback. Read builtin-card-frontend for presentation and builtin-state3 or builtin-state2 for gameplay state.',
     path: 'modules/card-workspace/skill/SKILL.md',
-    tools: [CARD_FILES, CARD_ASSETS],
+    tools: [CARD_FILES, CARD_ASSETS, CARD_GALLERY],
 });
 
 export const FRONTEND_SKILL = Object.freeze({
     id: 'builtin-card-frontend', title: '角色卡前端与交互',
     summary: 'Design story presentation, supporting panels or an integrated play interface. Connect scene entry, reading, player actions and feedback while reusing host chat, variable controls and image operations. Includes a complete integrated-card example; gameplay rules belong to the variable skills.',
     path: 'modules/card-workspace/skill/frontend/SKILL.md',
-    tools: [CARD_FILES, CARD_ASSETS],
+    tools: [CARD_FILES, CARD_ASSETS, CARD_GALLERY],
 });
 
 // Field names are derived from the same projection used by CardFiles.
@@ -66,7 +68,7 @@ export const CARD_TOOL = Object.freeze({ type: 'function', function: {
         'Edit the opened files with Read, Write and apply_patch; ReadSkill builtin-card-files describes the file layout.',
         'open returns {root, avatar, name, files:[{path, name, kind, book?}], reused, warnings?:[{path,message}]}. reused means the workspace already existed. Check warnings for unavailable files and conflicts before relying on saved progress. When rules diverge, trial results describe the local draft only.',
         `Private to this account, outside card exports: ${DESIGN_FILE} (author decisions), ${WORK_FILE} (current work and evidence), ${CHECKS_DIR}/*.json (reusable trials). For substantial work, save milestones with this tool. When resuming after a summary or interruption, read the relevant note and tests if needed to continue.`,
-        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?, conflict?}], note?}. A conflict identifies a missing original or a changed saved version; note gives recovery steps for the conflicting paths. path is the current file path; fromPath identifies the previous path after a rename. unchanged means the draft already matches the saved copy. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
+        'save returns {ok, results:[{path, fromPath?, saved, unchanged?, hasUnsavedEdits?, missingActivationConfig?, error?, conflict?, unconfirmed?}], note?}. unconfirmed means the server may have saved the change. Check the saved card before retrying; refresh replaces drafts. A conflict identifies a missing original or a changed saved version; note gives recovery steps for the conflicting paths. path is the current file path; fromPath identifies the previous path after a rename. unchanged means the draft already matches the saved copy. hasUnsavedEdits marks a newer edit or removal in the workspace; it remains intact.',
         'missingActivationConfig flags an enabled worldbook entry without constant, vector, keyword or a recognized @@activate decorator, including unchanged saves. Check its intended activation: external scripts can activate entries too. If ordinary worldbook triggering is intended, set keywords or constant in the document header settings and save.',
         'refresh replaces the named workspace files with their saved copies and returns {paths, refreshed:true}.',
         'setAvatar saves one workspace image as the selected card\'s cover and chat avatar. Returns {ok:true, avatar, name, sourcePath} after verifying the saved picture.',
@@ -83,12 +85,21 @@ export const CARD_TOOL = Object.freeze({ type: 'function', function: {
     }, required: ['action'], additionalProperties: false },
 } });
 
+const imageFields = {
+    key: { type: 'string', maxLength: 80, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$', description: 'Image key used by the card frontend.' },
+    sourcePath: { type: 'string', description: 'Workspace PNG, JPEG, WebP or GIF path.' },
+    mode: { type: 'string', enum: CARD_IMAGE_MODES, description: `Default auto tries WebP for PNG/JPEG from ${CARD_IMAGE_DEFAULTS.minBytes / 1024} KiB and keeps the smaller copy. webp forces static conversion. original keeps exact bytes and takes no quality or size options.` },
+    quality: { type: 'number', minimum: 0, maximum: 1, description: `WebP quality. Default ${CARD_IMAGE_DEFAULTS.quality}. Explicit quality re-encodes static images including WebP, even if larger.` },
+    maxEdge: { type: 'integer', minimum: 1, description: 'Limit the long edge in pixels, even if resizing increases file size. Omit to keep source dimensions.' },
+};
+
 export const CARD_ASSETS_TOOL = Object.freeze({ type: 'function', function: {
     name: CARD_ASSETS,
     description: [
         'Manage portable images for the current character card. Open its working copy with CardFiles first.',
         'list returns {ok,status,tasks:[{taskPath,name,runtime,assets}],errors:[{taskPath,error}]}. It checks all task files in the open root unless taskPath is provided. Malformed files appear in errors; status is partial when usable image tasks remain, failed when only errors remain, otherwise success.',
-        'set copies a workspace image into the card draft, replacing the image at the same key. It creates a dedicated loader at a new taskPath. remove clears a key from its draft. Both return {ok,taskPath,runtime,asset?,unchanged,draft:true,requiresWriteback:true}; unchanged means the draft already matched the request. These are workspace-only receipts.',
+        'set copies one image or an images batch into the card draft, replacing matching keys. It creates a dedicated loader at a new taskPath. Conversion runs locally on a copy. GIF and animated images keep their original bytes. read and remove take one key. remove clears it from the draft and returns {ok,taskPath,runtime,asset?,unchanged,draft:true,requiresWriteback:true}.',
+        'set returns {ok,taskPath,runtime,asset?,results:[{asset,sourcePath,originalSize,converted,reason?,unchanged}],draftImageBytes?,unchanged,draft:true,requiresWriteback:true}. asset is also present for a single key. originalSize is in bytes; reason explains why the source was retained. draftImageBytes totals images across this card’s draft tasks when all can be read. unchanged means the draft already matched. These are workspace-only receipts.',
         'read opens an existing key as an image for inspection and returns {ok,asset,runtime,images}. The images entries are workspace image references.',
         'An asset is {key,digest,mime,size}; size is in bytes. A runtime is {taskId,reference,readyEvent}; reference is a host-page JavaScript expression for the loader.',
         'CardFiles save of taskPath embeds the draft images in the card. The loader and images travel in the exported card.',
@@ -98,7 +109,8 @@ export const CARD_ASSETS_TOOL = Object.freeze({ type: 'function', function: {
         action: { type: 'string', enum: ['list', 'set', 'remove', 'read'] },
         rootPath: { type: 'string', description: 'Root returned by CardFiles open.' },
         taskPath: { type: 'string', description: 'Dedicated image task path under tasks/ in that root. Required for set, remove and read; optional for list. For the first set, choose a new .md task path.' },
-        key: { type: 'string', maxLength: 80, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$', description: 'Image key used by the card frontend. Required for set, remove and read.' },
-        sourcePath: { type: 'string', description: 'Path to a workspace PNG, JPEG, WebP or GIF. Required for set.' },
+        ...imageFields,
+        images: { type: 'array', minItems: 1, description: 'For set, supply key and sourcePath directly or use images to stage a batch together. Each item has a distinct key and its own conversion options.',
+            items: { type: 'object', required: ['key', 'sourcePath'], additionalProperties: false, properties: imageFields } },
     }, required: ['action', 'rootPath'], additionalProperties: false },
 } });

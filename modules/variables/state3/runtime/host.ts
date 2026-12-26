@@ -150,6 +150,7 @@ export function createHostAdapter({ committed, confirmed }: { committed?: (resul
     };
     const adapter: HostAdapter<HostSnapshot> & {
         view(): { index: number; records: SwipeRecord[]; state: JsonObject; lastReceiptIndex: number; failedRevision?: number; revision: number } | undefined;
+        floorRevision(message: ChatMessage): number | null;
         openingReady(): boolean;
         openingIndex(): number | undefined;
         openingDeleted(removed: number): boolean;
@@ -196,6 +197,7 @@ export function createHostAdapter({ committed, confirmed }: { committed?: (resul
         },
         // Rendering reads the current receipt objects synchronously. Mutating
         // operations still take an isolated snapshot through capture().
+        floorRevision: message => record(message).entries.at(-1)?.revision ?? null,
         view() {
             reconcileReceipts();
             const ctx = state3Context();

@@ -4,6 +4,7 @@ import { readableCardWorkspacePath, readableCardWorkspaceRelativePath, storedCar
 const TOOL_PATH_FIELDS = new Map([
     [TOOL_NAMES.CARD_FILES, ['paths', 'overwritePaths', 'sourcePath']],
     [TOOL_NAMES.CARD_ASSETS, ['rootPath', 'taskPath', 'sourcePath']],
+    [TOOL_NAMES.CARD_GALLERY, ['sourcePath']],
     [TOOL_NAMES.READ_IMAGE, ['path']],
     [TOOL_NAMES.DRAW_IMAGE, ['outputDir']],
     [TOOL_NAMES.SAVE_DRAW_IMAGES, ['outputDir']],
@@ -51,6 +52,9 @@ export async function callReadableWorkspaceTool(name, args, callHost) {
                 ...(typeof file.moveTo === 'string' ? { moveTo: stored(file.moveTo.trim()) } : {}),
             };
         });
+    }
+    if ([TOOL_NAMES.CARD_ASSETS, TOOL_NAMES.CARD_GALLERY].includes(name) && Array.isArray(args.images)) {
+        hostArgs.images = args.images.map(item => typeof item?.sourcePath === 'string' ? { ...item, sourcePath: stored(item.sourcePath) } : item);
     }
 
     function project(value) {

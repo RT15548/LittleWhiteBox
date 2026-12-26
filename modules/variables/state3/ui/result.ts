@@ -1,68 +1,16 @@
-import type { Result, Definition, Diagnostic, Pattern, Source, Change, UpdateStage } from '../types.js';
-import type { ErrorObject } from 'ajv';
-import { COPY, diagnosticHelp, diagnosticLocation, errorText, playerErrorText, parameterIssueText, restorationLabel, restorationText } from './copy.js';
-import { PathIndex } from '../engine/dependencies.js';
-import { getAt, overlaps } from '../engine/data.js';
-import { fieldTitle, parameterIssues } from '../definition/schema-fields.js';
-import { changeTree, type ChangeTree } from './change-tree.js';
-import { effectiveDelta, isOpeningReceipt, isPanelReceipt, isReviewReceipt, lastReview } from '../runtime/history.js';
-import { displayChanges } from '../engine/delta-view.js';
-import { modelSource } from '../definition/stages.js';
+import type { Result, Definition, Pattern, SubmissionItem } from '../types.js';
+import { COPY, restorationText } from './copy.js';
+import { showConditionDetails, showDiagnostics, syntaxRow } from './diagnostics.js';
+import { operationRow } from './submission.js';
 import type { Timeline } from '../runtime/reply-tasks.js';
+import { brief, issueSummary, outcome } from './result-outcome.js';
+import { element, expandableText, fold } from './result-elements.js';
+import { showChanges, showHistory } from './result-changes.js';
+import { taskSummary } from './settlement-progress.js';
 
-export const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] => {
-    const node = document.createElement(tag);
-    if (text !== undefined) {node.textContent = text;}
-    if (className) {node.className = className;}
-    return node;
-};
-/** Display stage only: opening initialization is not a model update stage. */
-export function resultStage(result?: Result, stage?: UpdateStage): 'opening' | UpdateStage | undefined {
-    return result?.ok && result.receipt && isOpeningReceipt(result.receipt) ? 'opening' : stage;
-}
-function failureLabel(issue?: Diagnostic) {
-    if (!issue) {return COPY.steps.failed;}
-    const reason = playerErrorText(issue).replace(/\s+/g, ' ').trim();
-    return [COPY.steps.failed, reason.length > 160 ? reason.slice(0, 160) + '…' : reason].join(' · ');
-}
-export function resultLabel(result?: Result, task?: Timeline): string {
-    const kind = task?.unchanged?.kind;
-    const unchanged = kind && kind !== 'empty' ? COPY.unchanged[kind] : kind ? COPY.noActions : undefined;
-    if (!result) {return unchanged ?? (task?.steps.at(-1)?.phase === 'success' ? COPY.phases.success : COPY.unsettled);}
-    if (!result.ok) {return result.diagnostics[0]?.code === 'cancelled' ? COPY.phases.cancelled : failureLabel(result.diagnostics[0]);}
-    if (!result.committed) {return COPY.previewLabel;}
-    if (result.saved === false) {return COPY.phases.unsaved;}
-    if (result.restoration?.length) {return restorationLabel(result);}
-    if (result.receipt && isPanelReceipt(result.receipt)) {return COPY.manualEdit;}
-    if (lastReview(result.breakdown)) {return COPY.reviewSaved;}
-    const applied = resultStage(result) === 'opening' ? COPY.openingInitialized
-        : unchanged && kind !== 'empty' ? unchanged
-            : result.actions.length ? COPY.actionsApplied(result.actions.length) : result.changes.length ? COPY.phases.success : COPY.noActions;
-    const before = result.receipt?.beforeUpdate;
-    if (before?.outcome === 'failed') {return failureLabel(before.diagnostics[0]);}
-    const outcome = before?.outcome;
-    const label = outcome && outcome !== 'applied' ? COPY.beforeOutcomes[outcome] : applied;
-    if (result.diagnostics.some(issue => issue.code === 'extension-after-failed') || result.saved === undefined) {return label;}
-    return result.restoration ? restorationLabel(result) : label;
-}
-export function showDiagnostics(root: HTMLElement, diagnostics: Diagnostic[], definition?: Definition, author = false) {
-    for (const error of diagnostics) {
-        const rule = [...(definition?.rules || []), ...(definition?.constraints || []), ...(definition?.triggers || [])].find(item => item.id === error.rule);
-        const location = diagnosticLocation(error, definition), help = diagnosticHelp(error);
-        if (location) {root.append(element('p', location));}
-        root.append(element('p', [(author ? errorText : playerErrorText)(error, definition), !error.condition && !error.parameters ? rule?.description ?? error.description : undefined].filter(Boolean).join(' ')));
-        if (help) {root.append(element('p', help));}
-        if (Array.isArray(error.errors) && !error.parameters) {
-            const fields = parameterIssues(error.code === 'state-schema' && definition ? definition.schema : {}, error.errors as ErrorObject[]);
-            for (const field of fields) {root.append(element('p', parameterIssueText(field)));}
-        }
-        if (author) {
-            const details = element('details'); details.append(element('summary', COPY.details));
-            details.append(element('pre', JSON.stringify(error, null, 2)));
-            root.append(details);
-        }
-    }
-}
+export { element, showDiagnostics };
+export { resultLabel, resultStage } from './result-outcome.js';
+
 /** Rule check: whether the draft works, and the opening state it produces. */
 export function showCheck(root: HTMLElement, result: Result) {
     root.replaceChildren();
@@ -117,169 +65,87 @@ export function showCheck(root: HTMLElement, result: Result) {
     opening.append(element('summary', COPY.checkOpening), element('pre', JSON.stringify(result.state, null, 2)));
     root.append(opening);
 }
-export function showResult(root: HTMLElement, result: Result, definition?: Definition, author = false, task?: Timeline) {
-    root.replaceChildren();
-    // Keep the concrete owner visible when schema metadata gives every member the same field title.
-    const changeName = (path: Change['path']) => {
-        const title = fieldTitle(definition?.schema ?? {}, path);
-        return (title ? [...path.slice(0, -1), title] : path).join(' → ');
-    };
-    const changeLine = (change: Change) => {
-        const line = element('div', undefined, 'lwb-state3-change');
-        line.append(element('strong', changeName(change.path)),
-            element('div', change.before === undefined ? `${COPY.added} ＋ ${JSON.stringify(change.after)}` : change.removed ? `${COPY.removed} － ${JSON.stringify(change.before)}` : `${JSON.stringify(change.before)} → ${JSON.stringify(change.after)}`));
-        return line;
-    };
-    const showHistory = () => {
-        const entries = result.breakdown;
-        if (entries?.length) {
-            const log = element('details', undefined, 'lwb-state3-change-group'), body = element('div');
-            log.append(element('summary', COPY.sourceGroup(COPY.changeLog, entries.length)), body);
-            log.addEventListener('toggle', () => {
-                body.replaceChildren();
-                if (!log.open) {return;}
-                entries.forEach((entry, index) => {
-                    const label = isPanelReceipt(entry) ? COPY.manualEdit : isReviewReceipt(entry) ? COPY.reviewEntry : isOpeningReceipt(entry) ? COPY.openingInitialized
-                        : [modelSource('after'), modelSource('before')].includes(entry.source) ? COPY.modelOperation
-                            : entry.source.startsWith('script:') ? COPY.scriptOperation : COPY.cardOperation;
-                    const changes = displayChanges(effectiveDelta(entry));
-                    body.append(element('strong', `${index + 1}. ${label}`));
-                    if (!changes.length) {body.append(element('p', COPY.empty));}
-                    for (const change of changes) {body.append(changeLine(change));}
-                });
-            });
-            root.append(log);
+
+function showSubmission(root: HTMLElement, items: SubmissionItem[], definition?: Definition) {
+    root.append(fold(COPY.submittedList, body => {
+        items.forEach(({ item, status, diagnostics }, index) => {
+            const row = operationRow(index, item, definition, diagnostics);
+            row.dataset.status = status;
+            row.querySelector('summary')!.append(element('span', COPY.itemStatus[status]));
+            body.append(row);
+        });
+    }, 'lwb-state3-change-group'));
+}
+
+function showFailure(root: HTMLElement, result: Result, verdict: ReturnType<typeof outcome>, author: boolean, task?: Timeline, definition?: Definition) {
+    const { failure, rejection, issue, cancelled } = verdict;
+    const refused = failure ?? rejection;
+    if (!refused) {return;}
+    const items = 'items' in refused ? refused.items : undefined;
+    const syntaxRows = issue?.syntax && task?.steps.flatMap(step => {
+        const syntax = step.check?.diagnostics[0]?.syntax;
+        return syntax ? [syntaxRow(syntax, step.request)] : [];
+    });
+    if (!cancelled && issue) {
+        const headline = syntaxRows?.length ? COPY.retryReasons['invalid-json'] : issueSummary(issue, definition);
+        if (items?.length && items.every(item => item.status === 'passed') && issue.operation === undefined) {
+            root.append(element('strong', COPY.batchCheck));
         }
-    };
-    const summary = () => {
-        if (!task?.steps.length) {return;}
-        const duration = (task.steps.at(-1)!.at - task.steps[0].at) / 1000;
-        root.append(element('p', COPY.summary(task.requests ?? 0, task.corrections ?? 0, Math.round(duration * 10) / 10, task.local)));
-    };
+        root.append(element('p', brief(headline, 140), 'lwb-state3-cause'));
+    }
+    const effect = task?.rewound ? COPY.rollbackEffect : items?.length ? COPY.failedBatch(items.length) : rejection ? COPY.actionNotApplied : COPY.failed;
+    root.append(element('p', effect, 'lwb-state3-effect'));
+    if (result.breakdown?.length) {root.append(element('p', COPY.keptEdits));}
+    showConditionDetails(root, issue?.condition);
+    if (items?.length) {showSubmission(root, items, definition);}
+    if (syntaxRows?.length) {root.append(...syntaxRows);}
+    else if (!cancelled && refused.diagnostics.length) {
+        root.append(fold(COPY.failureDetails, body => showDiagnostics(body, refused.diagnostics, definition, author)));
+    }
+}
+
+export function showResult(root: HTMLElement, result: Result, definition?: Definition, author = false, task?: Timeline, floor = false) {
+    root.replaceChildren();
+    const verdict = outcome(result, task);
+    const { title, failure, rejection, unsaved, tone } = verdict;
+    const status = element('p', title, 'lwb-state3-status');
+    status.setAttribute('role', 'status');
+    status.dataset.tone = tone;
+    root.append(status);
+    if (unsaved) {
+        const pending = result.ok && result.rolledBack;
+        root.append(element('p', failure ? COPY.failurePending : pending ? COPY.rollbackPending : COPY.unconfirmed));
+    }
+    const showAttempt = (floor || author && task) && (failure || rejection);
+    if (showAttempt) {showFailure(root, result, verdict, author, task, definition);}
+    if (task?.steps.length) {
+        root.append(element('p', taskSummary(task), 'lwb-state3-summary'));
+    }
     if (!result.ok) {
-        root.append(element('p', task ? COPY.steps.failed : COPY.failed));
-        summary();
-        showDiagnostics(root, result.diagnostics || [], definition, author);
-        showHistory();
+        if (!showAttempt) {showDiagnostics(root, result.diagnostics, definition, author);}
+        showHistory(root, result.breakdown, definition, true);
         return;
     }
-    const restorationWarning = Boolean(result.restoration?.length);
-    if (!result.committed) {
-        if (result.changes.length) {root.append(element('p', COPY.previewed, 'lwb-state3-status'));}
-    } else if (!restorationWarning || result.saved === false) {
-        const status = element('p', result.saved === false ? COPY.unconfirmed
-            : result.receipt?.beforeUpdate?.outcome === 'failed' ? COPY.steps.failed : resultLabel(result, task), 'lwb-state3-status');
-        status.setAttribute('role', 'status'); root.append(status);
-    }
-    summary();
+    if (!result.committed && result.changes.length) {root.append(element('p', COPY.previewed));}
     if (result.restoration?.length) {
         const warning = element('div'); warning.setAttribute('role', 'alert');
-        for (const issue of result.restoration) {
-            warning.append(element('p', restorationText(issue)));
-        }
+        for (const issue of result.restoration) {warning.append(element('p', restorationText(issue)));}
         if (result.restoration.some(issue => ['constraint', 'state-schema'].includes(issue.code))) {warning.append(element('p', COPY.conflictHelp));}
         root.append(warning);
     }
     showDiagnostics(root, result.diagnostics, definition, author);
-    if (result.receipt?.beforeUpdate?.diagnostics.length) {showDiagnostics(root, result.receipt.beforeUpdate.diagnostics, definition, author);}
-    const shown = result.changes;
+    if (!showAttempt && result.receipt?.beforeUpdate?.diagnostics.length) {
+        showDiagnostics(root, result.receipt.beforeUpdate.diagnostics, definition, author);
+    }
     if (task?.noChangeReason && task.unchanged) {
-        root.append(element('p', COPY.aiJudgment(task.noChangeReason), 'lwb-state3-reason'));
+        const reason = COPY.aiJudgment(task.noChangeReason);
+        root.append(expandableText(reason, brief(reason, 64), 'lwb-state3-reason'));
     }
-    if (task?.unchanged && task.unchanged.kind !== 'empty') {
-        if (result.actions.length) {root.append(element('p', COPY.actionsApplied(result.actions.length)));}
-        for (const path of task.unchanged.same) {
-            const line = element('div', undefined, 'lwb-state3-change');
-            const value = getAt(result.state, path);
-            line.append(element('strong', changeName(path)),
-                element('div', value === undefined ? COPY.missingValue : value !== null && typeof value === 'object' ? COPY.unchanged.same
-                    : `${JSON.stringify(value)} → ${JSON.stringify(value)}`));
-            root.append(line);
-        }
-        for (const path of task.unchanged.paths) {
-            const line = element('div', undefined, 'lwb-state3-change');
-            const values = [path[0].before, ...path.map(change => change.after)];
-            line.append(element('strong', changeName(path[0].path)),
-                element('div', values.map(value => value === undefined ? COPY.missingValue : JSON.stringify(value)).join(' → ')));
-            for (const { source } of path) {
-                if (source.kind === 'correct') {line.append(element('small', source.description || COPY.reasons.correct));}
-            }
-            root.append(line);
-        }
+    if (result.actions.length && !failure) {
+        root.append(element('p', [COPY.actionsApplied(result.actions.length), !result.changes.length && COPY.noNetChange].filter(Boolean).join(' · '), 'lwb-state3-count'));
     }
-    const shownReasons = new Set<number>();
-    const sourceInfo = (source?: Source) => {
-        const rule = source?.kind === 'action' ? definition?.actions.find(item => item.id === source.id)
-            : source?.kind === 'trigger' ? definition?.triggers?.find(item => item.id === source.id)
-                : definition?.rules.find(item => item.id === source?.id);
-        const title = source?.title || (rule && 'title' in rule ? rule.title : undefined);
-        // An action's description is its instruction to the update model, not a player-facing explanation.
-        return { label: title || (source ? COPY.reasons[source.kind] : result.breakdown ? COPY.floorTotal : COPY.restoredChanges),
-            description: source?.kind === 'action' ? undefined : source?.description || rule?.description, tag: title || [source && COPY.reasons[source.kind], source?.description].filter(Boolean).join(' · ') };
-    };
-    const sourceKey = (source?: Source) => JSON.stringify([source?.kind, source?.id]);
-    const provenance = new PathIndex<typeof result.provenance[number]>();
-    for (const entry of result.provenance) {provenance.add(entry.path, entry);}
-    const groups = new Map<string, { source?: Source; changes: { change: Change; sources: Source[] }[] }>();
-    for (const change of shown) {
-        const sources = [...new Map([...provenance.overlap(change.path)]
-            .map(item => [sourceKey(item.source), item.source])).values()];
-        const source = sources[0], key = sourceKey(source);
-        if (!groups.has(key)) {groups.set(key, { source, changes: [] });}
-        groups.get(key)!.changes.push({ change, sources });
-    }
-    for (const group of groups.values()) {
-        const section = element('details', undefined, 'lwb-state3-change-group'), info = sourceInfo(group.source);
-        section.open = Boolean(group.source && ['input', 'action'].includes(group.source.kind));
-        const tree = changeTree(group.changes, result.state);
-        section.append(element('summary', COPY.sourceGroup(info.label, tree.length)));
-        if (info.description) {section.append(element('p', info.description, 'lwb-state3-source-description'));}
-        const renderLeaf = ({ change, sources }: typeof group.changes[number]) => {
-            const line = changeLine(change);
-            if (sources.length > 1) {line.append(element('small', sources.slice(1).map(source => sourceInfo(source).tag).join(' / ')));}
-            return line;
-        };
-        const renderNode = (node: ChangeTree<typeof group.changes[number]>): HTMLElement => {
-            if (!node.children.length) {return renderLeaf(node.items[0]);}
-            const branch = element('details', undefined, 'lwb-state3-change'), body = element('div');
-            branch.append(element('summary', COPY.sourceGroup(changeName(node.path), node.children.length)), body);
-            // Closed structures hold no field DOM. Closing releases nested DOM
-            // and its listeners; reopening derives it from the same result.
-            branch.addEventListener('toggle', () => {
-                body.replaceChildren();
-                if (branch.open) {body.append(...node.children.map(renderNode));}
-            });
-            return branch;
-        };
-        for (const note of result.annotations || []) {
-            if (shownReasons.has(note.index) || !group.changes.some(({ change, sources }) =>
-                note.path && overlaps(note.path, change.path) || note.action && sources.some(source => source.id === note.action))) {continue;}
-            const reason = note.fields.find(([key]) => key === 'reason');
-            if (reason) {
-                section.append(element('p', typeof reason[1] === 'string' ? reason[1] : JSON.stringify(reason[1]), 'lwb-state3-reason'));
-                shownReasons.add(note.index);
-            }
-        }
-        const body = element('div'); section.append(body);
-        const expand = () => {
-            body.replaceChildren();
-            if (section.open) {body.append(...tree.map(renderNode));}
-        };
-        section.addEventListener('toggle', expand);
-        expand();
-        root.append(section);
-    }
-    showHistory();
-    for (const annotation of result.annotations || []) {
-        const extras = annotation.fields.filter(([key]) => key !== 'reason' || !shownReasons.has(annotation.index));
-        if (!extras.length) {continue;}
-        const section = element('details');
-        section.append(element('summary', `${COPY.annotation} · ${annotation.index + 1} · ${annotation.action || annotation.path?.join(' → ') || ''}`));
-        const fields = element('dl');
-        for (const [key, value] of extras) {fields.append(element('dt', key), element('dd', typeof value === 'string' ? value : JSON.stringify(value, null, 2)));}
-        section.append(fields); root.append(section);
-    }
-    if (!shown.length && (!result.committed || result.actions.length || result.saved === false || result.restoration)) {
+    showChanges(root, result, definition, task, floor);
+    if (!result.changes.length && !result.actions.length && (!result.committed || result.restoration)) {
         root.append(element('p', COPY.empty));
     }
 }

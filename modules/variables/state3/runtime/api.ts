@@ -5,8 +5,9 @@ import type { readSettings, saveSettings } from './settings.js';
 import type { createState3Updater } from '../model/updater.js';
 import type { ExtensionTest, ExtensionTestResult } from '../extensions/testing.js';
 import type { RefreshOptions, RefreshResult } from '../definition/refresh.js';
+import type { FailureSlot } from './failure-slot.js';
 
-export interface State3Api {
+export interface State3Api extends Pick<FailureSlot, 'getFailure' | 'listFailures' | 'replayFailure' | 'verifyFailure'> {
     stage: SettlementService['stage']; apply: SettlementService['apply']; preview: SettlementService['preview'];
     undo: SettlementService['undo']; inspect: SettlementService['inspect'];
     enable(options?: RunOptions): Promise<Result>;
@@ -19,8 +20,8 @@ export interface State3Api {
     lastResult(): Result | undefined;
     retrySave(): Promise<{ ok: true; saved: true }>;
     settings: typeof readSettings; saveSettings: typeof saveSettings;
-    update(): Promise<Result>;
-    recomputeBefore(index: number): Promise<Result | undefined>;
+    update(options?: { localOnly?: boolean }): Promise<Result>;
+    recomputeBefore(index: number, options?: { localOnly?: boolean }): Promise<Result | undefined>;
     skipBefore(index: number): Promise<Result>;
     undoBefore(index: number): Promise<Result>;
     previewRequest: ReturnType<typeof createState3Updater>['previewRequest'];

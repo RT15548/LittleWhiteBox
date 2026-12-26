@@ -54,7 +54,8 @@ test('V3 assistant surface preserves read/effect classification and excludes pri
     const api = state3JsApiNamespace({ inspect: () => ({ ok: true }), apply: () => { writes++; return { ok: true }; }, secret: () => 'private' });
     assert.equal(api.secret, undefined);
     const manifest = withExtensionJsApiManifest({ allowedPaths: ['ctx.chat'], callablePaths: [], apiSemantics: {}, namespaces: {} });
-    for (const name of ['inspect', 'preview', 'previewRequest', 'tryDefinition', 'checkDraft', 'verifyDraft', 'settings']) {
+    for (const name of ['inspect', 'preview', 'previewRequest', 'tryDefinition', 'checkDraft', 'verifyDraft', 'settings',
+        'listFailures', 'getFailure', 'replayFailure', 'verifyFailure']) {
         assert.equal(analyze({ code: 'return await st.state3.' + name + '();', manifest }).requestKind, 'read');
     }
     for (const name of ['apply', 'undo', 'enable', 'importRules', 'openDraft', 'saveCardDraft']) {

@@ -34,6 +34,7 @@
 ## 小白 agent
 
 - [小白助手](assistant.md)
+- [角色卡图库](card-gallery.md)
 - [小白 OS](xiaobai-os.md)
 - [小白酒馆](tavern.md)
 - [小白电纸书](ebook.md)
@@ -46,4 +47,5 @@
 
 - [外部制作变量 3.0 角色卡](variables-v3-external.md)
 - [画图与语音接口](media-api.md)
+- [角色卡图库取图接口](card-gallery.md#对外取图接口)
 - [Agent 与联网接口](agent-api.md)

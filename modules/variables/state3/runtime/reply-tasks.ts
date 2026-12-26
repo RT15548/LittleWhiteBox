@@ -1,17 +1,23 @@
 import type { ChatMessage, Context } from './host.js';
-import type { Diagnostic, Failure, Path, Result, Success, UpdateStage } from '../types.js';
+import type { Bundle, Diagnostic, Failure, Path, Result, Success, UpdateStage } from '../types.js';
 import { overlaps } from '../engine/data.js';
 import type { RetryProgress } from '../model/retry.js';
 import type { Submission } from '../model/updater.js';
 import { captureReplyVersion } from '../../shared/reply-version.js';
-import { diagnostic } from '../engine/diagnostics.js';
+import { calculationCause, diagnostic } from '../engine/diagnostics.js';
 import { digest } from '../definition/digest.js';
 import { passageText } from '../../shared/passage.js';
 import { stripDrawImageSlots } from '../../../draw/shared/image-marker-syntax.js';
+import { attemptCheck, checkedBatch, failureRecord, lastAttempt, shareAttempts, type AttemptCheck, type Basis, type ObserveUpdate } from './failure-record.js';
+import { createFailureSlot } from './failure-slot.js';
 
 const storyDigest = (message: ChatMessage) => digest(passageText(stripDrawImageSlots(message.mes)).replace(/\s+/g, ' ').trim());
 
-export interface Step { phase: string; at: number; progress?: RetryProgress; issue?: Diagnostic; reason?: string; status?: number; submitted?: number; withdrawn?: boolean; resubmitted?: boolean }
+export interface Step {
+    phase: string; at: number; progress?: RetryProgress; issue?: Diagnostic; reason?: string; status?: number;
+    request?: number;
+    submission?: Submission; check?: AttemptCheck; withdrawn?: boolean; resubmitted?: boolean;
+}
 export interface Unchanged {
     kind: 'same' | 'offset' | 'corrected' | 'empty';
     paths: Success['provenance'][];
@@ -22,12 +28,19 @@ export interface Timeline {
     stage: UpdateStage;
     finished: boolean;
     failure?: Failure;
+    /** A completed before action can be refused without a technical failure. */
+    rejection?: Failure;
     unsaved?: Success;
-    revision?: number;
+    /** null binds a failed attempt to a floor with no receipts. */
+    revision?: number | null;
+    rewound?: boolean;
     noChangeReason?: string;
     requests?: number;
     corrections?: number;
     local?: boolean;
+    resumed?: boolean;
+    archived?: boolean;
+    failureId?: string;
     edited?: boolean;
     unchanged?: Unchanged;
 }
@@ -37,6 +50,9 @@ interface ReplyView extends Timeline {
     current: () => boolean;
 }
 interface Task extends ReplyView {
+    basis?: Basis;
+    bytes?: number;
+    traceBytes?: number;
     intent: 'settle' | 'continue';
     submission?: Submission;
     message: ChatMessage;
@@ -45,10 +61,13 @@ interface Task extends ReplyView {
 interface Generation {
     chat: ChatMessage[]; chatId: string; length: number; type: string; tail?: ChatMessage; text?: string; swipe?: number; versions: number;
     finishedAt?: ChatMessage['gen_finished'];
-    manual?: { task: Task; story: string };
+    // A late host event must not buy the same reply again after its details expire.
+    manual?: { message: ChatMessage; current(): boolean; story: string };
 }
 interface Owner {
     context(): Context;
+    bundle(): Bundle;
+    floorRevision?(message: ChatMessage): number | null;
     enabled(intent: Task['intent']): boolean;
     busy(): boolean;
     retryIndex(): number | undefined;
@@ -56,6 +75,7 @@ interface Owner {
     run(index: number, signal: AbortSignal, intent: Task['intent']): Promise<Result>;
     refresh(): void;
     observe(promise: Promise<void>): void;
+    captureFailed?(error: unknown): void;
 }
 
 function record(task: Timeline, phase: string, progress?: RetryProgress, issue?: Diagnostic) {
@@ -93,10 +113,46 @@ function unchanged(result: Success, submission?: Submission): Unchanged | undefi
 // Older floors get their changes from the chat receipt. Keep only the status
 // and edit tracking once the live diagnostics fall outside the recent window.
 const RECENT_TASKS = 32;
+// Only auxiliary traces and older timelines compete for space. The latest
+// failure has one live slot and never needs a file download to inspect it.
+export const DIAGNOSTIC_BUDGET = 4 * 1024 * 1024;
+const encoder = new TextEncoder();
+
+function briefFailure(failure: Failure): Failure {
+    const diagnostics = failure.diagnostics.slice(0, 1).map(({ code, reason, cause, extension, api }) => {
+        if (code === 'extension-execution') {return { code, extension };}
+        if (code !== 'model-request' && code !== 'model-delivery-unknown') {return { code, reason };}
+        const provider = cause as Diagnostic | undefined;
+        return { code, api, cause: { code: provider?.code, status: provider?.status } };
+    });
+    return { ok: false, diagnostics };
+}
 
 /** The running update owns its request. Only the next reply needs a waiting slot. */
 export function createReplyTasks(owner: Owner) {
     const tasks = new Map<ChatMessage, Task>();
+    const failures = createFailureSlot(owner.context, owner.bundle, () => {trim(); owner.refresh();});
+    const reduced = new WeakMap<Diagnostic[], Failure>();
+    const publicViews = new WeakMap<Failure, Failure>();
+    // Manual updates finish before retain(); queued ones finish after it.
+    // A captured batch can subsequently lose its trace or be archived.
+    function retained(result: Failure): Failure {
+        const shared = reduced.get(result.diagnostics) ?? result;
+        return reduced.get(shared.diagnostics) ?? shared;
+    }
+    function publicFailure(result: Failure) {
+        const shared = retained(result);
+        const cached = publicViews.get(shared);
+        if (cached) {return cached;}
+        if ((!shared.items && !shared.diagnostics[0]?.syntax) || !failures.owns(shared)) {return shared;}
+        // Keep a stable API identity without exposing the replay evidence
+        // or permanently pinning a second copy of the submission.
+        const view: Failure = { ...shared, get items() {return structuredClone(shared.items);},
+            get diagnostics() {return structuredClone(shared.diagnostics);} };
+        publicViews.set(shared, view);
+        failures.bind(failures.currentId, view);
+        return view;
+    }
     let history = new WeakMap<ChatMessage, ReplyView>();
     let generation: Generation | undefined, active: Task | undefined, next: Task | undefined;
     let checking: AbortController | undefined;
@@ -108,25 +164,78 @@ export function createReplyTasks(owner: Owner) {
         tasks.set(message, task);
         return task;
     }
+    function measured(value: unknown) {
+        try {return encoder.encode(JSON.stringify(value)).byteLength;}
+        catch (error) {owner.captureFailed?.(error); return Infinity;}
+    }
     function trim() {
-        if (tasks.size <= RECENT_TASKS) {return;}
         const completed = [...tasks.values()].filter(task => task.finished && !task.unsaved);
-        for (const task of completed.slice(0, -RECENT_TASKS)) {
+        let remaining = DIAGNOSTIC_BUDGET;
+        const pinned = failures.currentId && completed.find(task => task.failureId === failures.currentId);
+        if (pinned) {
+            // The detached record already pays for submissions and checks. Reserve
+            // only timing and non-replayable feedback before considering older floors.
+            const timingBytes = () => measured(pinned.steps.map(({ submission: _submission, check: _check, issue: _issue, ...step }) => step));
+            let cost = timingBytes();
+            if (cost > remaining) {
+                // Keep only request markers and borrowed evidence at the boundary.
+                pinned.steps = pinned.steps.filter((step, index, steps) => index === 0 || index === steps.length - 1
+                    || step.phase === 'sent' || step.submission || step.check || step.issue || step.progress || step.phase === 'resuming');
+                cost = timingBytes();
+            }
+            remaining = Math.max(0, remaining - cost);
+            // A raw provider response is deliberately excluded from the export.
+            // It still consumes space when retained for the live result dialog.
+            const feedback = pinned.failure;
+            if (feedback && !feedback.items) {
+                const bytes = measured(feedback.diagnostics);
+                if (bytes <= remaining) {remaining -= bytes;}
+                else {
+                    pinned.failure = briefFailure(feedback);
+                    reduced.set(feedback.diagnostics, pinned.failure);
+                    failures.bind(pinned.failureId, pinned.failure);
+                }
+            }
+            if ((pinned.traceBytes ?? 0) > remaining) {
+                pinned.traceBytes = 0;
+                if (pinned.failure) {
+                    reduced.set(pinned.failure.diagnostics, pinned.failure);
+                    failures.bind(pinned.failureId, pinned.failure);
+                }
+            }
+            remaining -= pinned.traceBytes ?? 0;
+        }
+        for (const [rank, task] of completed.reverse().entries()) {
+            if (task === pinned) {continue;}
+            task.bytes ??= measured({ steps: task.steps, failure: task.failureId && task.failure?.items ? undefined : task.failure,
+                unchanged: task.unchanged, reason: task.noChangeReason }) + (task.traceBytes ?? 0);
+            if (rank < RECENT_TASKS && task.bytes <= remaining) {remaining -= task.bytes; continue;}
             const message = task.message;
-            const { stage, story, current, revision, requests, corrections, local, steps, failure } = task;
+            const { stage, story, current, revision, requests, corrections, local, resumed, steps, failure, rewound } = task;
             const last = steps.at(-1)!;
-            const diagnostics = failure?.diagnostics.map(({ code, reason, cause, extension, api }) => {
-                if (code === 'extension-execution') {return { code, extension };}
-                if (code !== 'model-request' && code !== 'model-delivery-unknown') {return { code, reason };}
-                const provider = cause as Diagnostic;
-                return { code, api, cause: { code: provider.code, status: provider.status } };
-            });
+            const brief = failure && briefFailure(failure);
+            // If a paid submission is still waiting for local recovery, retain
+            // its dispatch and receipt times, not the discarded batch itself.
+            const markers: Step[] = [{ phase: steps[0].phase, at: steps[0].at }];
+            if (requests && failure && owner.context().chat[owner.retryIndex() ?? -1] === message) {
+                const sent = steps.findIndex(step => step.phase === 'sent' && step.request === requests);
+                if (sent >= 0) {
+                    markers.push({ phase: 'sent', at: steps[sent].at, request: requests });
+                    const received = steps.slice(sent).find(step => step.phase === 'processing');
+                    if (received) {markers.push({ phase: 'processing', at: received.at });}
+                }
+            }
+            markers.push({ phase: last.phase, at: last.at });
+            if (failure && brief) {
+                reduced.set(failure.diagnostics, brief);
+                failures.bind(task.failureId, brief);
+            }
             history.set(message, {
-                stage, story, current, revision, requests, corrections, local, finished: true,
+                stage, story, current, revision, requests, corrections, local, resumed, rewound, finished: true, archived: true, failureId: task.failureId,
                 // A zero delta alone cannot distinguish an empty submission from a rule correction.
                 unchanged: task.unchanged && { kind: task.unchanged.kind, paths: [], same: [] },
-                steps: [{ phase: steps[0].phase, at: steps[0].at }, { phase: last.phase, at: last.at }],
-                failure: diagnostics && { ok: false, diagnostics },
+                steps: markers,
+                failure: brief,
             });
             tasks.delete(message);
         }
@@ -145,9 +254,40 @@ export function createReplyTasks(owner: Owner) {
             if (failed?.outcome === 'failed') {record(task, 'failed', undefined, failed.diagnostics[0]);}
             else {record(task, result.saved === false ? 'unsaved' : 'success', undefined, result.persistence);}
         } else {
-            task.failure = result;
+            // Author-only extension traces include the passage and stage snapshots.
+            // The live result owns them; never retain one such copy per floor.
+            task.failure = { ok: false, diagnostics: result.diagnostics, items: result.items };
+            task.revision = owner.floorRevision?.(task.message);
             record(task, result.diagnostics[0]?.code === 'cancelled' ? 'cancelled' : 'failed', undefined, result.diagnostics[0]);
         }
+        const marker = result.ok ? result.receipt?.beforeUpdate : undefined;
+        const rejected = marker?.outcome === 'rejected';
+        const refusal = rejected ? lastAttempt(task)?.check : undefined;
+        const issues = result.ok ? rejected ? refusal?.diagnostics ?? marker.diagnostics : undefined : result.diagnostics;
+        const basis = task.basis;
+        delete task.basis;
+        if (basis && issues?.length && !['cancelled', 'stale-target', 'context-busy'].includes(issues[0].code)
+            && tasks.get(task.message) === task && task.current()) {
+            try {
+                const record = failureRecord(task, basis, issues, rejected);
+                const saved = failures.capture(record, task.message, task.current);
+                task.failureId = saved.id;
+                shareAttempts(task, saved.attempts);
+                const batch = checkedBatch(saved.attempts.at(-1));
+                if (rejected) {task.rejection = batch;}
+                if (!result.ok && batch && (result.items && batch.items || batch.diagnostics[0]?.syntax)) {
+                    task.failure = batch;
+                    const shared = result.extensions ? { ...batch, extensions: result.extensions } : batch;
+                    reduced.set(result.diagnostics, shared);
+                    failures.bind(saved.id, shared);
+                }
+                failures.bind(saved.id, result);
+            } catch (error) {
+                task.bytes = Infinity;
+                owner.captureFailed?.(error);
+            }
+        }
+        if (issues && result.extensions) {task.traceBytes = measured(result.extensions);}
         trim();
     }
     function stop(task: Task, code: string) {
@@ -155,6 +295,7 @@ export function createReplyTasks(owner: Owner) {
         finish(task, { ok: false, diagnostics: [{ code }] });
     }
     function prune() {
+        failures.prune();
         const chat = new Set(owner.context().chat);
         for (const [message, task] of tasks) {
             if (chat.has(message) && task.current()) {continue;}
@@ -228,7 +369,9 @@ export function createReplyTasks(owner: Owner) {
             const intent = type === 'continue' ? 'continue' : 'settle';
             if (!owner.enabled(intent)) {return;}
             const existing = tasks.get(message);
-            if (existing && existing.current() && (!existing.finished || existing === turn.manual?.task && turn.manual.story === storyDigest(message))) {return;}
+            if (existing && !existing.finished && existing.current()) {return;}
+            const manual = turn.manual;
+            if (manual?.message === message && manual.current() && manual.story === storyDigest(message)) {return;}
             const task = start(message, 'after', intent);
             record(task, 'received');
             if (active || owner.busy()) {record(task, 'queued');}
@@ -259,7 +402,28 @@ export function createReplyTasks(owner: Owner) {
         if (next && (index === undefined || next.message === chat[index])) {stop(next, 'cancelled');}
         wake();
     }
+    const observeUpdate: ObserveUpdate = (index, event) => {
+        const task = tasks.get(owner.context().chat[index]);
+        if (!task || task.finished) {return;}
+        if ('staged' in event) {task.basis = event.staged; return;}
+        // Invalid tool arguments have a request but no decoded operation list.
+        const step = lastAttempt(task);
+        if (step) {step.check = attemptCheck(event.point, event.result);}
+    };
     return {
+        failures, observeUpdate,
+        retained, publicFailure,
+        retainedBefore(result: Success) {
+            const receipt = result.receipt, outcome = receipt?.beforeUpdate?.outcome;
+            if (!result.extensions || !receipt || outcome !== 'failed' && outcome !== 'rejected') {return result;}
+            // The saved marker survives its timeline, but the author-only copy
+            // of host calls belongs to that timeline's diagnostic budget.
+            for (const task of tasks.values()) {
+                if (task.stage === 'before' && task.revision === receipt.revision && task.traceBytes !== 0) {return result;}
+            }
+            const { extensions: _released, ...brief } = result;
+            return brief;
+        },
         begin(type: string) {
             probe();
             checking?.abort(); checking = undefined;
@@ -276,41 +440,64 @@ export function createReplyTasks(owner: Owner) {
         },
         sent(index: number, requests: number, corrections: number) {
             const task = tasks.get(owner.context().chat[index]);
-            if (task && !task.finished) {task.requests = requests; task.corrections = corrections;}
+            if (task && !task.finished) {
+                task.requests = requests; task.corrections = corrections;
+                task.steps.push({ phase: 'sent', at: Date.now(), request: requests });
+            }
         },
         track(index: number, stage: UpdateStage, phase: string, progress?: RetryProgress, issue?: Diagnostic, submission?: Submission) {
             const message = owner.context().chat[index];
             if (!message) {return;}
             let task = tasks.get(message);
             if (phase === 'preparing' && (!task || task.finished)) {
-                const previous = task?.stage === stage && task.current() && owner.retryIndex() === index ? task : undefined;
+                const prior = task ?? history.get(message);
+                const previous = prior?.stage === stage && prior.current() && owner.retryIndex() === index ? prior : undefined;
                 task = start(message, stage);
                 if (previous) {
                     // A local retry uses the original model input, even after a prose edit.
                     task.story = previous.story;
                     task.requests = previous.requests;
                     task.corrections = previous.corrections;
+                    task.resumed = true;
+                    task.rewound = previous.rewound;
+                    task.local = previous.local;
+                    task.steps = previous.steps.map(step => ({ ...step }));
+                    const write = lastAttempt(task);
+                    const cause = write?.check?.diagnostics[0] ?? previous.failure?.diagnostics[0];
+                    record(task, 'resuming', undefined, cause && calculationCause(cause));
+                    if (write?.submission) {
+                        // The latest calculation owns this request's verdict. Do not
+                        // label the previous failed calculation as a new AI write.
+                        delete write.check;
+                    }
                     // Claim the current text for late host events independently of the paid input.
-                    if (stage === 'after' && generation) {generation.manual = { task, story: storyDigest(message) };}
+                    if (stage === 'after' && generation) {generation.manual = { message, current: task.current, story: storyDigest(message) };}
                 }
             }
             if (!task || task.finished || ['success', 'failed', 'cancelled', 'unsaved'].includes(phase)) {return;}
+            if (phase === 'rewound') {task.rewound = true;}
             if (stage === 'after' && phase === 'capturing') {
                 task.story = storyDigest(message);
                 task.checkedText = message.mes;
                 task.edited = false;
-                if (generation && task !== active) {generation.manual = { task, story: task.story };}
+                if (generation && task !== active) {generation.manual = { message, current: task.current, story: task.story };}
             }
             if (submission) {
                 task.submission = submission;
-                if (submission.local) {task.local = true; record(task, phase); return;}
-                const submitted = submission.state.length;
-                const withdrawn = !submitted && task.steps.some(step => step.submitted);
-                task.steps.push({ phase, at: Date.now(), submitted, withdrawn, resubmitted: Boolean(task.corrections) });
+                if (task.resumed && task.steps.some(step => step.submission)) {return;}
+                if (submission.local) {task.local = true; task.steps.push({ phase, at: Date.now(), submission }); return;}
+                const withdrawn = !submission.state.length && task.steps.some(step => step.submission?.state.length);
+                task.steps.push({ phase, at: Date.now(), submission, withdrawn, resubmitted: Boolean(task.corrections) });
             } else {record(task, phase, progress, issue);}
         },
         complete(index: number, result: Result) {
             const task = tasks.get(owner.context().chat[index]);
+            // A failed before update publishes only its marker after the actual attempt.
+            const attempt = task ?? history.get(owner.context().chat[index]);
+            if (attempt?.failure && attempt.stage === 'before' && result.ok && result.receipt?.beforeUpdate?.outcome === 'failed') {
+                attempt.revision = result.receipt.revision;
+                failures.bind(attempt.failureId, result);
+            }
             if (task && task !== active && task !== next) {finish(task, result);}
         },
         confirmed() {
@@ -337,6 +524,7 @@ export function createReplyTasks(owner: Owner) {
         },
         clear() {
             cancel();
+            failures.clear();
             active = next = undefined; tasks.clear(); history = new WeakMap();
             wake();
         },

@@ -6,10 +6,9 @@ export const MESSAGE_ACTION_COPY = {
     delete: { label: '删除', title: '删除这条消息' },
     'save-edit': { label: '保存', title: '保存这条消息的修改' },
     'cancel-edit': { label: '取消', title: '取消本次修改' },
-    success: { label: '已复制', title: '已复制' },
-    error: { label: '复制失败', title: '复制失败' },
     editor: '编辑消息',
     copied: '已复制整条消息',
+    copyFailed: '复制失败',
     empty: '消息内容不能为空',
     updated: '消息已更新',
     deleted: '消息已删除',
@@ -19,7 +18,7 @@ export const MESSAGE_ACTION_COPY = {
 };
 const COPY = MESSAGE_ACTION_COPY;
 
-export function createMessageActions(state) {
+export function createMessageActions() {
     const expanded = new WeakSet();
 
     return function appendMessageActions(bubble, message, messageIndex, availableActions, editing) {
@@ -28,8 +27,7 @@ export function createMessageActions(state) {
         actions.setAttribute('aria-label', COPY.actions);
         const definitions = editing ? ['save-edit', 'cancel-edit'] : availableActions;
         for (const action of definitions) {
-            const feedback = state.messageActionFeedback?.[`${action}:${messageIndex}`];
-            const copy = COPY[feedback] || COPY[action];
+            const copy = COPY[action];
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'xb-assistant-message-action';
@@ -54,6 +52,12 @@ export function createMessageActions(state) {
         };
         setOpen(expanded.has(message));
         bubble.addEventListener('click', event => {
+            if (event.target.closest('button[data-message-action]')) {
+                // The confirmation dialog returns focus to the element active when it opens.
+                if (event.detail === 0) bubble.focus({ preventScroll: true });
+                setOpen(false);
+                return;
+            }
             if (event.target.closest('a, button, input, textarea, select, details, iframe, [contenteditable]')) return;
             if (bubble.ownerDocument.getSelection()?.isCollapsed === false) return;
             setOpen(actions.hidden);

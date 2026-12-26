@@ -13,6 +13,7 @@ import { diagnostic, reject } from '../engine/diagnostics.js';
 import { settle } from '../engine/settle.js';
 import { buildUpdateTask } from '../model/prompts.js';
 import { createUpdateRetries } from '../model/retry.js';
+import { diagnosticFacts } from '../engine/diagnostic-facts.js';
 import { checkOperands, needsModel, SUBMIT_TOOL } from '../model/tools.js';
 import type { createState3Updater } from '../model/updater.js';
 import { COPY } from '../ui/copy.js';
@@ -50,7 +51,7 @@ async function update(bundle: Bundle, submissions: JsonObject[]) {
     host.load({ ...opening, records: [...opening.records, { entries: [] }] });
     const original = host.saved(), counts = host.counts(), requests: AgentChatInput[] = [];
     const factory = runInNewContext(updaterSource + '\ncreateState3Updater', {
-        AbortController, structuredClone, setTimeout, correctionTask, handoffReceipt, createUpdateRetries, diagnostic, reject, digest, modelSource,
+        AbortController, structuredClone, setTimeout, correctionTask, handoffReceipt, createUpdateRetries, diagnosticFacts, diagnostic, reject, digest, modelSource,
         checkOperands, revise, revisionTask, needsModel, SUBMIT_TOOL, TOOL_CALL_LIMIT, activeTools, buildUpdateTask, mergeAbortSignals,
         getContext: () => ({ chat }), latestUserIndex: () => -1, beforeFloorOutcome: () => undefined,
         passageText: (text: string) => text, exposeVariableReads: () => () => {}, variableModel: async () => ({ modelId: 'm', label: 'main' }),
@@ -69,6 +70,24 @@ async function update(bundle: Bundle, submissions: JsonObject[]) {
     const updater = factory({ service: host.service as never, adapter: host.adapter as never, available() {} });
     return { result: await updater.update({ index: 1, stage: 'after' }), requests, original, counts, saved: host.saved(), after: host.counts() };
 }
+
+// The next model request needs the refusal for this particular input. A generic
+// predicate failure can waste the remaining requests repeating the same choice.
+test('the correction receives the predicate denial and a different target can succeed', async () => {
+    const bundle = card(false);
+    bundle.definition.initial.group = { A: { score: 1 }, B: { score: 1 } };
+    bundle.definition.functions.eligible = { reads: [], description: 'Eligibility' };
+    bundle.functions.eligible = '([who], {deny}) => who === "B" || deny("inactive", "Member is inactive")';
+    const eligible = { call: 'eligible', args: [{ param: ['who'] }] };
+    bundle.definition.actions[0].requires = { op: 'if', args: [eligible, { literal: true }, { literal: false }] };
+    const model = await update(bundle, [{ who: 'A' }, { who: 'B' }]);
+    assert.equal(model.requests.length, 2);
+    const report = JSON.parse(String(model.requests[1].messages.at(-1)?.content).split('\n\n').at(-1)!);
+    const condition = report.errors[0].items[0].diagnostics[0].condition;
+    assert.equal(condition.denial.code, 'inactive');
+    assert.ok(condition.denial.message);
+    assert.deepEqual(accepted(model.result).state, { group: { A: { score: 1 }, B: { score: 2 } } });
+});
 
 // Identical failure code and address. Only the submitted target can be corrected by a second model request.
 test('V12: an absent input target can be corrected, an absent authored reference stops immediately', async t => {

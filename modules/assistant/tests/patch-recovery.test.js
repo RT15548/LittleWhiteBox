@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyPatchUpdateToText } from '../../agent-core/tools/apply-patch.js';
-import { sliceLinesWithBudget } from '../shared/read-window.js';
+import { MAX_READ_LINE_CHARS, MAX_READ_RETURN_CHARS, sliceLinesWithBudget } from '../shared/read-window.js';
+import { formatToolResultDisplay } from '../app-src/tooling.js';
 import { loadWorkspaceHostTools } from './helpers/workspace-host.js';
 
 const path = 'local/demo.html';
@@ -10,6 +11,34 @@ const lines = ['<section id="hud">', '  <output>0</output>', '  <button>查看</
 const html = lines.join('\r\n');
 const apply = (edits, source = html) => applyPatchUpdateToText(source, edits, path).content;
 const edit = (oldString, newString) => ({ oldString, newString });
+
+// Lost source / wrong edits: a minified line, including split-boundary emoji,
+// must be recoverable from the tool cursor without certifying a partial quote.
+test('workspace Read resumes inside a line and then advances to the following numbered lines', async () => {
+    const host = await loadWorkspaceHostTools();
+    const long = JSON.stringify('甲'.repeat(MAX_READ_LINE_CHARS - 2) + '🦊' + 'b'.repeat(MAX_READ_RETURN_CHARS - 3) + '🌊结尾');
+    const options = { localSources: [], onLocalSourcesUpdated(value) { options.localSources = value; } };
+    await host('Write', { filePath: path, content: ['head', long, 'tail'].join('\n') }, options);
+    const read = args => host('Read', { filePath: path, scope: 'local', ...args }, options);
+    const head = await read();
+    assert.equal(head.content, '1\thead');
+    let args = { offset: head.nextOffset }, body = '';
+    while (args.offset === 2) {
+        const part = await read(args);
+        assert.equal(part.contentFormat, 'line_fragment');
+        assert.equal(part.charOffset, body.length);
+        assert.ok(part.truncated && part.content.isWellFormed() && part.content.length);
+        body += part.content;
+        assert.ok(body.length <= long.length);
+        args = formatToolResultDisplay({ toolName: 'Read', content: JSON.stringify(part) }).readNext;
+    }
+    assert.equal(body, long);
+    const tail = await read(args);
+    assert.equal(tail.content, '3\ttail');
+    assert.equal(tail.nextOffset, null);
+    assert.equal((await read({ offset: 2, charOffset: MAX_READ_LINE_CHARS })).ok, false);
+    assert.equal((await read({ offset: 2, charOffset: long.length })).ok, false);
+});
 
 test('adjacent quoted replacements each keep their own closing and opening quote', () => {
     const a = edit('A', '"A"'), b = edit('B', '"B"');

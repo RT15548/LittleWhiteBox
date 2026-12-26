@@ -7,6 +7,7 @@ const METHODS = Object.freeze({
     exportRules: 'read', prepareRuleImport: 'read', importRules: 'write', tryDefinition: 'read', checkDraft: 'read', inspect: 'read', preview: 'read', previewRequest: 'read', settings: 'read',
     verifyDraft: 'read', openDraft: 'write', saveCardDraft: 'write', enable: 'write', apply: 'write', undo: 'write',
     saveSettings: 'write', retrySave: 'write', testExtension: 'write',
+    listFailures: 'read', getFailure: 'read', replayFailure: 'read', verifyFailure: 'read',
 });
 interface Manifest {
     allowedPaths?: string[]; callablePaths?: string[]; apiSemantics?: Record<string, string>;
@@ -44,9 +45,14 @@ function callAuthoringApi(name: string, call: (...args: unknown[]) => unknown, a
         args = [...args];
         args[0] = mapDraftPaths(args[0] as Draft, storedCardWorkspacePath);
     }
-    if (name === 'verifyDraft' && signal) {
-        const options = args[2] as { signal?: AbortSignal } | undefined;
-        args[2] = { ...options, signal: mergeAbortSignals(signal, options?.signal) };
+    if (name === 'verifyFailure') {
+        args = [...args];
+        args[1] = mapDraftPaths(args[1] as Draft, storedCardWorkspacePath);
+    }
+    if (['verifyDraft', 'replayFailure', 'verifyFailure'].includes(name) && signal) {
+        const index = name === 'replayFailure' ? 1 : 2;
+        const options = args[index] as { signal?: AbortSignal } | undefined;
+        args[index] = { ...options, signal: mergeAbortSignals(signal, options?.signal) };
     }
     const result = call(...args);
     if (name === 'openDraft') {

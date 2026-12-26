@@ -1,5 +1,4 @@
-import { DIRECT_INPUTS, inputFields } from '../engine/input.js';
-import { reject } from '../engine/diagnostics.js';
+import { DIRECT_INPUTS, inputFields, type CheckItem } from '../engine/input.js';
 import type { Compiled, CompiledAction, JsonObject, UpdateStage } from '../types.js';
 import { allowsStage, directWriteScopes } from '../definition/stages.js';
 import { clone, getAt } from '../engine/data.js';
@@ -12,12 +11,16 @@ export const SUBMIT_TOOL = 'write';
 
 // Only AI writes reserve execution operands. Other keys belong to card authors.
 const operands = new Set(['action', 'params', 'op', 'path', ...Object.values(DIRECT_INPUTS).flatMap(input => Object.keys(input.parameters))]);
-export function checkOperands(op: JsonObject) {
+const annotations = { reason: { type: 'string' }, old: {} } as const;
+export const checkOperands: CheckItem = (op, issues) => {
+    if (Object.hasOwn(op, 'reason') && typeof op.reason !== annotations.reason.type) {
+        issues.push({ code: 'model-submission', reason: 'invalid-reason', field: 'reason', expected: annotations.reason.type });
+    }
     if (!op.action && (typeof op.op !== 'string' || !Object.hasOwn(DIRECT_INPUTS, op.op))) {return;}
     const allowed = inputFields(op);
     const conflicting = Object.keys(op).filter(key => operands.has(key) && !allowed.includes(key));
-    if (conflicting.length) {reject('model-submission', { reason: 'conflicting-operands', conflicting, allowed });}
-}
+    if (conflicting.length) {issues.push({ code: 'model-submission', reason: 'conflicting-operands', conflicting, allowed });}
+};
 
 export function needsModel(compiled: Compiled, stage: UpdateStage) {
     return directWriteScopes(compiled.plan, stage).length > 0
@@ -87,15 +90,14 @@ export function getInputSchema(compiled: Compiled, stage?: UpdateStage, location
             description: 'Field-name segments within a writable scope in the writing guide.' };
         for (const [op, input] of Object.entries(DIRECT_INPUTS)) {
             operations.push({ type: 'object', description: input.description, required: ['op', 'path', ...Object.keys(input.parameters)],
-                properties: { op: { enum: [op] }, path, ...input.parameters,
-                    reason: { type: 'string' }, old: {} }, additionalProperties: true });
+                properties: { op: { enum: [op] }, path, ...input.parameters, ...annotations }, additionalProperties: true });
         }
     }
     for (const action of [...compiled.actions.values()].filter(action => allowsStage(compiled.plan, action, stage))) {
         operations.push({ type: 'object', required: ['action', 'params'], properties: {
             action: { enum: [action.id] },
             params: actionInput(action, `${location}/items/anyOf/${operations.length}/properties/params`) as JsonObject,
-            reason: { type: 'string' }, old: {},
+            ...annotations,
         }, additionalProperties: true });
     }
     return { type: 'array', items: operations.length ? { anyOf: operations } : false };

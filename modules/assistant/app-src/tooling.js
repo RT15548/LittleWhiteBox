@@ -7,11 +7,13 @@ import { ACTIVITY_COPY } from './ui/activity-copy.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../agent-core/runtime/tool-arguments.js';
 import { getToolResultReadDefinition, TOOL_RESULT_READ, withPagedToolResult } from '../../agent-core/runtime/tool-result-contract.js';
 import { CARD_TOOL, CARD_ASSETS_TOOL, SET_CARD_AVATAR_ACTION } from '../../card-workspace/assistant-contract.js';
+import { GALLERY_TOOL, CARD_GALLERY } from '../../card-gallery/assistant-contract.js';
 import { drawTools, DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, DRAW_COPY } from '../../draw/assistant/contract.js';
 import { READ_IMAGE, READ_IMAGE_TOOL, IMAGE_COPY, imageResultFiles } from '../shared/image-tools.js';
 import { COPY as CARD_COPY } from '../../card-workspace/copy.js';
 import { isPrivateCardPath } from '../../card-workspace/paths.js';
 import { LOOKUP_SCOPES, LOOKUP_SCOPE_PROJECT, LOOKUP_SCOPE_LOCAL } from '../shared/lookup-scope.js';
+import { MAX_READ_LINES, MAX_READ_LINE_CHARS, MAX_READ_RETURN_CHARS } from '../shared/read-window.js';
 import { INSPECT_PAGE, getInspectPageTool } from '../../live-page-inspection/tool-contract.ts';
 import { COPY as INSPECTION_COPY } from '../../live-page-inspection/contract.ts';
 import { PAGE_VIEW_COPY } from '../../live-page-inspection/page-view-copy.js';
@@ -32,6 +34,7 @@ export const TOOL_NAMES = {
     READ_LOGS: READ_LOGS_TOOL.function.name,
     INSPECT_PAGE,
     CARD_FILES: CARD_TOOL.function.name,
+    CARD_GALLERY,
     CARD_ASSETS: CARD_ASSETS_TOOL.function.name,
     DRAW_IMAGE, DRAW_PRESETS, SAVE_DRAW_IMAGES, READ_IMAGE,
     LS: 'LS',
@@ -75,6 +78,7 @@ const BASE_TOOL_DEFINITIONS = [
     withPagedToolResult(READ_LOGS_TOOL),
     CARD_TOOL,
     CARD_ASSETS_TOOL,
+    GALLERY_TOOL,
     IMAGE_TOOLS_SLOT,
     {
         type: 'function',
@@ -153,7 +157,8 @@ const BASE_TOOL_DEFINITIONS = [
             name: TOOL_NAMES.READ,
             description: [
                 'Read the current contents of a text file as numbered lines, or list a directory.',
-                'Returns up to 2000 lines or entries with nextOffset for the following range; nextOffset is null at the end.',
+                `Returns up to ${MAX_READ_LINES} lines or entries with nextOffset for the following range; nextOffset is null at the end.`,
+                `Workspace lines longer than ${MAX_READ_LINE_CHARS} characters start with a preview. A line_fragment contains unnumbered text from charOffset. While nextCharOffset is present, pass nextOffset and nextCharOffset together as offset and charOffset to resume that line. Continuations return up to ${MAX_READ_RETURN_CHARS} characters.`,
                 'All results in a tool batch share the next model request\'s context budget. Read needed sections with offset and limit; page through large files in successive batches.',
             ].join('\n'),
             parameters: {
@@ -162,8 +167,9 @@ const BASE_TOOL_DEFINITIONS = [
                     filePath: { type: 'string', description: 'File or directory to read.' },
                     scope: lookupScopeParameter('filePath'),
                     offset: { type: 'number', description: '1-based line or entry offset. Default 1.' },
-                    limit: { type: 'number', description: 'Lines or entries to return. Default 2000, max 2000.' },
-                    tail: { type: 'number', description: 'Return the last N lines of a file, max 2000. Use alone, without offset or limit.' },
+                    charOffset: { type: 'integer', minimum: 0, description: 'Workspace text only. Zero-based UTF-16 position within the requested line, from nextCharOffset. Default 0.' },
+                    limit: { type: 'number', description: `Lines or entries to return. Default and maximum ${MAX_READ_LINES}.` },
+                    tail: { type: 'number', description: `Return the last N lines of a file, max ${MAX_READ_LINES}. Use alone, without offset, charOffset or limit.` },
                 },
                 required: ['filePath'],
                 additionalProperties: false,
@@ -599,6 +605,7 @@ export function describeToolCall(name, args = {}) {
         case TOOL_NAMES.SAVE_DRAW_IMAGES: return args.receiptId ? DRAW_COPY.save : DRAW_COPY.pending;
         case TOOL_NAMES.READ_IMAGE: return IMAGE_COPY.read;
         case TOOL_NAMES.CARD_ASSETS: return CARD_COPY.assetActions[args.action] || CARD_COPY.assets;
+        case TOOL_NAMES.CARD_GALLERY: return '角色卡图库' + (args.key ? ' · ' + args.key : '');
         case TOOL_NAMES.READ_LOGS:
             return LOG_TOOL_COPY.label;
         case TOOL_NAMES.INSPECT_PAGE:
@@ -728,8 +735,15 @@ export function formatToolResultDisplay(message) {
             ].join('\n\n'),
         };
         if (parsed.ok === true && parsed.draft && parsed.requiresWriteback) return {
-            summary: parsed.unchanged ? CARD_COPY.assetDraftUnchanged : CARD_COPY.assetDraftNote,
-            details: [parsed.asset?.key, parsed.taskPath].filter(Boolean).join('\n'),
+            summary: CARD_COPY.assetReceipt(parsed),
+            details: [
+                ...(Array.isArray(parsed.results) ? parsed.results.map(item => [
+                    CARD_COPY.assetPreparedLine(item.asset.key, item.originalSize, item.asset.size),
+                    CARD_COPY.assetRetained[item.reason],
+                ].filter(Boolean).join(' · ')) : [parsed.asset?.key]),
+                Number.isFinite(parsed.draftImageBytes) ? CARD_COPY.assetTotal(parsed.draftImageBytes) : '',
+                parsed.taskPath,
+            ].filter(Boolean).join('\n'),
         };
     }
 
@@ -737,6 +751,16 @@ export function formatToolResultDisplay(message) {
     if (delegateToolResult) return delegateToolResult;
 
     const images = imageResultFiles(parsed);
+    if (message.toolName === TOOL_NAMES.CARD_GALLERY && parsed.ok && !images.length) {
+        if (parsed.pending) return { summary: '角色卡图库 · 有待处理的修改', details: parsed.message };
+        if (parsed.items) return {
+            summary: '角色卡图库 · ' + parsed.items.length + ' 张图片',
+            details: parsed.items.map(item => [item.group, item.name, '引用名：' + item.key].filter(Boolean).join(' · ')).join('\n'),
+        };
+        if (parsed.missing) return { summary: parsed.ready ? '图库检查完成' : '图片资源包需要补充或更新', details: parsed.missing.join('、') };
+        if (parsed.html) return { summary: '引用名：' + parsed.key, details: [parsed.html, parsed.background, parsed.css, parsed.js].join('\n') };
+        if (parsed.name) return { summary: parsed.format === 'charx' ? '已导出完整作品' : '已导出图片资源包', details: parsed.name };
+    }
     if (images.length) return { summary: [[TOOL_NAMES.DRAW_IMAGE, TOOL_NAMES.SAVE_DRAW_IMAGES].includes(message.toolName) ? DRAW_COPY.saved(images.length) : IMAGE_COPY.result(images.length), parsed.ok === false ? parsed.message || parsed.error : ''].filter(Boolean).join(' · '), details: images.map(file => `[${file.name}](<${file.path}>)`).join('\n') };
 
     if (message.toolName === TOOL_NAMES.INSPECT_PAGE) {
@@ -744,6 +768,7 @@ export function formatToolResultDisplay(message) {
         return {
             summary: parsed.ok === false ? parsed.message : [INSPECTION_COPY.result, parsed.next ? INSPECTION_COPY.continued : ''].filter(Boolean).join(' · '),
             details: [parsed.frame ? JSON.stringify(parsed.frame, null, 2) : '', parsed.content || ''].filter(Boolean).join('\n\n'),
+            ...(parsed.next && { readNext: parsed.next }),
         };
     }
 
@@ -954,6 +979,7 @@ export function formatToolResultDisplay(message) {
 
     if (message.toolName === TOOL_NAMES.READ) {
         const isDirectory = parsed.entryType === 'directory' || parsed.contentFormat === 'directory_entries';
+        const fragment = parsed.contentFormat === 'line_fragment';
         const totalLinesLabel = Number.isFinite(parsed.totalLines)
             ? `共 ${parsed.totalLines} 行`
             : parsed.totalLinesKnown === false
@@ -972,7 +998,9 @@ export function formatToolResultDisplay(message) {
                 lines.push('当前已是完整读取结果。');
             }
         } else {
-            if (Number.isFinite(Number(parsed.tailLines)) && parsed.tailLines > 0) {
+            if (fragment) {
+                lines.push(ACTIVITY_COPY.readFragment(parsed.startLine));
+            } else if (Number.isFinite(Number(parsed.tailLines)) && parsed.tailLines > 0) {
                 lines.push(`范围：末尾 ${Number(parsed.tailLines)} 行 / ${totalLinesLabel}`);
             } else {
                 lines.push(`范围：第 ${parsed.startLine || 1} 行到第 ${parsed.endLine || 0} 行 / ${totalLinesLabel}`);
@@ -982,16 +1010,18 @@ export function formatToolResultDisplay(message) {
                     ? '格式：末尾内容'
                     : '格式：带行号内容');
             }
-            if (parsed.autoChunked) {
+            if (parsed.autoChunked && !fragment) {
                 lines.push('文件较大，当前自动返回首段。');
             }
-            if (parsed.charLimited) {
+            if (parsed.charLimited && !fragment) {
                 lines.push('当前结果还受输出预算限制，继续读取时请按 nextOffset 往后读。');
             }
             if (parsed.hasMoreBefore) {
                 lines.push('前面还有内容。');
             }
-            if (parsed.hasMoreAfter) {
+            if (parsed.nextCharOffset != null) {
+                lines.push(ACTIVITY_COPY.moreInLine);
+            } else if (parsed.hasMoreAfter) {
                 lines.push(`后面还有内容；如需继续，可从第 ${parsed.nextOffset} 行继续读。`);
             }
             if (!parsed.hasMoreBefore && !parsed.hasMoreAfter) {
@@ -1001,6 +1031,10 @@ export function formatToolResultDisplay(message) {
         return {
             summary: lines.filter(Boolean).join('\n'),
             details: String(parsed.content || ''),
+            ...(!isDirectory && parsed.hasMoreAfter && { readNext: {
+                filePath: parsed.path, scope: parsed.scope, offset: parsed.nextOffset,
+                ...(parsed.nextCharOffset != null && { charOffset: parsed.nextCharOffset }),
+            } }),
         };
     }
 

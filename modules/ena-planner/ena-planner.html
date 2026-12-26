@@ -1,219 +1,150 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
-
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="mobile-web-app-capable" content="yes">
-  <title>Ena Planner</title>
-  <link rel="stylesheet" href="./ena-planner.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>剧情规划</title>
+    <link rel="stylesheet" href="./ena-planner.css">
 </head>
-
 <body>
-  <div class="container">
-
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <symbol id="pen" viewBox="0 0 24 24"><path d="m4 16 12-12a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L8 20l-5 1Zm10-10 4 4M3 21h17"/></symbol>
+        <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.2"/><circle cx="15" cy="17" r="2.2"/></symbol>
+        <symbol id="pages" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7m-7 4h5"/></symbol>
+        <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+        <symbol id="wave" viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-10 2 3h3"/></symbol>
+        <symbol id="cross" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+        <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+        <symbol id="up" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+        <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+        <symbol id="more" viewBox="0 0 24 24"><path stroke-width="3.3" d="M5 12h.1M12 12h.1M19 12h.1"/></symbol>
+        <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></symbol>
+        <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    </svg>
     <header>
-      <div class="header-left">
-        <h1>Ena<span>Planner</span></h1>
-        <div class="subtitle">Story Planning · LLM Integration —— Created by Hao19911125</div>
-      </div>
-      <div class="stats">
-        <div class="stat">
-          <div class="stat-val" id="ep_badge"><span class="hl">未启用</span></div>
-          <div class="stat-lbl">状态</div>
+        <h1><svg><use href="#pen"/></svg>剧情规划</h1>
+        <nav aria-label="规划设置">
+            <button data-view="general" aria-current="page"><svg><use href="#sliders"/></svg>常规</button>
+            <button data-view="prompt"><svg><use href="#pages"/></svg>提示词</button>
+            <button data-view="context"><svg><use href="#layers"/></svg>上下文</button>
+            <button data-view="debug"><svg><use href="#wave"/></svg>调试</button>
+        </nav>
+        <div class="header-end">
+            <output id="ep_save_status"></output>
+            <button id="ep_retry" hidden>重试</button>
+            <button class="icon" id="ep_close" aria-label="关闭" title="关闭"><svg><use href="#cross"/></svg></button>
         </div>
-        <div class="stat">
-          <div class="stat-val" id="ep_save_status">就绪</div>
-          <div class="stat-lbl">保存</div>
-        </div>
-        <button class="modal-close" id="ep_close" title="关闭">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
-      </div>
     </header>
-
-    <!-- Desktop tabs -->
-    <div class="nav-tabs">
-      <div class="nav-item active" data-view="quickstart">快速开始</div>
-      <div class="nav-item" data-view="api">API 配置</div>
-      <div class="nav-item" data-view="prompt">提示词</div>
-      <div class="nav-item" data-view="context">上下文</div>
-      <div class="nav-item" data-view="debug">调试</div>
-    </div>
-
-    <main class="app-main">
-
-      <!-- ── 快速开始 ── -->
-      <div id="view-quickstart" class="view active">
-        <div class="tip-box">
-          <div class="tip-icon">ℹ</div>
-          <div class="tip-text">
-            <strong>工作流程：</strong>发送原文 → 酒馆准备同轮上下文 → USER 楼层下方流式预览规划 → 点击“发送”保存规划并生成正文。可停止或重新规划；不操作就保留临时预览，不自动保存规划或生成正文。
-          </div>
-        </div>
-
-        <section class="card">
-          <div class="card-title">基本设置</div>
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">启用规划器</label>
-              <select id="ep_enabled" class="input">
-                <option value="true">开启</option>
-                <option value="false">关闭</option>
-              </select>
+    <main inert>
+        <section id="general" class="view scroll">
+            <div class="column">
+                <div class="settings">
+                    <label>启用规划器<input type="checkbox" role="switch" id="ep_enabled"></label>
+                    <label>合并连续 System 消息<input type="checkbox" role="switch" id="ep_merge_system_msgs"></label>
+                </div>
+                <div class="line">
+                    <h2>API 预设</h2>
+                    <button class="plain" id="ep_run_test"><svg><use href="#wave"/></svg>测试规划 API</button>
+                    <button id="ep_manage" aria-expanded="false" aria-controls="planner-text-api">管理预设<svg><use href="#down"/></svg></button>
+                </div>
+                <output id="ep_test_status"></output>
+                <div id="planner-text-api" class="compact"></div>
             </div>
-            <div class="form-group">
-              <label class="form-label">合并连续 system</label>
-              <select id="ep_merge_system_msgs" class="input">
-                <option value="false">关闭</option>
-                <option value="true">开启</option>
-              </select>
+        </section>
+        <section id="prompt" class="view" hidden>
+            <div class="template-bar line">
+                <select id="ep_tpl_select" aria-label="提示词模板"></select>
+                <button id="ep_tpl_save">保存模板</button>
+                <button id="ep_tpl_saveas" class="plain">另存为</button>
+                <div class="popup">
+                    <button id="ep_tpl_more" class="icon" aria-label="模板操作" title="模板操作" aria-expanded="false"><svg><use href="#more"/></svg></button>
+                    <div class="menu" hidden>
+                        <button id="ep_reset_prompt"><svg><use href="#refresh"/></svg>恢复默认提示词</button>
+                        <button id="ep_tpl_delete" class="danger"><svg><use href="#trash"/></svg>删除模板</button>
+                    </div>
+                </div>
             </div>
-          </div>
-          <p class="form-hint">输入中已有 &lt;plot&gt; 标签时会直接发送。开启“合并连续 system”后，会把相邻的 system 消息折叠为一条，不跨过 user。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-title">快速测试</div>
-          <div class="btn-group">
-            <button id="ep_run_test" class="btn btn-p">测试规划 API</button>
-          </div>
-          <div id="ep_test_status" class="status-text"></div>
-        </section>
-      </div>
-
-      <!-- ── API 配置 ── -->
-      <div id="view-api" class="view"><div id="planner-text-api"></div></div>
-      <!-- ── 提示词 ── -->
-      <div id="view-prompt" class="view">
-        <div class="tip-box">
-          <div class="tip-icon">💡</div>
-          <div class="tip-text">
-            规划会读取酒馆本轮处理好的完整文字上下文。这里编写规划指令，不需要重复添加世界书或剧情记忆。
-          </div>
-        </div>
-
-        <section class="card">
-          <div class="card-title">模板管理</div>
-          <div class="form-row">
-            <div class="form-group" style="flex:2;">
-              <select id="ep_tpl_select" class="input">
-                <option value="">-- 选择模板 --</option>
-              </select>
+            <div id="ep_tpl_undo" class="line" hidden><span></span><button>撤销</button></div>
+            <div class="workspace">
+                <aside>
+                    <div class="line">
+                        <h2>提示词块</h2>
+                        <select id="ep_block_select" aria-label="切换提示词块"></select>
+                        <div class="popup">
+                            <button id="ep_add_prompt" aria-expanded="false"><svg><use href="#plus"/></svg>添加</button>
+                            <div class="menu" id="ep_role_menu" hidden></div>
+                        </div>
+                    </div>
+                    <div id="ep_prompt_list"></div>
+                </aside>
+                <div id="ep_editor">
+                    <div class="line editor-tools">
+                        <input type="text" id="ep_block_name" aria-label="区块名称" placeholder="区块名称">
+                        <select id="ep_block_role" aria-label="消息角色"></select>
+                        <button class="icon" id="ep_up" title="上移" aria-label="上移"><svg><use href="#up"/></svg></button>
+                        <button class="icon" id="ep_down" title="下移" aria-label="下移"><svg><use href="#up"/></svg></button>
+                        <button class="icon danger" id="ep_remove" title="删除区块" aria-label="删除区块"><svg><use href="#trash"/></svg></button>
+                    </div>
+                    <textarea id="ep_block_content" aria-label="提示词内容" placeholder="输入提示词…" spellcheck="false"></textarea>
+                </div>
+                <p id="ep_prompt_empty" hidden>暂无提示词块</p>
             </div>
-            <div class="form-group" style="flex:3;">
-              <div class="btn-group btn-group-compact">
-                <button id="ep_tpl_save" class="btn btn-p btn-icon" type="button" title="保存当前模板" aria-label="保存当前模板">💾</button>
-                <button id="ep_tpl_saveas" class="btn btn-icon" type="button" title="另存为新模板" aria-label="另存为新模板">📄</button>
-                <button id="ep_tpl_delete" class="btn btn-del btn-icon" type="button" title="删除当前模板" aria-label="删除当前模板">🗑️</button>
-              </div>
+        </section>
+        <section id="context" class="view scroll" hidden>
+            <div class="column">
+                <label class="tags">保留的输出标签<input id="ep_keep_tags" type="text" placeholder="全部标签" spellcheck="false"></label>
+                <div class="line">
+                    <h2>本轮上下文</h2>
+                    <button id="ep_debug_worldbook" class="plain"><svg><use href="#refresh"/></svg>刷新</button>
+                </div>
+                <pre id="ep_context_output" class="result"></pre>
             </div>
-          </div>
-          <div id="ep_tpl_undo" class="undo-bar hidden">
-            <span>模板 <strong id="ep_tpl_undo_name"></strong> 已删除</span>
-            <button id="ep_tpl_undo_btn" class="btn btn-p btn-sm">撤销</button>
-          </div>
         </section>
-
-        <section class="card">
-          <div class="card-title">提示词块</div>
-          <div id="ep_prompt_list"></div>
-          <div class="prompt-empty" id="ep_prompt_empty" style="display:none;">暂无提示词块</div>
-          <div class="btn-group" style="margin-top:16px;">
-            <button id="ep_add_prompt" class="btn">添加区块</button>
-            <button id="ep_reset_prompt" class="btn btn-del">恢复默认</button>
-          </div>
-        </section>
-      </div>
-
-      <!-- ── 上下文 ── -->
-      <div id="view-context" class="view">
-        <section class="card">
-          <div class="card-title">世界书</div>
-          <p class="form-hint">沿用当前聊天的世界书与触发设置；请在酒馆的世界书面板中调整。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-title">聊天与历史</div>
-          <div class="form-group">
-            <label class="form-label">保留的规划输出标签（逗号分隔）</label>
-            <input id="ep_keep_tags" type="text" class="input" placeholder="plot, note, plot-log, state">
-            <p class="form-hint">仅支持英文标签（如 plot, note, memory）。留空表示不按标签过滤（仅去除 think）。无效标签会自动忽略。</p>
-          </div>
-        </section>
-      </div>
-
-      <!-- ── 调试 ── -->
-      <div id="view-debug" class="view">
-        <section class="card">
-          <div class="card-title">诊断工具</div>
-          <div class="btn-group">
-            <button id="ep_debug_worldbook" class="btn">查看本轮上下文</button>
-            <button id="ep_debug_char" class="btn">诊断角色卡</button>
-            <button id="ep_test_planner" class="btn btn-p">测试规划 API</button>
-          </div>
-          <pre id="ep_debug_output" class="debug-output"></pre>
-        </section>
-
-        <section class="card">
-          <div class="card-title">日志</div>
-          <div class="form-row" style="margin-bottom:16px;">
-            <div class="form-group">
-              <label class="form-label">持久化日志</label>
-              <select id="ep_logs_persist" class="input">
-                <option value="true">是</option>
-                <option value="false">否</option>
-              </select>
+        <section id="debug" class="view scroll" hidden>
+            <div class="column">
+                <div class="line wrap">
+                    <h2>诊断</h2>
+                    <button id="ep_debug_char">诊断角色卡</button>
+                </div>
+                <pre id="ep_debug_output" class="result"></pre>
+                <div class="line wrap">
+                    <h2>日志</h2>
+                    <button id="ep_open_logs" class="icon" title="刷新日志" aria-label="刷新日志"><svg><use href="#refresh"/></svg></button>
+                    <button id="ep_log_export">导出 JSON</button>
+                    <button id="ep_log_clear" class="plain danger">清空日志</button>
+                </div>
+                <div class="settings">
+                    <label>保存请求与回复到酒馆<input id="ep_logs_persist" type="checkbox" role="switch"></label>
+                    <label>最大日志条数<input id="ep_logs_max" type="number" min="1" max="200" step="1"></label>
+                </div>
+                <output id="ep_log_error" class="danger"></output>
+                <div id="ep_log_body"></div>
             </div>
-            <div class="form-group">
-              <label class="form-label">最大日志条数</label>
-              <input id="ep_logs_max" type="number" class="input" min="1" max="200" step="1">
-            </div>
-          </div>
-          <div class="btn-group" style="margin-bottom:16px;">
-            <button id="ep_open_logs" class="btn">刷新</button>
-            <button id="ep_log_export" class="btn">导出 JSON</button>
-            <button id="ep_log_clear" class="btn btn-del">清空日志</button>
-          </div>
-          <div id="ep_log_body" class="log-list">
-            <div class="log-empty">暂无日志</div>
-          </div>
         </section>
-      </div>
-
     </main>
-
-    <!-- Mobile bottom nav -->
-    <nav class="mobile-nav">
-      <div class="mobile-nav-inner">
-        <div class="mobile-nav-item active" data-view="quickstart">
-          <div class="nav-dot"></div><span>开始</span>
-        </div>
-        <div class="mobile-nav-item" data-view="api">
-          <div class="nav-dot"></div><span>API</span>
-        </div>
-        <div class="mobile-nav-item" data-view="prompt">
-          <div class="nav-dot"></div><span>提示词</span>
-        </div>
-        <div class="mobile-nav-item" data-view="context">
-          <div class="nav-dot"></div><span>上下文</span>
-        </div>
-        <div class="mobile-nav-item" data-view="debug">
-          <div class="nav-dot"></div><span>调试</span>
-        </div>
-      </div>
-    </nav>
-
-  </div>
-
-  <script type="module">
-import { loadBuildEntry, reportBuildFailure } from '../../core/build-assets.js';
-loadBuildEntry('apps/ena-planner').catch(reportBuildFailure);
-</script>
+    <dialog id="ep_switch" aria-labelledby="ep_switch_title">
+        <form method="dialog">
+            <h2 id="ep_switch_title"></h2>
+            <div class="line">
+                <button value="stay" class="plain">继续编辑</button>
+                <button value="discard" class="danger">放弃并切换</button>
+                <button value="save" class="primary">保存并切换</button>
+            </div>
+        </form>
+    </dialog>
+    <dialog id="ep_confirm">
+        <form method="dialog">
+            <h2></h2>
+            <input aria-label="模板名称" required>
+            <div class="line">
+                <button type="button">取消</button>
+                <button value="ok" class="primary">确定</button>
+            </div>
+        </form>
+    </dialog>
+    <script type="module">
+        import { loadBuildEntry, reportBuildFailure } from '../../core/build-assets.js';
+        loadBuildEntry('apps/ena-planner').catch(reportBuildFailure);
+    </script>
 </body>
-
 </html>

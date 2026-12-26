@@ -1,36 +1,5 @@
 import test from 'node:test';
-import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { existsSync, mkdtempSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import process from 'node:process';
-import { build } from 'esbuild';
-
-function chromiumPath() {
-    const candidates = process.platform === 'win32'
-        ? [
-            join(process.env.ProgramFiles || 'C:/Program Files', 'Google/Chrome/Application/chrome.exe'),
-            join(process.env['ProgramFiles(x86)'] || 'C:/Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
-        ]
-        : ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
-    return process.env.LWB_TEST_CHROMIUM || candidates.find(file => existsSync(file));
-}
-
-// Chromium's DevTools pipe uses NUL-delimited frames. No HTTP server or browser driver is needed.
-async function* devToolsFrames(stream) {
-    let data = '';
-    for await (const chunk of stream.setEncoding('utf8')) {
-        data += chunk;
-        for (let end = data.indexOf('\0'); end >= 0; end = data.indexOf('\0')) {
-            const frame = data.slice(0, end);
-            data = data.slice(end + 1);
-            yield JSON.parse(frame);
-        }
-    }
-}
+import { runInChromium } from './helpers/chromium.js';
 
 async function checkInBrowser() {
     const { encodeModelImage } = await import('../app-src/runtime/request-images.js');
@@ -114,6 +83,40 @@ async function checkInBrowser() {
     ctx.putImageData(noisy, 0, 0);
     const overCap = await canvas.convertToBlob({ type: 'image/png' });
     expect(overCap.size > cap, 'PNG fixture must exceed the byte cap');
+    // Embedded art has different requirements from a model preview. Losing
+    // transparency or animation would permanently damage an exported card.
+    const { prepareCardImage } = await import('../../card-workspace/asset-image.js');
+    const embedded = await prepareCardImage(overCap);
+    expect(embedded.converted && embedded.blob.type === 'image/webp' && embedded.blob.size < overCap.size,
+        'Card image was not reduced to a smaller WebP');
+    const art = await createImageBitmap(embedded.blob);
+    try {
+        expect(art.width === canvas.width && art.height === canvas.height, 'Automatic conversion changed the dimensions');
+        const preview = new OffscreenCanvas(1, 1).getContext('2d');
+        preview.drawImage(art, 0, 0);
+        expect(preview.getImageData(0, 0, 1, 1).data[3] === 0, 'Card transparency was flattened');
+    } finally { art.close(); }
+    await sameBlob((await prepareCardImage(overCap, { mode: 'original' })).blob, overCap);
+    await sameBlob((await prepareCardImage(gif, { mode: 'webp' })).blob, gifBefore);
+    await sameBlob((await prepareCardImage(embedded.blob)).blob, embedded.blob);
+    // An explicit setting must take effect even for an existing WebP or when
+    // resizing makes a larger file (wrong artwork / repeated tool calls).
+    const requantized = await prepareCardImage(embedded.blob, { quality: 0.2 });
+    expect(requantized.converted && requantized.blob.size < embedded.blob.size, 'Explicit WebP quality ignored');
+    const scaled = await prepareCardImage(overCap, { maxEdge: 512 });
+    const small = await createImageBitmap(scaled.blob);
+    try { expect(small.width === 512 && small.height === 512, 'The requested card image size was not applied'); }
+    finally { small.close(); }
+    const encode = HTMLCanvasElement.prototype.toBlob;
+    try {
+        HTMLCanvasElement.prototype.toBlob = function (callback, ...args) {
+            encode.call(this, blob => callback(new Blob([blob, new Uint8Array(1024)], { type: blob.type })), ...args);
+        };
+        const resized = await prepareCardImage(await makeImage(12, 8, 'image/png'), { maxEdge: 6 });
+        const icon = await createImageBitmap(resized.blob);
+        try { expect(icon.width === 6 && icon.height === 4, 'Larger encoded copy lost the requested size'); }
+        finally { icon.close(); }
+    } finally { HTMLCanvasElement.prototype.toBlob = encode; }
     await inspect('over-budget PNG', await encodeModelImage(overCap), 'image/jpeg', 1200, 1200,
         ([r, g, b, a]) => r >= 250 && g >= 250 && b >= 250 && a === 255);
 
@@ -136,51 +139,5 @@ async function checkInBrowser() {
     );
 }
 
-test('model image normalization uses the browser codecs and request-copy limits', { timeout: 30_000 }, async t => {
-    const executable = chromiumPath();
-    if (!executable) {
-        t.skip('Chromium not installed; set LWB_TEST_CHROMIUM to its executable to run codec checks');
-        return;
-    }
-    const { outputFiles: [script] } = await build({
-        stdin: { contents: `globalThis.checkInBrowser = ${checkInBrowser.toString()};`, resolveDir: import.meta.dirname },
-        bundle: true,
-        platform: 'browser',
-        write: false,
-    });
-    const profile = mkdtempSync(join(tmpdir(), 'lwb-model-images-'));
-    const browser = spawn(executable, [
-        '--headless', '--remote-debugging-pipe', '--disable-background-networking', '--no-first-run',
-        `--user-data-dir=${profile}`, ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-    const [, , , input, output] = browser.stdio;
-    const closed = new Promise(resolve => browser.once('close', resolve));
-    t.after(async () => {
-        browser.kill();
-        // The frame reader stops after the last reply; unread frames must not keep close pending.
-        input.destroy();
-        output.destroy();
-        await closed;
-        await rm(profile, { recursive: true, force: true, maxRetries: 5 });
-    });
-    await once(browser, 'spawn');
-    input.on('error', error => output.destroy(error));
-    const frames = devToolsFrames(output);
-    let id = 0;
-    const command = async (method, params, sessionId) => {
-        input.write(`${JSON.stringify({ id: ++id, method, params, sessionId })}\0`);
-        while (true) {
-            const { done, value } = await frames.next();
-            assert.ok(!done, `Chromium closed before replying to ${method}`);
-            if (value.id !== id) continue;
-            assert.equal(value.error, undefined, value.error?.message);
-            return value.result;
-        }
-    };
-    const { targetId } = await command('Target.createTarget', { url: 'about:blank' });
-    const { sessionId } = await command('Target.attachToTarget', { targetId, flatten: true });
-    const { exceptionDetails } = await command('Runtime.evaluate', {
-        expression: `${script.text}\ncheckInBrowser()`, awaitPromise: true,
-    }, sessionId);
-    assert.equal(exceptionDetails, undefined, exceptionDetails?.exception?.description ?? exceptionDetails?.text);
-});
+test('model image normalization uses the browser codecs and request-copy limits', { timeout: 30_000 }, t =>
+    runInChromium(t, checkInBrowser));

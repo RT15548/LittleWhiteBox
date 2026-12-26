@@ -1,541 +1,247 @@
 import { mountTextApiSettings } from '../text-api/settings-ui.js';
 import { createIdentifier } from '../../shared/common/identifier.js';
-import { DOMPurify } from '../../../../../../lib.js';
-const PARENT_ORIGIN = (() => {
-      try { return new URL(document.referrer).origin; } catch { return window.location.origin; }
-    })();
+import { mountPromptEditor } from './ena-planner-editor.js';
 
-    const post = (type, payload) => parent.postMessage({ type, payload }, PARENT_ORIGIN);
-    const $ = id => document.getElementById(id);
-    const $$ = sel => document.querySelectorAll(sel);
+const origin = new URL(document.referrer || location.href).origin;
+const post = (type, payload) => parent.postMessage({ type, payload }, origin);
+const byId = id => document.getElementById(id);
+const copy = {
+    saving: '保存中…', saved: '已保存', draft: '草稿已保存', failed: '保存失败', timeout: '保存超时',
+    testing: '测试中…', passed: '连接成功', testFailed: '测试失败', reading: '读取中…',
+    clear: '清空所有日志？', noLogs: '暂无日志', ok: '成功', error: '失败',
+    discard: '保存失败。放弃未保存的修改并关闭？',
+    request: '请求消息', original: '原始回复', filtered: '过滤后回复',
+};
+const apiRoot = byId('planner-text-api');
+const editor = mountTextApiSettings(apiRoot, { feature: 'planner', namespace: 'LittleWhiteBox-EnaFrame' });
+const manage = byId('ep_manage');
+manage.onclick = () => manage.setAttribute('aria-expanded', String(!apiRoot.classList.toggle('compact')));
+let config;
+let prompts;
+let logs = [];
 
-    function genId() {
-      return createIdentifier();
-    }
+function ask(title, accept, { naming = false } = {}) {
+    const dialog = byId('ep_confirm');
+    const input = dialog.querySelector('input');
+    dialog.querySelector('h2').textContent = title;
+    input.hidden = input.disabled = !naming;
+    input.value = '';
+    dialog.returnValue = '';
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.onclose = () => {
+        if (dialog.returnValue === 'ok' && (!naming || input.value.trim())) accept(input.value.trim());
+    };
+    dialog.showModal();
+    if (naming) input.focus();
+}
 
-    let cfg = null;
-    let logs = [];
-    let pendingSave = null;
-    let undoState = null;
-    let undoPending = false;
+function readTags() {
+    return [...new Set(byId('ep_keep_tags').value.split(/[,，]/)
+        .map(value => value.trim().replace(/^<+|>+$/g, '').toLowerCase())
+        .filter(tag => /^[a-z][a-z0-9_-]*$/.test(tag)))];
+}
 
-    /* ── Save indicator ── */
+function collectPatch() {
+    return {
+        enabled: byId('ep_enabled').checked,
+        mergeConsecutiveSystemMessages: byId('ep_merge_system_msgs').checked,
+        responseKeepTags: readTags(),
+        logsPersist: byId('ep_logs_persist').checked,
+        logsMax: Math.max(1, Math.min(200, Math.floor(Number(byId('ep_logs_max').value)))),
+        promptBlocks: config.promptBlocks,
+        promptTemplates: config.promptTemplates,
+        activePromptTemplate: config.activePromptTemplate,
+    };
+}
 
-    function setSaveIndicator(state, text) {
-      const el = $('ep_save_status');
-      if (!el) return;
-      const span = document.createElement('span');
-      if (state === 'saving') {
-        span.style.color = 'var(--warn)';
-        span.textContent = text || '保存中…';
-      } else if (state === 'saved') {
-        span.style.color = 'var(--success)';
-        span.textContent = text || '已保存';
-      } else if (state === 'error') {
-        span.style.color = 'var(--error)';
-        span.textContent = text || '保存失败';
-      } else {
-        el.textContent = '就绪';
+// Only one snapshot is in flight. Acknowledgements never replace live editor input.
+let dirty = false, closing = false, pending, timer, clearStatus;
+const status = byId('ep_save_status');
+const retry = byId('ep_retry');
+function showStatus(text, failed = false) {
+    clearTimeout(clearStatus);
+    status.textContent = text;
+    status.classList.toggle('danger', failed);
+    retry.hidden = !failed;
+}
+function scheduleSave() {
+    dirty = true;
+    clearTimeout(timer);
+    showStatus(copy.saving);
+    timer = setTimeout(flush, 500);
+}
+function flush() {
+    clearTimeout(timer);
+    if (pending) return;
+    if (!dirty) {
+        if (closing) post('xb-ena:close');
         return;
-      }
-      el.replaceChildren(span);
     }
-
-    function startPendingSave(requestId) {
-      pendingSave = {
-        requestId,
-        timer: setTimeout(() => {
-          if (!pendingSave || pendingSave.requestId !== requestId) return;
-          pendingSave = null;
-          setSaveIndicator('error', '保存超时');
-        }, 5000)
-      };
-      setSaveIndicator('saving');
-    }
-
-    function resolvePendingSave(requestId) {
-      if (!pendingSave || pendingSave.requestId !== requestId) return;
-      clearTimeout(pendingSave.timer);
-      pendingSave = null;
-      setSaveIndicator('saved');
-      setTimeout(() => setSaveIndicator(''), 2000);
-    }
-
-    function rejectPendingSave(requestId, msg) {
-      if (!pendingSave || pendingSave.requestId !== requestId) return;
-      clearTimeout(pendingSave.timer);
-      pendingSave = null;
-      setSaveIndicator('error', msg || '保存失败');
-    }
-
-    /* ── Auto-save ── */
-
-    let autoSaveTimer = null;
-
-    function scheduleSave() {
-      if (undoPending) return;
-      if (autoSaveTimer) clearTimeout(autoSaveTimer);
-      autoSaveTimer = setTimeout(doSave, 600);
-    }
-
-    function doSave() {
-      if (pendingSave) return;
-      const requestId = `ena_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const patch = collectPatch();
-      startPendingSave(requestId);
-      post('xb-ena:save-config', { requestId, patch });
-    }
-
-    /* ── UI helpers ── */
-
-    function setLocalStatus(elId, text, type) {
-      const el = $(elId);
-      if (!el) return;
-      el.textContent = text || '';
-      el.className = 'status-text' + (type ? ' ' + type : '');
-    }
-
-    function setBadge(enabled) {
-      const badge = $('ep_badge');
-      badge.innerHTML = DOMPurify.sanitize(enabled
-        ? '<span class="hl">已启用</span>'
-        : '<span style="color:var(--txt3)">未启用</span>');
-    }
-
-    const textApiEditor = mountTextApiSettings(document.getElementById('planner-text-api'), { feature: 'planner', namespace: 'LittleWhiteBox-EnaFrame' });
-    function activateTab(viewId) {
-      if (viewId === 'api') void textApiEditor.refresh();
-      $$('.nav-item, .mobile-nav-item').forEach(n => {
-        n.classList.toggle('active', n.dataset.view === viewId);
-      });
-      $$('.view').forEach(v => {
-        v.classList.toggle('active', v.id === `view-${viewId}`);
-      });
-      if (viewId === 'debug') post('xb-ena:logs-request');
-    }
-
-    /* ── Type conversion ── */
-
-    function toBool(v, fallback = false) {
-      if (v === true || v === false) return v;
-      if (v === 'true') return true;
-      if (v === 'false') return false;
-      return fallback;
-    }
-
-    function toNum(v, fallback = 0) {
-      const n = Number(v);
-      return Number.isFinite(n) ? n : fallback;
-    }
-
-    function arrToCsv(arr) { return Array.isArray(arr) ? arr.join(', ') : ''; }
-
-    function csvToArr(text) {
-      return String(text || '').split(/[,，]/).map(x => x.trim()).filter(Boolean);
-    }
-    function normalizeKeepTagsInput(text) {
-      const src = csvToArr(text);
-      const out = [];
-      src.forEach(item => {
-        const tag = String(item || '').replace(/^<+|>+$/g, '').toLowerCase();
-        if (!/^[a-z][a-z0-9_-]*$/.test(tag)) return;
-        if (!out.includes(tag)) out.push(tag);
-      });
-      return out;
-    }
-
-    function escapeHtml(str) {
-      return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    }
-
-    /* ── Prompt blocks ── */
-
-    function createPromptBlockElement(block, idx, total) {
-      const wrap = document.createElement('div');
-      wrap.className = 'prompt-block';
-
-      const head = document.createElement('div');
-      head.className = 'prompt-head';
-
-      const left = document.createElement('div');
-      left.className = 'prompt-head-left';
-
-      const nameInput = document.createElement('input');
-      nameInput.type = 'text';
-      nameInput.className = 'input';
-      nameInput.placeholder = '块名称';
-      nameInput.value = block.name || '';
-      nameInput.addEventListener('change', () => { block.name = nameInput.value; scheduleSave(); });
-
-      const roleSelect = document.createElement('select');
-      roleSelect.className = 'input';
-      ['system', 'user'].forEach(r => {
-        const opt = document.createElement('option');
-        opt.value = r;
-        opt.textContent = r;
-        opt.selected = (block.role || 'system') === r;
-        roleSelect.appendChild(opt);
-      });
-      roleSelect.addEventListener('change', () => { block.role = roleSelect.value; scheduleSave(); });
-
-      left.append(nameInput, roleSelect);
-
-      const right = document.createElement('div');
-      right.className = 'prompt-head-right';
-
-      const upBtn = document.createElement('button');
-      upBtn.className = 'btn btn-sm';
-      upBtn.textContent = '↑';
-      upBtn.disabled = idx === 0;
-      upBtn.addEventListener('click', () => {
-        if (idx === 0) return;
-        [cfg.promptBlocks[idx - 1], cfg.promptBlocks[idx]] = [cfg.promptBlocks[idx], cfg.promptBlocks[idx - 1]];
-        renderPromptList(); scheduleSave();
-      });
-
-      const downBtn = document.createElement('button');
-      downBtn.className = 'btn btn-sm';
-      downBtn.textContent = '↓';
-      downBtn.disabled = idx === total - 1;
-      downBtn.addEventListener('click', () => {
-        if (idx >= total - 1) return;
-        [cfg.promptBlocks[idx], cfg.promptBlocks[idx + 1]] = [cfg.promptBlocks[idx + 1], cfg.promptBlocks[idx]];
-        renderPromptList(); scheduleSave();
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.className = 'btn btn-sm btn-del';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('click', () => {
-        cfg.promptBlocks.splice(idx, 1);
-        renderPromptList(); scheduleSave();
-      });
-
-      right.append(upBtn, downBtn, delBtn);
-
-      const content = document.createElement('textarea');
-      content.className = 'input';
-      content.placeholder = '提示词内容...';
-      content.value = block.content || '';
-      content.addEventListener('change', () => { block.content = content.value; scheduleSave(); });
-
-      head.append(left, right);
-      wrap.append(head, content);
-      return wrap;
-    }
-
-    function renderPromptList() {
-      const list = $('ep_prompt_list');
-      const empty = $('ep_prompt_empty');
-      const blocks = cfg?.promptBlocks || [];
-      list.innerHTML = '';
-      if (!blocks.length) { empty.style.display = ''; return; }
-      empty.style.display = 'none';
-      blocks.forEach((block, idx) => {
-        list.appendChild(createPromptBlockElement(block, idx, blocks.length));
-      });
-    }
-
-    function renderTemplateSelect(selected = '') {
-      const sel = $('ep_tpl_select');
-      sel.innerHTML = '<option value="">-- 选择模板 --</option>';
-      const names = Object.keys(cfg?.promptTemplates || {});
-      const selectedName = names.includes(selected) ? selected : '';
-      names.forEach(name => {
-        const opt = document.createElement('option');
-        opt.value = name;
-        opt.textContent = name;
-        opt.selected = name === selectedName;
-        sel.appendChild(opt);
-      });
-    }
-
-    /* ── Undo ── */
-
-    function showUndoBar(name, blocks) {
-      clearUndo();
-      undoPending = true;
-      undoState = {
-        name, blocks,
-        timer: setTimeout(() => {
-          hideUndoBar(); undoPending = false; scheduleSave();
-        }, 5000)
-      };
-      $('ep_tpl_undo_name').textContent = name;
-      $('ep_tpl_undo').classList.remove('hidden');
-    }
-
-    function hideUndoBar() {
-      $('ep_tpl_undo').classList.add('hidden');
-      undoState = null;
-    }
-
-    function clearUndo() {
-      if (undoState?.timer) clearTimeout(undoState.timer);
-      hideUndoBar();
-      undoPending = false;
-    }
-
-    /* ── Model selector ── */
-
-    /* ── Logs ── */
-
-    function renderLogs() {
-      const body = $('ep_log_body');
-      if (!Array.isArray(logs) || !logs.length) {
-        body.innerHTML = '<div class="log-empty">暂无日志</div>';
+    dirty = false;
+    const requestId = createIdentifier();
+    pending = { requestId, timeout: setTimeout(() => finishSave(requestId, copy.timeout), 8000) };
+    showStatus(copy.saving);
+    post('xb-ena:save-config', { requestId, patch: collectPatch() });
+}
+function finishSave(requestId, error) {
+    if (!pending || requestId !== pending.requestId) return;
+    clearTimeout(pending.timeout);
+    pending = null;
+    if (error) {
+        closing = false;
+        dirty = true;
+        showStatus(error, true);
         return;
-      }
-      body.innerHTML = DOMPurify.sanitize(logs.map(item => {
-        const time = item.time ? new Date(item.time).toLocaleString() : '-';
-        const cls = item.ok ? 'success' : 'error';
-        const label = item.ok ? '成功' : '失败';
+    }
+    if (dirty || closing) return flush();
+    showStatus(prompts.hasDraft() ? copy.draft : copy.saved);
+    clearStatus = setTimeout(() => showStatus(''), 1800);
+}
+retry.onclick = flush;
+byId('ep_close').onclick = () => {
+    if (!retry.hidden) {
+        ask(copy.discard, () => post('xb-ena:close'));
+        return;
+    }
+    closing = true;
+    flush();
+};
 
-        // Format request messages: one card per message with role label
-        let msgHtml = '';
-        if (Array.isArray(item.requestMessages) && item.requestMessages.length) {
-          msgHtml = item.requestMessages.map((m, i) => {
-            const role = escapeHtml(m.role || 'unknown');
-            const roleClass = role === 'system' ? 'msg-system' : role === 'user' ? 'msg-user' : 'msg-assistant';
-            const content = escapeHtml(m.content || '');
-            return `<div class="msg-card ${roleClass}">
-              <div class="msg-role">[${i + 1}] ${role}</div>
-              <pre class="msg-content">${content}</pre>
-            </div>`;
-          }).join('');
-        } else {
-          msgHtml = '<div class="log-empty">无消息</div>';
+function node(tag, text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    return el;
+}
+function details(title, value) {
+    const section = node('details', '');
+    section.append(node('summary', title));
+    if (value) section.append(node('pre', value));
+    return section;
+}
+function renderLogs(items) {
+    logs = items;
+    const body = byId('ep_log_body');
+    body.replaceChildren();
+    if (!logs.length) body.append(node('p', copy.noLogs));
+    for (const item of logs) {
+        const time = item.time ? new Date(item.time).toLocaleString() : '';
+        const entry = details([time, item.model].filter(Boolean).join(' · '));
+        const result = node('span', item.ok ? copy.ok : copy.error);
+        result.className = item.ok ? 'muted' : 'danger';
+        entry.firstChild.append(result);
+        if (item.error) entry.append(node('pre', item.error));
+        const request = details(copy.request);
+        for (const message of item.requestMessages || []) {
+            request.append(node('strong', message.role), node('pre', message.content));
         }
-
-        return `
-        <div class="log-item">
-          <div class="log-meta">
-            <span>${escapeHtml(time)} · <span class="${cls}">${label}</span></span>
-            <span>${escapeHtml(item.model || '-')}</span>
-          </div>
-          ${item.error ? `<div class="log-error">${escapeHtml(item.error)}</div>` : ''}
-          <details><summary>请求消息 (${(item.requestMessages || []).length} 条)</summary>
-            <div class="msg-list">${msgHtml}</div>
-          </details>
-          <details><summary>原始回复</summary>
-            <pre class="log-pre">${escapeHtml(item.rawReply || '')}</pre>
-          </details>
-          <details open><summary>过滤后回复</summary>
-            <pre class="log-pre">${escapeHtml(item.filteredReply || '')}</pre>
-          </details>
-        </div>`;
-      }).join(''));
+        entry.append(request, details(copy.original, item.rawReply), details(copy.filtered, item.filteredReply));
+        body.append(entry);
     }
+}
 
-    /* ── Apply / Collect ── */
+function requestContext() {
+    byId('ep_context_output').textContent = copy.reading;
+    post('xb-ena:debug-worldbook');
+}
+for (const button of document.querySelectorAll('nav button')) {
+    button.onclick = () => {
+        document.querySelector('nav [aria-current]').removeAttribute('aria-current');
+        button.setAttribute('aria-current', 'page');
+        const view = button.dataset.view;
+        for (const panel of document.querySelectorAll('.view')) panel.hidden = panel.id !== view;
+        if (view === 'context') requestContext();
+        if (view === 'debug') post('xb-ena:logs-request');
+    };
+}
 
-    function applyConfig(nextCfg) {
-      cfg = nextCfg || {};
-      logs = Array.isArray(cfg.logs) ? cfg.logs : [];
+function applyConfig(payload) {
+    config = payload;
+    document.documentElement.style.colorScheme = getComputedStyle(window.frameElement).colorScheme;
+    byId('ep_enabled').checked = config.enabled;
+    byId('ep_merge_system_msgs').checked = config.mergeConsecutiveSystemMessages;
+    byId('ep_keep_tags').value = config.responseKeepTags.join(', ');
+    byId('ep_logs_persist').checked = config.logsPersist;
+    byId('ep_logs_max').value = config.logsMax;
+    prompts = mountPromptEditor(config, scheduleSave, ask);
+    document.querySelector('main').inert = false;
+    editor.refresh();
+}
 
-      $('ep_enabled').value = String(toBool(cfg.enabled, true));
-      $('ep_merge_system_msgs').value = String(toBool(cfg.mergeConsecutiveSystemMessages, false));
+for (const input of document.querySelectorAll('.settings input, #ep_keep_tags')) {
+    input.onchange = () => {
+        if (input.id === 'ep_keep_tags') input.value = readTags().join(', ');
+        if (input.id === 'ep_logs_max') input.value = collectPatch().logsMax;
+        scheduleSave();
+    };
+}
+const test = byId('ep_run_test');
+const feedback = byId('ep_test_status');
+let testId;
+function invalidateTest() {
+    testId = undefined;
+    test.disabled = false;
+    feedback.textContent = '';
+}
+apiRoot.addEventListener('input', invalidateTest, true);
+apiRoot.addEventListener('change', invalidateTest, true);
+apiRoot.addEventListener('click', event => {
+    if (event.target.closest('.text-api-tools button')) invalidateTest();
+});
+test.onclick = () => {
+    testId = createIdentifier();
+    test.disabled = true;
+    feedback.className = '';
+    feedback.textContent = copy.testing;
+    post('xb-ena:run-test', { requestId: testId });
+};
+byId('ep_debug_worldbook').onclick = requestContext;
+byId('ep_debug_char').onclick = () => {
+    byId('ep_debug_output').textContent = copy.reading;
+    post('xb-ena:debug-char');
+};
+byId('ep_open_logs').onclick = () => post('xb-ena:logs-request');
+byId('ep_log_clear').onclick = () => ask(copy.clear, () => post('xb-ena:logs-clear'));
+byId('ep_log_export').onclick = () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'ena-planner-logs-' + Date.now() + '.json';
+    link.click();
+    URL.revokeObjectURL(url);
+};
 
-      $('ep_keep_tags').value = arrToCsv(cfg.responseKeepTags || ['plot', 'note', 'plot-log', 'state']);
-
-      $('ep_logs_persist').value = String(toBool(cfg.logsPersist, true));
-      $('ep_logs_max').value = String(toNum(cfg.logsMax, 20));
-
-      setBadge(toBool(cfg.enabled, true));
-      const keepSelectedTemplate = cfg?.activePromptTemplate || $('ep_tpl_select')?.value || '';
-      renderTemplateSelect(keepSelectedTemplate);
-      renderPromptList();
-      renderLogs();
-    }
-
-    function collectPatch() {
-      const p = {};
-
-      p.enabled = toBool($('ep_enabled').value, true);
-      p.mergeConsecutiveSystemMessages = toBool($('ep_merge_system_msgs').value, false);
-
-
-      p.responseKeepTags = normalizeKeepTagsInput($('ep_keep_tags').value);
-
-      p.logsPersist = toBool($('ep_logs_persist').value, true);
-      p.logsMax = Math.max(1, Math.min(200, Math.floor(toNum($('ep_logs_max').value, 20))));
-
-      p.promptBlocks = cfg?.promptBlocks || [];
-      p.promptTemplates = cfg?.promptTemplates || {};
-      p.activePromptTemplate = $('ep_tpl_select')?.value || '';
-
-      return p;
-    }
-
-    /* ── Event bindings ── */
-
-    function bindEvents() {
-      $$('.nav-item, .mobile-nav-item').forEach(item => {
-        item.addEventListener('click', () => activateTab(item.dataset.view));
-      });
-
-      $('ep_close').addEventListener('click', () => post('xb-ena:close'));
-
-      $('ep_enabled').addEventListener('change', () => setBadge(toBool($('ep_enabled').value, true)));
-
-      $('ep_run_test').addEventListener('click', () => {
-        post('xb-ena:run-test');
-        setLocalStatus('ep_test_status', '测试中…', 'loading');
-      });
-
-      $('ep_keep_tags').addEventListener('change', () => {
-        const normalized = normalizeKeepTagsInput($('ep_keep_tags').value);
-        $('ep_keep_tags').value = normalized.join(', ');
-      });
-
-      $('ep_add_prompt').addEventListener('click', () => {
-        cfg.promptBlocks = cfg.promptBlocks || [];
-        cfg.promptBlocks.push({ id: genId(), role: 'system', name: '新块', content: '' });
-        renderPromptList(); scheduleSave();
-      });
-
-      $('ep_reset_prompt').addEventListener('click', () => {
-        if (!confirm('确定恢复默认提示词块？当前提示词块将被覆盖。')) return;
-        if (pendingSave) return;
-        const requestId = `ena_reset_${Date.now()}`;
-        startPendingSave(requestId);
-        post('xb-ena:reset-prompt-default', { requestId });
-      });
-
-      $('ep_tpl_select').addEventListener('change', () => {
-        const name = $('ep_tpl_select').value;
-        cfg.activePromptTemplate = name;
-        if (!name) return;
-        const blocks = cfg?.promptTemplates?.[name];
-        if (!Array.isArray(blocks)) return;
-        cfg.promptBlocks = structuredClone(blocks);
-        renderPromptList(); scheduleSave();
-      });
-
-      $('ep_tpl_save').addEventListener('click', () => {
-        const name = $('ep_tpl_select').value;
-        if (!name) { setSaveIndicator('error', '请先选择或创建模板'); return; }
-        cfg.promptTemplates = cfg.promptTemplates || {};
-        cfg.promptTemplates[name] = structuredClone(cfg.promptBlocks || []);
-        cfg.activePromptTemplate = name;
-        renderTemplateSelect(name); scheduleSave();
-      });
-
-      $('ep_tpl_saveas').addEventListener('click', () => {
-        const name = prompt('新模板名称');
-        if (!name) return;
-        cfg.promptTemplates = cfg.promptTemplates || {};
-        cfg.promptTemplates[name] = structuredClone(cfg.promptBlocks || []);
-        cfg.activePromptTemplate = name;
-        renderTemplateSelect(name); scheduleSave();
-      });
-
-      $('ep_tpl_delete').addEventListener('click', () => {
-        const name = $('ep_tpl_select').value;
-        if (!name) return;
-        const backup = structuredClone(cfg.promptTemplates[name]);
-        delete cfg.promptTemplates[name];
-        cfg.activePromptTemplate = '';
-        renderTemplateSelect('');
-        showUndoBar(name, backup);
-      });
-
-      $('ep_tpl_undo_btn').addEventListener('click', () => {
-        if (!undoState) return;
-        cfg.promptTemplates = cfg.promptTemplates || {};
-        cfg.promptTemplates[undoState.name] = undoState.blocks;
-        cfg.activePromptTemplate = undoState.name;
-        renderTemplateSelect(undoState.name);
-        clearUndo(); scheduleSave();
-      });
-
-      $('ep_debug_worldbook').addEventListener('click', () => {
-        $('ep_debug_output').classList.add('visible');
-        $('ep_debug_output').textContent = '诊断中…';
-        post('xb-ena:debug-worldbook');
-      });
-      $('ep_debug_char').addEventListener('click', () => {
-        $('ep_debug_output').classList.add('visible');
-        $('ep_debug_output').textContent = '诊断中…';
-        post('xb-ena:debug-char');
-      });
-      $('ep_test_planner').addEventListener('click', () => {
-        post('xb-ena:run-test');
-        $('ep_debug_output').classList.add('visible');
-        $('ep_debug_output').textContent = '规划测试中…';
-      });
-
-      $('ep_open_logs').addEventListener('click', () => post('xb-ena:logs-request'));
-      $('ep_log_clear').addEventListener('click', () => {
-        if (!confirm('确定清空所有日志？')) return;
-        post('xb-ena:logs-clear');
-      });
-      $('ep_log_export').addEventListener('click', () => {
-        const blob = new Blob([JSON.stringify(logs || [], null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url; a.download = `ena-planner-logs-${Date.now()}.json`;
-        a.click(); URL.revokeObjectURL(url);
-      });
-
-      document.querySelectorAll('.card .input').forEach(el => {
-        if (el.closest('.prompt-block')) return;
-        el.addEventListener('change', scheduleSave);
-      });
-    }
-
-    /* ── Message handler ── */
-
-    // eslint-disable-next-line no-restricted-syntax -- Rejects both foreign origins and windows before reading data.
-    window.addEventListener('message', ev => {
-      if (ev.origin !== PARENT_ORIGIN || ev.source !== parent) return;
-      const { type, payload } = ev.data || {};
-
-      switch (type) {
+// eslint-disable-next-line no-restricted-syntax -- Check both the host window and its exact origin.
+window.addEventListener('message', event => {
+    if (event.origin !== origin || event.source !== parent) return;
+    const { type, payload } = event.data || {};
+    switch (type) {
         case 'xb-ena:config':
-          applyConfig(payload || {});
-          break;
+            applyConfig(payload);
+            break;
         case 'xb-ena:config-saved':
-          applyConfig(payload || {});
-          resolvePendingSave(payload?.requestId || '');
-          break;
+            finishSave(payload.requestId);
+            break;
         case 'xb-ena:config-save-error':
-          if (payload?.config) applyConfig(payload.config);
-          rejectPendingSave(payload?.requestId || '', payload?.message);
-          break;
-        case 'xb-ena:test-done': {
-          setLocalStatus('ep_test_status', '规划测试完成', 'success');
-          const d = $('ep_debug_output');
-          if (d.classList.contains('visible') && d.textContent.includes('测试中'))
-            d.textContent = '测试完成，请查看下方日志';
-          break;
-        }
+            finishSave(payload.requestId, payload.message || copy.failed);
+            break;
+        case 'xb-ena:test-done':
         case 'xb-ena:test-error': {
-          const msg = payload?.message || '规划测试失败';
-          setLocalStatus('ep_test_status', msg, 'error');
-          const d = $('ep_debug_output');
-          if (d.classList.contains('visible')) d.textContent = '测试失败: ' + msg;
-          break;
+            if (!testId || payload.requestId !== testId) break;
+            testId = undefined;
+            const failed = type === 'xb-ena:test-error';
+            test.disabled = false;
+            feedback.classList.toggle('danger', failed);
+            feedback.textContent = failed ? payload.message || copy.testFailed : copy.passed;
+            break;
         }
         case 'xb-ena:logs':
-          logs = Array.isArray(payload?.logs) ? payload.logs : [];
-          renderLogs();
-          break;
         case 'xb-ena:logs-clear-error':
-          logs = Array.isArray(payload?.logs) ? payload.logs : [];
-          renderLogs();
-          setSaveIndicator('error', payload?.message || '日志清空失败');
-          break;
-        case 'xb-ena:debug-output': {
-          const out = $('ep_debug_output');
-          out.classList.add('visible');
-          out.textContent = String(payload?.output || '');
-          break;
-        }
-      }
-    });
-
-    /* ── Init ── */
-
-    bindEvents();
-    post('xb-ena:ready');
+            renderLogs(payload.logs);
+            byId('ep_log_error').textContent = payload.message || '';
+            break;
+        case 'xb-ena:debug-output':
+            byId(payload.kind === 'context' ? 'ep_context_output' : 'ep_debug_output').textContent = payload.output;
+            break;
+    }
+});
+post('xb-ena:ready');

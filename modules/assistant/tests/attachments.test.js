@@ -54,7 +54,7 @@ test('draft and cached chat previews update the disabled notice without hiding o
         }
         assert.deepEqual(state.messages, original);
     }
-    draft.querySelector('button').click();
+    draft.querySelector('.xb-assistant-attachment-remove').click();
     imageInput = false;
     manager.renderAttachmentGallery(draft, state.draftAttachments);
     assert.equal(draft.children.length, 0);

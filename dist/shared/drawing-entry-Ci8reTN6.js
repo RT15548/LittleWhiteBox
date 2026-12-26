@@ -1,0 +1,1 @@
+var n;function a(r){return n=r,()=>{n===r&&(n=void 0)}}function t(r){if(!n)throw new Error("请先启用小白X的角色卡图库。");return n(r)}function o(r){return t({ids:r})}function i({name:r,blob:e}){return t({records:[{name:r,source:"小白助手",read:()=>e}]})}export{o as n,a as r,i as t};

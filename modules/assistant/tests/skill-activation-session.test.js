@@ -1,5 +1,6 @@
 import { currentCheckpoint, currentHistorySummary, rewindUserTurn, isTimelineCompaction } from '../app-src/state/compaction-history.js';
 import { DELEGATE_RUN } from '../shared/plan-contract.js';
+import { DRAW_IMAGE, SAVE_DRAW_IMAGES } from '../../draw/assistant/contract.js';
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -157,25 +158,29 @@ for (const { mixed, newTurn } of [{ mixed: false }, { mixed: true }, { mixed: tr
 for (const separate of [false, true]) test(`a parent save replaces only its matching drawing failure, earlier checkpoint: ${separate}`, async () => {
     const { state, store, compaction } = await harness();
     const adapter = { async chat() { return summaryResult('Reviewed.'); } };
-    const pending = ['one', 'two'].map(receiptId => ({ receiptId, receivedCount: 1, error: 'workspace_image_save_failed' }));
+    const pending = ['one', 'two', 'direct'].map(receiptId => ({ receiptId, receivedCount: 1, error: 'workspace_image_save_failed' }));
     const file = { kind: 'image', name: 'done.png', path: 'local/art/done.png', blobId: 'saved' };
+    const direct = { ...file, name: 'direct.png', path: 'local/art/direct.png', blobId: 'direct' };
     const large = { role: 'assistant', content: 'Draft. '.repeat(3200) };
     const user = { role: 'user', content: 'Continue.' };
     state.messages = [{ role: 'user', content: 'Earlier.' },
         { role: 'assistant', toolCalls: [{ id: 'draw', name: DELEGATE_RUN, arguments: '{}' }] },
-        { role: 'tool', toolName: DELEGATE_RUN, toolCallId: 'draw', content: JSON.stringify({ drawingFailures: pending }) }, large, user];
+        { role: 'tool', toolName: DELEGATE_RUN, toolCallId: 'draw', content: JSON.stringify({ drawingFailures: pending.slice(0, 2) }) },
+        { role: 'assistant', toolCalls: [{ id: 'draw', name: DRAW_IMAGE, arguments: '{"prompt":"a lake"}' }] },
+        { role: 'tool', toolName: DRAW_IMAGE, toolCallId: 'draw', content: JSON.stringify({ ok: false, ...pending[2], images: [] }) }, large, user];
     if (separate) {
         await compaction.ensureContextBudget(adapter);
         await store.restoreSession();
     }
-    const name = 'SaveDrawImages';
+    const name = SAVE_DRAW_IMAGES;
     state.messages.push({ role: 'assistant', toolCalls: pending.map(({ receiptId: id }) => ({ id, name, arguments: JSON.stringify({ receiptId: id }) })) },
         { role: 'tool', toolName: name, toolCallId: 'two', content: JSON.stringify({ ok: false, error: 'workspace_image_save_failed' }) },
+        { role: 'tool', toolName: name, toolCallId: 'direct', content: JSON.stringify({ ok: separate, images: [direct] }) },
         { role: 'tool', toolName: name, toolCallId: 'one', content: JSON.stringify({ ok: !separate, images: [file] }) });
     if (separate) {
         const text = currentHistorySummary(state);
-        assert.ok(text.includes('"two"') && !text.includes('"one"'));
-        assert.ok(!text.includes(file.path), 'The retained receipt still supplies the path');
+        assert.ok(text.includes('"two"') && !text.includes('"one"') && !text.includes('"direct"'));
+        assert.ok(!text.includes(file.path) && !text.includes(direct.path), 'Retained receipts still supply their paths');
     }
     state.messages.push({ ...large });
     for (let round = 0; round < 2; round++) {
@@ -183,14 +188,15 @@ for (const separate of [false, true]) test(`a parent save replaces only its matc
         await store.restoreSession();
         for (const text of [next[0].content, currentHistorySummary(state)]) {
             assert.equal(text.split(file.path).length - 1, 1);
-            assert.ok(text.includes('"two"') && !text.includes('"one"'));
+            assert.equal(text.split(direct.path).length - 1, 1);
+            assert.ok(text.includes('"two"') && !text.includes('"one"') && !text.includes('"direct"'));
         }
         if (!round) state.messages.push({ ...large });
     }
     for (const keep of [true, false]) {
         const old = currentHistorySummary(rewindUserTurn(state, 0, keep));
-        assert.ok(old.includes('"one"') && old.includes('"two"'));
-        assert.ok(!old.includes(file.path));
+        assert.ok(old.includes('"one"') && old.includes('"two"') && old.includes('"direct"'));
+        assert.ok(!old.includes(file.path) && !old.includes(direct.path));
     }
 });
 

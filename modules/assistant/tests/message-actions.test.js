@@ -41,7 +41,7 @@ test('user and assistant rerolls target the same user across tools, approvals an
     assert.ok(!getMessageActions([answer('no user')], 0).includes('reroll'));
 });
 
-// Acceptance: cached bubbles revoke old destructive actions after a new turn and restore them after deletion (cost: deleting the wrong turn).
+// Consumed actions must stay closed across renders; stale controls can reroll or delete the wrong turn.
 test('rendered action eligibility follows appended and removed turns instead of stale bubble caches', () => {
     const { document, window } = parseHTML('<html><body><div id="chat"><div></div></div></body></html>');
     const previousDocument = globalThis.document;
@@ -60,6 +60,13 @@ test('rendered action eligibility follows appended and removed turns instead of 
         bubble.dispatchEvent(new window.Event('click', { bubbles: true }));
         assert.equal(bubble.querySelector('nav').hidden, false);
         assert.ok(actions(0).includes('edit'));
+        for (const action of ['copy', 'reroll', 'edit', 'delete']) {
+            if (bubble.querySelector('nav').hidden) bubble.click();
+            bubble.querySelector(`[data-message-action="${action}"]`).click();
+            ui.renderMessages(chat);
+            assert.ok(bubble.querySelector('nav').hidden);
+            assert.equal(bubble.getAttribute('aria-expanded'), 'false');
+        }
         state.messages.push(user('second'), answer('second answer'));
         ui.renderMessages(chat);
         assert.deepEqual(actions(0), []);
@@ -73,6 +80,7 @@ test('rendered action eligibility follows appended and removed turns instead of 
         state.messages.splice(2);
         ui.renderMessages(chat);
         assert.ok(actions(0).includes('delete'));
+        assert.ok(chat.querySelector('[data-message-index="0"] nav').hidden);
         assert.ok(actions(1).includes('reroll'));
     } finally {
         globalThis.document = previousDocument;

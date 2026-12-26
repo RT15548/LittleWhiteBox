@@ -1,11 +1,42 @@
 import { restoreCompactions } from './compaction-history.js';
 import { resetMessageWindow } from '../../../agent-core/ui/message-windowing.js';
-import db, { metaTable, messagesTable, plansTable, sessionsTable } from './session-db.js';
+import db, { metaTable, messagesTable, plansTable, sessionsTable, workspaceTable, workspaceImageBlobsTable } from './session-db.js';
+import { workspaceRepository } from '../../shared/workspace-repository.js';
+import { captureWorkspacePath, workspaceMutationScopes } from '../../shared/workspace-preconditions.js';
+import { upsertLocalSourceFile } from '../../shared/local-workspace-kernel.js';
+import { INTERNAL_WORKSPACE_TOOL_NAMES } from '../../shared/workspace-protocol.js';
+import { COMPOSER_COPY } from '../ui/composer-copy.js';
 import { describePersistenceError } from '../../shared/persistence-error.js';
 import { loadedSkillIds } from '../../shared/skill-tools.js';
 import { CURRENT_SESSION_META_KEY, createAssistantSessionId, assertCurrentSession } from '../../shared/session-identity.js';
 
 const LEGACY_SESSION_ID = 'default';
+
+// File creation joins the session transaction. A path created by another
+// window since the paste must never turn this into an overwrite.
+async function storeTextFiles(files) {
+    const name = INTERNAL_WORKSPACE_TOOL_NAMES.BATCH_WRITE_FILES;
+    const args = { files };
+    const preconditions = workspaceMutationScopes(name, args).map(item => ({
+        ...item, expected: captureWorkspacePath([], item.path),
+    }));
+    const saved = await workspaceRepository.commitWorkspaceMutation({
+        name, args, preconditions,
+        execute(sources) {
+            let nextSources = sources;
+            const observations = [];
+            for (const { path, content } of files) {
+                const update = upsertLocalSourceFile(nextSources, path, content);
+                if (update.fileExisted) throw new Error(COMPOSER_COPY.fileExists);
+                nextSources = update.nextSources;
+                observations.push({ path, scope: 'entry', expected: { kind: 'file', file: update.file } });
+            }
+            return { nextSources, result: { observations } };
+        },
+    });
+    if (!saved.committed) throw new Error(COMPOSER_COPY.fileExists);
+    return saved.result.observations;
+}
 let writeQueue = Promise.resolve();
 
 function cloneJson(value) {
@@ -144,10 +175,12 @@ export function createSessionStore(deps) {
 
     function buildSnapshot(appendedMessage) {
         const sessionId = getCurrentSessionIdSync();
-        const messages = getActiveContextMessages();
-        const activeMessages = (appendedMessage ? [...messages, appendedMessage] : messages)
-            .filter(isPersistableMessage)
-            .map((message, index) => serializeMessage(message, normalizeAttachments, normalizeThoughtBlocks, index, sessionId));
+        const messages = getActiveContextMessages().filter(isPersistableMessage);
+        // A retry's streaming draft is not a replacement for the last saved reply.
+        if (state.activeRun?.reconnectTail) messages.push(...state.activeRun.reconnectTail);
+        if (isPersistableMessage(appendedMessage)) messages.push(appendedMessage);
+        const activeMessages = messages.map((message, index) =>
+            serializeMessage(message, normalizeAttachments, normalizeThoughtBlocks, index, sessionId));
 
         return {
             sessionId,
@@ -158,9 +191,12 @@ export function createSessionStore(deps) {
         };
     }
 
-    async function saveSnapshot(snapshot) {
-        await db.transaction('rw', metaTable, sessionsTable, messagesTable, async () => {
+    async function saveSnapshot(snapshot, files) {
+        const tables = [metaTable, sessionsTable, messagesTable];
+        if (files?.length) tables.push(workspaceTable, workspaceImageBlobsTable);
+        return db.transaction('rw', tables, async () => {
             await assertCurrentSession(metaTable, snapshot.sessionId);
+            const observations = files?.length ? await storeTextFiles(files) : null;
             await sessionsTable.put({
                 id: snapshot.sessionId,
                 mainUsage: snapshot.mainUsage,
@@ -172,17 +208,18 @@ export function createSessionStore(deps) {
             if (snapshot.messages.length) {
                 await messagesTable.bulkPut(snapshot.messages);
             }
+            return observations;
         });
     }
 
-    function persistSession(appendedMessage) {
+    function persistSession(appendedMessage, files) {
         const snapshot = buildSnapshot(appendedMessage);
         writeQueue = writeQueue
             .catch((caughtError) => { console.warn({ source: import.meta.url, operation: "persistSession" }, caughtError); })
             .then(async () => {
                 try {
-                    await saveSnapshot(snapshot);
-                    return { ok: true };
+                    const observations = await saveSnapshot(snapshot, files);
+                    return observations ? { ok: true, observations } : { ok: true };
                 } catch (error) {
                     console.error('[Assistant] 保存会话失败:', error);
                     return {

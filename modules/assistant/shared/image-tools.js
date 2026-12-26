@@ -12,7 +12,12 @@ export const IMAGE_ERRORS = Object.freeze({
     workspace_image_blob_required: '图片内容缺失，没有保存这次改动。',
     unsupported_text_file: '此操作用于文本文件；图片请导入工作区，或用绘图工具创建。',
 });
+export const ADD_GALLERY_IMAGE = 'xb-assistant:add-gallery-image';
 export const IMAGE_COPY = Object.freeze({ read: '查看图片', unavailable, open: '在工作区打开',
+    close: '关闭预览', more: '更多操作', gallery: '加入角色卡图库', share: '分享图片',
+    copy: '复制图片', copied: '图片已复制', copyFailed: '无法复制图片，请下载原图。',
+    shareFailed: '无法分享图片，请下载原图。',
+    galleryFailed: '无法打开角色卡图库，请稍后重试。',
     result: count => `已查看 ${count} 张图片`, preview: '图片预览', download: '下载图片' });
 
 export function imageResultFiles(result) {

@@ -8,8 +8,8 @@ void initializeFunctionVm().then(
 self.onmessage = async (event: MessageEvent<FunctionOptions>) => {
     try {
         const value = await runFunctionInVm(event.data);
-        self.postMessage({ type: 'result', value });
+        self.postMessage({ type: 'result', value, observed: event.data.observed });
     } catch (error) {
-        self.postMessage({ type: 'result', error: { ...diagnostic(error), functionId: event.data.id } });
+        self.postMessage({ type: 'result', error: { ...diagnostic(error), functionId: event.data.id }, observed: event.data.observed });
     }
 };

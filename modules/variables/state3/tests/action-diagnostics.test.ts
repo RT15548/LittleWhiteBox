@@ -59,9 +59,50 @@ test('D2: or lists alternatives, not reverses requirements, functions stay opaqu
     assert.ok(negated?.kind === 'any');
     assert.equal((negated.conditions[0] as Extract<Condition, { kind: 'comparison' }>).operator, 'lt');
     action.requires = { call: 'route', args: [] };
-    assert.deepEqual((await failure(bundle)).condition, { kind: 'function', id: 'route', description: bundle.definition.functions.route.description, expected: true });
+    const predicate = (await failure(bundle)).condition;
+    assert.deepEqual(predicate, { kind: 'function', id: 'route', description: bundle.definition.functions.route.description, expected: true });
+    action.requires = op('eq', action.requires, literal(true));
+    assert.deepEqual((await failure(bundle)).condition, predicate);
     // Failure explanations follow the same short circuit, never reading an inactive missing function argument.
     action.requires = op('and', literal(false), op('gt', get('missing'), literal(0)));
+    assert.equal((await failure(bundle)).code, 'action-precondition');
+});
+
+// Only the failed branch may advise a retry. A stale reason or a VM fault
+// mistaken for a refusal would send the updater back with the wrong fix.
+test('D2: a denial belongs to the evaluated predicate, not later calls or arbitrary JSON', async () => {
+    const bundle = card(), action = bundle.definition.actions[0];
+    const route = (n: number): Expression => ({ call: 'route', args: [literal(n)] });
+    bundle.functions.route = '([n], {deny}) => n === 0 ? deny("locked","Locked") : n > 5 ? deny("limit","Too many") : true';
+    action.requires = op('or', route(0), op('if', literal(true), route(6), route(1)));
+    const reasons = (await failure(bundle)).condition;
+    assert.ok(reasons?.kind === 'any');
+    assert.deepEqual(reasons.conditions.map(item => item.kind === 'function' && item.denial?.code), ['locked', 'limit']);
+    action.requires = op('eq', literal(true), action.requires);
+    assert.deepEqual((await failure(bundle)).condition, reasons);
+    action.requires = op('not', op('eq', route(0), literal(false)));
+    assert.deepEqual((await failure(bundle)).condition, reasons.conditions[0]);
+    action.requires = op('ne', literal(false), route(6));
+    assert.deepEqual((await failure(bundle)).condition, reasons.conditions[1]);
+    action.requires = op('if', route(0), literal(true), literal(false));
+    assert.deepEqual((await failure(bundle)).condition, reasons.conditions[0]);
+    action.requires = op('not', op('if', route(6), literal(false), literal(true)));
+    assert.deepEqual((await failure(bundle)).condition, reasons.conditions[1]);
+    action.requires = op('if', route(0), literal(false), literal(false));
+    assert.equal((await failure(bundle)).condition?.kind, 'value');
+    // The function selected the branch, but its refusal did not block the action.
+    action.requires = op('eq', op('if', route(0), literal(true), get('bought')), literal(true));
+    assert.equal((await failure(bundle)).condition?.kind, 'comparison');
+    action.requires = op('not', op('or', route(0), route(1)));
+    const negated = (await failure(bundle)).condition;
+    assert.ok(negated?.kind === 'function' && !negated.expected && !negated.denial);
+    action.requires = route(1);
+    bundle.functions.route = '() => [false,{code:"fake",message:"fake"}]';
+    const opaque = (await failure(bundle)).condition;
+    assert.ok(opaque?.kind === 'function' && !opaque.denial);
+    bundle.functions.route = '(_, {deny}) => deny("", "invalid")';
+    assert.equal((await failure(bundle)).code, 'function_exception');
+    action.requires = op('and', literal(false), route(1));
     assert.equal((await failure(bundle)).code, 'action-precondition');
 });
 

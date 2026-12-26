@@ -1,4 +1,4 @@
-import type { ActionWindow, Compiled, Diagnostic, Expression, Json, JsonObject, Path, Result, RunOptions, EvaluationContext, Success, SubmissionItem } from '../types.js';
+import type { ActionWindow, Compiled, Diagnostic, EvaluatedValue, Expression, Json, JsonObject, Path, Result, RunOptions, EvaluationContext, Success, SubmissionItem } from '../types.js';
 import { clone, assertJson, equal, pathOf, setAt } from './data.js';
 import { evaluate, explainCondition } from './expressions.js';
 import { reject, diagnostic } from './diagnostics.js';
@@ -6,7 +6,7 @@ import { difference } from './difference.js';
 import { displayChanges } from './delta-view.js';
 import { digest } from '../definition/digest.js';
 import { EvaluationReads, observeState, type StateRead } from './evaluation-reads.js';
-import { inputFields, inspectInput, validateActionParameters } from './input.js';
+import { inputFields, inspectInput, validateActionParameters, type CheckItem } from './input.js';
 import { contributors, ValueOrigins } from './value-origins.js';
 import { assertOwnedRoots, validationFailures } from './validation.js';
 import { advanceRoles, bindAction, instances } from './bindings.js';
@@ -20,7 +20,10 @@ import { activeScript, extensionPath } from '../extensions/definition.js';
 export const TRIGGER_ROUND_LIMIT = 1024;
 
 type Point = 'flush' | 'action' | 'trigger' | 'exit' | 'script';
-interface SettlementOptions extends RunOptions {
+interface DraftOptions extends RunOptions {
+    checkItem?: CheckItem;
+}
+interface SettlementOptions extends DraftOptions {
     existing?: Json; replaced?: Path[]; seedFields?: Path[];
     /** Internal differential tests reuse the evaluator, varying only task selection. */
     full?: boolean;
@@ -29,7 +32,7 @@ interface SettlementOptions extends RunOptions {
 
 // No storage, host events, or publication here. The returned candidate belongs to
 // the caller; every path (including preview) executes this same settlement.
-export async function settle(compiled: Compiled, start: Json, input: unknown, { signal, stage, prepared, initialize: initializing, existing, replaced, seedFields, full, observe }: SettlementOptions = {}, watch?: EvaluationContext['watch']): Promise<Result> {
+export async function settle(compiled: Compiled, start: Json, input: unknown, { signal, stage, prepared, initialize: initializing, existing, replaced, seedFields, full, observe, checkItem }: SettlementOptions = {}, watch?: EvaluationContext['watch']): Promise<Result> {
     const provenance: Success['provenance'] = [], actions: Success['actions'] = [];
     let operationIndex: number | undefined;
     let ruleId: string | undefined, actionId: string | undefined;
@@ -44,7 +47,7 @@ export async function settle(compiled: Compiled, start: Json, input: unknown, { 
         signal?.throwIfAborted();
         if (stage && !compiled.definition.updates.includes(stage)) {reject('stage-disabled', { stage });}
         assertJson(start);
-        const checked = inspectInput(clone(input), compiled, stage);
+        const checked = inspectInput(clone(input), compiled, stage, checkItem);
         if (!checked.ok) {return checked;}
         const operations = checked.input;
         items = operations.map(item => ({ item, status: 'unchecked' }));
@@ -147,9 +150,13 @@ export async function settle(compiled: Compiled, start: Json, input: unknown, { 
             if (action.input.steps.length) {validateActionParameters(action, conversionContext.params, parameters);}
             const local = bindAction(action, conversionContext, compiled.plan);
             attribution.member = local.binding?.path;
-            const condition = { ...local, trace: new EvaluationReads(local), evaluated: new Map<Expression, { value?: Json; path?: Path }>() };
+            const condition = { ...local, trace: new EvaluationReads(local), evaluated: new Map<Expression, EvaluatedValue>() };
+            watch?.condition?.(index, state, local.params);
             if (await evaluate(action.requires, condition, [...origin, 'requires']) !== true) {
-                reject('action-precondition', { blame: 'input', action: action.id, actionTitle: action.title, origin,
+                // This identifies the blocked action. The state it observed may
+                // have been changed by a previous action or trigger in the batch.
+                delete attribution.blame;
+                reject('action-precondition', { actionTitle: action.title,
                     condition: explainCondition(action.requires, condition, action.parameters) });
             }
             const edits = await writer.effects(action.effects, local,
@@ -240,7 +247,7 @@ export async function initializeRoots(compiled: Compiled, start: JsonObject, fre
 
 // A draft models a new chat. A supplied continuation state can omit an owned
 // root, so the starting values of the definition determine the allowed roots.
-export async function settleDraft(compiled: Compiled, state: Json, input: unknown, options: RunOptions, watch?: EvaluationContext['watch']): Promise<Result> {
+export async function settleDraft(compiled: Compiled, state: Json, input: unknown, options: DraftOptions, watch?: EvaluationContext['watch']): Promise<Result> {
     const result = await settle(compiled, state, input, options, watch);
     if (!result.ok) {return result;}
     try {assertOwnedRoots(result.state, Object.keys(compiled.definition.initial));}

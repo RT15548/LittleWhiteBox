@@ -1,4 +1,21 @@
 import { AGENT_IMAGE_INPUT_COPY } from '../../../agent-core/config.js';
+import { resolveResultToolCalls } from '../../../agent-core/runtime/protocol.js';
+import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
+import { ACTIVITY_COPY } from '../ui/activity-copy.js';
+
+// A missing end marker is recoverable without another request only when the
+// entire tool batch is usable. Never buy an argument correction for a broken stream.
+export function streamInterruption(result, providerConfig) {
+    if (result.completion !== 'incomplete' || result.truncated || result.finishReason) return;
+    let cause;
+    try {
+        if (resolveResultToolCalls(result, providerConfig).length) return;
+    } catch (error) {
+        if (error.code !== TOOL_ARGUMENTS_INVALID) throw error;
+        cause = error;
+    }
+    return new Error(ACTIVITY_COPY.streamInterrupted, { cause });
+}
 
 const API_ADDRESS_GUIDANCE = '找不到 API 接口，请检查 供应商的地址。';
 const MISSING_ROUTE = /\b(?:route|endpoint|path)\s+(?:was\s+)?not found\b|\bcannot\s+post\s+\/|\b404 page not found\b/i;

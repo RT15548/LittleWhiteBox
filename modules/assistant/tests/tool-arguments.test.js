@@ -196,21 +196,23 @@ for (const role of ['main', 'delegate']) for (const session of [false, true]) te
     assert.equal(h.state.messages.filter(m => m.role === 'user').length, 1);
 });
 
-// A repeated rejected reply stops spending; a missing finish marker is not evidence of an output limit.
-for (const role of ['main', 'delegate']) test(`${role}: repeated invalid replies stop without attributing a cause or changing the workspace`, async t => {
+// The main loop must not buy a correction for a broken stream. Delegates still own one correction.
+for (const role of ['main', 'delegate']) test(`${role}: a broken tool stream stops without claiming an output limit or changing the workspace`, async t => {
     const rejected = { completion: 'incomplete', streamSnapshot: { text: '', thoughts: [] }, toolCalls: [call('missing-finish', '{"secret":"BAD_ARGUMENT_BYTES')] };
     const h = harness(t, role, true, [rejected, rejected]);
-    if (role === 'main') await assert.rejects(h.start(), e => e.cause?.code === 'AGENT_TOOL_ARGUMENTS_INVALID');
-    else {
+    if (role === 'main') {
+        t.mock.method(console, 'error', () => {});
+        await assert.rejects(h.start(), e => e.cause?.code === 'AGENT_TOOL_ARGUMENTS_INVALID');
+    } else {
         await h.start();
         const receipt = JSON.parse(h.state.messages.find(m => m.toolName === TOOL_NAMES.DELEGATE_RUN).content);
         assert.equal(receipt.status, 'failed');
         assert.doesNotMatch(receipt.error, /BAD_ARGUMENT_BYTES|输出上限/);
     }
     const requests = h.requests.filter(entry => entry.role === role);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, role === 'main' ? 1 : 2);
     if (role === 'main') assert.deepEqual(h.state.messages.map(m => m.role), ['user']);
-    assert.doesNotMatch(requests[1].request.messages.at(-1).content, /输出上限|额外内容|BAD_ARGUMENT_BYTES/);
+    else assert.doesNotMatch(requests[1].request.messages.at(-1).content, /输出上限|额外内容|BAD_ARGUMENT_BYTES/);
     assert.equal(h.dispatched.length, 0);
     assert.equal(workspaceAdapter.findFile(h.state.localSources, path).content, original);
 });

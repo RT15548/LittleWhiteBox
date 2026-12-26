@@ -93,6 +93,8 @@ node dist/tools/state3.cjs try modules/variables/state3/skill/references/example
 
 酒馆原生聊天变量保存当前状态。每条消息选中的回复版本保存实际变化和动作记录。完整的计算过程和模型解释用于当次展示。历史结果从记录重建，长聊天只保留近期任务的详细过程。[历史记录](runtime/history.ts) · [回复任务](runtime/reply-tasks.ts)
 
+当前聊天的最近一次失败共用一份临时记录。操作、检查结果、起始变量和准备数据按需读取，规则只记版本。复现和导出时核对卡上规则；版本变化后按原输入复验。未解析的 JSON 只留语法位置和脱敏片段。旧楼层过程与附加跟踪信息共用 4 MiB 预算，独立于本次失败记录。[失败记录](runtime/failure-record.ts) · [复现与复验](verification/replay.ts) · [语法定位](model/json-syntax.ts)
+
 | 操作 | 范围与结果 |
 | --- | --- |
 | 首次结算，后面没有依赖进度 | 追加到当前版本，沿用已有手改和卡片动作。其他版本的结算独立 |

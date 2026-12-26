@@ -1,4 +1,4 @@
-import type { Compiled, CompiledAction, Failure, Json, JsonObject, Path, SubmissionItem, UpdateStage } from '../types.js';
+import type { Compiled, CompiledAction, Diagnostic, Failure, Json, JsonObject, Path, SubmissionItem, UpdateStage } from '../types.js';
 import { assertJson, clone, getAt, pathOf, setAt } from './data.js';
 import { diagnostic, reject } from './diagnostics.js';
 import { checkAction, checkDirectWrite } from './permissions.js';
@@ -53,14 +53,17 @@ export function validateActionParameters(action: CompiledAction, params: JsonObj
     reject('action-parameters', { action: action.id, actionTitle: action.title, origin: [...action.origin, 'parameters'], errors, parameters, ...detail });
 }
 
-export function inspectInput(input: unknown, compiled: Compiled, stage?: UpdateStage, checkItem?: (item: JsonObject) => void): { ok: true; input: JsonObject[] } | Failure {
+export type CheckItem = (item: JsonObject, issues: Diagnostic[]) => void;
+export function inspectInput(input: unknown, compiled: Compiled, stage?: UpdateStage, checkItem?: CheckItem): { ok: true; input: JsonObject[] } | Failure {
     const inputDetail = { blame: 'input', source: 'input', ...(stage ? { stage } : {}) };
     if (!Array.isArray(input)) {return { ok: false, diagnostics: [{ code: 'input-shape', ...inputDetail }] };}
     const items: SubmissionItem[] = [];
     for (const [index, operation] of input.entries()) {
+        // The model envelope and gameplay inputs can both be wrong on one item.
+        const issues: Diagnostic[] = [];
         try {
             if (!operation || typeof operation !== 'object' || Array.isArray(operation)) {reject('input-shape', { actual: operation });}
-            checkItem?.(operation);
+            checkItem?.(operation, issues);
             if (operation.action) {
                 if (typeof operation.action !== 'string') {reject('input-shape', { action: operation.action });}
                 const action = checkAction(compiled, operation.action, stage);
@@ -82,11 +85,10 @@ export function inspectInput(input: unknown, compiled: Compiled, stage?: UpdateS
                 }
             }
             assertJson(operation);
-            items.push({ item: operation, status: 'static-passed' });
-        } catch (error) {
-            const detail = diagnostic(error);
-            items.push({ item: operation, status: 'rejected', diagnostics: [{ ...inputDetail, ...detail, operation: index, path: detail.path ?? operation?.path }] });
-        }
+        } catch (error) {issues.push(diagnostic(error));}
+        items.push(issues.length ? { item: operation, status: 'rejected', diagnostics: issues.map(detail =>
+            ({ ...inputDetail, ...detail, operation: index, path: detail.path ?? operation?.path })) }
+            : { item: operation, status: 'static-passed' });
     }
     const diagnostics = items.flatMap(item => item.diagnostics || []);
     return diagnostics.length ? { ok: false, diagnostics, items } : { ok: true, input: input as JsonObject[] };

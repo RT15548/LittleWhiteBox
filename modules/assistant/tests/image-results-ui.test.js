@@ -10,13 +10,22 @@ import { toolOutcome } from '../app-src/ui/tool-activity.js';
 import { workspaceMutationScopes } from '../shared/workspace-preconditions.js';
 import { createHostToolRequestController } from '../app-src/runtime/host-tool-requests.js';
 
-// User contract: history can preview a returned image, opens its renamed file,
-// and cannot keep downloading a deleted workspace image. No provider is called.
+// History must open, download and hand off the selected original, follow a rename
+// and retire deleted media. A stale preview risks saving the wrong image or leaking it.
 test('chat image previews follow workspace move/delete and release object URLs', async t => {
-    const { document } = parseHTML('<html><body><main><div></div></main></body></html>');
+    const { document, window } = parseHTML('<html><body><main><div></div></main></body></html>');
+    const create = document.createElement.bind(document);
+    document.createElement = tag => {
+        const element = create(tag);
+        if (tag === 'dialog') Object.assign(element, {
+            showModal() { this.open = true; },
+            close() { this.open = false; this.dispatchEvent(new window.Event('close')); },
+        });
+        return element;
+    };
     const previousDocument = globalThis.document; globalThis.document = document;
     document.getSelection = () => ({ isCollapsed: true });
-    const created = [], revoked = [], opened = [];
+    const created = [], revoked = [], opened = [], added = [];
     let complete;
     let ready = new Promise(resolve => { complete = resolve; });
     t.mock.method(URL, 'createObjectURL', () => { const url = `blob:preview-${created.length}`; created.push(url); complete(); return url; });
@@ -26,18 +35,34 @@ test('chat image previews follow workspace move/delete and release object URLs',
         const { localSources } = await workspaceRepository.readWorkspace();
         const state = { messages: [{ role: 'user', content: 'View image' }, { role: 'assistant', content: '', toolCalls: [{ id: 'image', name: 'ReadImage', arguments: '{}' }] },
             { role: 'tool', toolName: 'ReadImage', toolCallId: 'image', content: JSON.stringify({ ok: true, images: [file] }) }], localSources, editingMessageIndex: -1 };
-        const ui = createChatUi({ state, normalizeThoughtBlocks: value => value || [], normalizeAttachments: value => value || [], renderAttachmentGallery() {}, onLocalPathClick: path => opened.push(path) });
+        const ui = createChatUi({ state, normalizeThoughtBlocks: value => value || [], normalizeAttachments: value => value || [],
+            renderAttachmentGallery() {}, onLocalPathClick: path => opened.push(path), addToGallery: data => added.push(data) });
         const mount = document.querySelector('main'); ui.renderMessages(mount); await ready;
         assert.equal(mount.querySelector('img').src, created[0]);
-        assert.equal(mount.querySelector('a[download]').download, file.name);
+        const preview = () => {
+            mount.querySelector('img').click();
+            return document.querySelector('dialog');
+        };
+        const first = preview();
+        assert.equal(first.querySelector('a').download, file.name);
+        assert.equal(first.querySelector('a').href, created[0]);
+        first.querySelector('[data-icon="more"]').click();
+        first.querySelector('[data-image-action="gallery"]').click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(added[0].name, file.name);
+        assert.equal(await added[0].blob.text(), 'picture');
         const renamed = { ...file, name: 'portrait.png', path: 'local/test-images/portrait.png', relativePath: 'portrait.png' };
         state.localSources = localSources.map(source => ({ ...source, files: source.files.map(item => item.blobId === file.blobId ? renamed : item) }));
         ready = new Promise(resolve => { complete = resolve; }); ui.renderMessages(mount); await ready;
-        mount.querySelector('button.xb-assistant-attachment-name').click();
+        const moved = preview();
+        assert.equal(moved.querySelector('a').download, renamed.name);
+        moved.querySelector('[data-icon="more"]').click();
+        moved.querySelector('[data-image-action="workspace"]').click();
         assert.deepEqual(opened, [renamed.path]); assert.deepEqual(revoked, [created[0]]);
+        preview();
         state.localSources = []; ui.renderMessages(mount);
-        assert.equal(mount.querySelector('a[download]'), null); assert.equal(mount.querySelector('img'), null);
-        assert.equal(mount.querySelector('button.xb-assistant-attachment-name').disabled, true);
+        assert.equal(document.querySelector('dialog'), null);
+        assert.equal(mount.querySelector('img'), null);
         assert.deepEqual(revoked, created);
     } finally { globalThis.document = previousDocument; await db.delete(); }
 });

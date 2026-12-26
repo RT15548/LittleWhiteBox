@@ -71,6 +71,6 @@ export function schemaErrorPath(error: ErrorObject) {
 export function parameterIssues(schema: Schema, errors: ErrorObject[]): ParameterIssue[] {
     return errors.map(error => {
         const path = schemaErrorPath(error);
-        return { keyword: error.keyword, path, name: fieldName(schema, path), params: structuredClone(error.params) };
+        return { keyword: error.keyword, path, name: fieldName(schema, path), params: error.params };
     });
 }

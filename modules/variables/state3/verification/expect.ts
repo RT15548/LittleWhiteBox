@@ -1,13 +1,13 @@
-import type { Compiled, Diagnostic, Expression, Json, Path, Result } from '../types.js';
+import type { Compiled, Diagnostic, EvaluatedValue, Expression, Json, Result, Success } from '../types.js';
 import { equal, getAt } from '../engine/data.js';
 import { diagnostic } from '../engine/diagnostics.js';
 import { evaluate } from '../engine/expressions.js';
-import { conditionFields, type Assertion, type Step } from './request.js';
+import { conditionFields, type Assertion, type Invariant, type Step } from './request.js';
 
 export type Status = 'pass' | 'mismatch' | 'incomplete';
 export type BatchPhase = 'success' | 'rejected' | 'incomplete';
 export interface Check {
-    status: Status; expected: unknown; actual?: unknown; issue?: Diagnostic;
+    status: Status; expected: unknown; actual?: unknown; issue?: Diagnostic; invariant?: number;
 }
 export function verdict(items: { status: Status }[]): Status {
     if (items.some(item => item.status === 'mismatch')) {return 'mismatch';}
@@ -31,6 +31,9 @@ function compare(expected: unknown, actual: unknown, key?: string): Status {
             if (pairs.some(([k]) => k !== 'kind' && !Object.hasOwn(fields, k))) {return 'mismatch';}
         }
         return pairs.length ? verdict(pairs.map(([k, v]): { status: Status } => {
+            if (k === 'exists' && (key === 'left' || key === 'right' || key === 'operand')) {
+                return { status: compare(v, 'value' in actual && actual.value !== undefined) };
+            }
             // Only a state-field operand has a time. explainCondition omits
             // the flag for a current read, while a parameter has no such flag.
             if (k === 'before' && (key === 'left' || key === 'right' || key === 'operand') && 'kind' in actual) {
@@ -69,7 +72,7 @@ async function checkValue(compiled: Compiled, before: Json, state: Json, expecte
         const actual = getAt(state, expected.path) !== undefined;
         return { expected, actual, status: actual === expected.exists ? 'pass' : 'mismatch' };
     }
-    const evaluated = new Map<Expression, { value?: Json; path?: Path }>();
+    const evaluated = new Map<Expression, EvaluatedValue>();
     try {
         const value = await evaluate(expected, { before, state, evaluated, params: {}, bundle: compiled.bundle });
         const missing = [...evaluated.values()].find(entry => entry.path && entry.value === undefined);
@@ -82,9 +85,23 @@ async function checkValue(compiled: Compiled, before: Json, state: Json, expecte
     } catch (error) {return { expected, status: 'incomplete', issue: diagnostic(error) };}
 }
 
+export async function checkInvariants(compiled: Compiled, before: Json, result: Success, invariants: Invariant[]) {
+    const checks: Check[] = [];
+    for (const [invariant, item] of invariants.entries()) {
+        if (result.actions.some(action => item.exceptActions?.includes(action.id))) {continue;}
+        checks.push({ invariant, ...await checkValue(compiled, before, result.state, item.check) });
+    }
+    return checks;
+}
+
 const business = new Set(['action-precondition', 'action-parameters', 'constraint', 'state-schema', 'target-missing-member',
     'target-exists', 'action-other-stage', 'direct-other-stage', 'direct-not-allowed', 'derived-write', 'scope-structure',
     'scope-target', 'increment-target', 'increment-overflow', 'effect-conflict']);
+export const canExpectRejection = (issues: Diagnostic[]) => issues.every(issue => business.has(issue.code));
+
+export function rejectionStatus(expect: Step['expect'], actual: Diagnostic[]): Status {
+    return 'reject' in expect && canExpectRejection(actual) ? matchReasons(expect.reject, actual) : 'mismatch';
+}
 
 function unavailable(issue: Diagnostic): boolean {
     return issue.code === 'prepared-missing' || issue.code === 'cancelled' || issue.code === 'execution'
@@ -100,8 +117,7 @@ export async function checkResult(compiled: Compiled, before: Json, result: Resu
     if (!result.ok) {
         const actual = result.diagnostics;
         const phase = actual.some(unavailable) ? 'incomplete' : 'rejected';
-        const status = phase === 'incomplete' ? 'incomplete' : 'reject' in expect && actual.every(d => business.has(d.code))
-            ? matchReasons(expect.reject, actual) : 'mismatch';
+        const status = phase === 'incomplete' ? 'incomplete' : rejectionStatus(expect, actual);
         return { phase, checks: [{ expected: expect, actual, status }] };
     }
     if ('reject' in expect) {return { phase: 'success', checks: [{ expected: expect, actual: { ok: true }, status: 'mismatch' }] };}

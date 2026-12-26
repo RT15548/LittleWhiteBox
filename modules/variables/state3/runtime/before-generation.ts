@@ -56,7 +56,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         candidate = ctx.chat[index];
         await Generate('regenerate');
     }
-    async function run(index: number, autoResume: boolean, automatic = false) {
+    async function run(index: number, autoResume: boolean, { automatic = false, localOnly = false } = {}) {
         assertTarget(index);
         if (active || updater.status().busy) {reject('commit-busy');}
         let finish!: () => void;
@@ -72,7 +72,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
         try {
             await waitForIdle(signal);
             if (!current() || automatic && turn !== generation) {return;}
-            result = await retain(updater.update({ index, stage: 'before', signal, origin: automatic ? 'turn' : 'manual', owner }), index);
+            result = await retain(updater.update({ index, stage: 'before', signal, origin: automatic ? 'turn' : 'manual', owner, localOnly }), index);
             if (!current()) {return;}
             if (!result.ok && result.diagnostics.some(issue => issue.code === 'stale-target' || issue.code === 'cancelled')) {return result;}
             const previous = receiptAt(index)?.beforeUpdate;
@@ -80,11 +80,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
                 // Failure is recorded on the already-rolled-back state. Never
                 // restore a superseded USER/AI settlement when recomputation fails.
                 const extensions = result.extensions;
-                // A bad write can contain the model's entire submission, including
-                // its live explanation. Only the failure category belongs on disk.
-                const diagnostics = result.diagnostics.map(issue => issue.code === 'model-submission'
-                    ? { code: issue.code, ...(issue.reason ? { reason: issue.reason } : {}) } : issue);
-                result = await retain(service.recordBefore(index, { inputDigest, outcome: 'failed', diagnostics }, { signal })
+                result = await retain(service.recordBefore(index, { inputDigest, outcome: 'failed', diagnostics: result.diagnostics }, { signal })
                     .then(recorded => extensions ? { ...recorded, extensions } : recorded), index);
             }
             if (result.ok && autoResume && isGenerating()) {await waitForIdle(signal);}
@@ -140,7 +136,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
                 } while (current() && (active || updater.status().busy));
                 if (!current()) {return;}
                 if (receiptAt(index)?.beforeUpdate) {await resume(index);}
-                else {await run(index, true, true);}
+                else {await run(index, true, { automatic: true });}
             })())), { source: import.meta.url, operation: 'before' });
         } catch (error) {
             abort(true);
@@ -170,7 +166,7 @@ export function createBeforeGeneration({ adapter, service, updater, retain, refr
     events.on(event_types.MESSAGE_DELETED, () => { if (active && !getContext().chat.includes(active.message)) {cancel();} clearPrompt(); });
     registerGenerateInterceptor(ID, intercept, GENERATE_INTERCEPTOR_ORDER.VARIABLES);
     return {
-        run: (index: number) => run(index, getContext().chat[index] === getContext().chat.at(-1)),
+        run: (index: number, localOnly?: boolean) => run(index, getContext().chat[index] === getContext().chat.at(-1), { localOnly }),
         skip: (index: number) => record(index, 'skipped'), undo: (index: number) => record(index, 'undone'),
         resume, cancel, cancelTask, changed,
         status: () => active ? { ...updater.status(), busy: true, phase: updater.status().busy ? updater.status().phase : 'preparing', index: getContext().chat.indexOf(active.message) } : updater.status(),

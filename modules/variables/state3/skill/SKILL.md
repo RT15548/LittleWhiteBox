@@ -81,6 +81,8 @@ Design actions that a small update model can call reliably every turn. Resolve c
 
 Shape each action around an event the player would name. One call supplies only the facts and choices the rules cannot determine from state. The card's rules and the engine handle calculations, validation, permission checks, linked changes and bookkeeping.
 
+Write only the fields that event owns. Replacing a whole record to change one preference can reset a mode or undo an earlier action in the same batch. Name the events allowed to change each phase, switch or ownership flag.
+
 For each parameter, ask what two possible events it distinguishes given the same state and other inputs. Keep the distinction when it matters to play. If the rules already determine the answer, compute it there. In the [equipment starter](<../definition/example.ts>), `unequip` needs no parameters: the rules check the slot, lower the health limit and cap current health.
 
 ### When each result becomes known
@@ -126,6 +128,10 @@ Input is an array of `{op:"set",path,value}`, `{op:"remove",path}`, `{op:"inc",p
 ### Custom functions
 
 A function suits a calculation the expression format cannot state clearly, even for one action. It receives `(input, {get, before})`, where `input` is the evaluated `args` array, and returns synchronous JSON. The calling expression decides the use: a condition tests the result, an effect writes it, a rule derives from it.
+
+Prefer native comparisons joined by `and` or `or` in `requires`: a refusal identifies the comparison and actual values. When a check needs JavaScript, give it one responsibility and describe when it refuses. Share a predicate across actions that ask the same question; keep unrelated event branches in their own actions.
+
+Inside `requires`, a function used as a predicate can return `deny(code, message)` from the failing branch. It returns `false`. Give each reason a stable nonblank code (up to 64 characters) and a short, player-safe explanation (up to 512 characters) in the card's language. The player and the correction model receive that explanation. A plain `false` leaves the internal reason unknown. For example, with `reads: [["hero","health"]]`: `([limit], {get, deny}) => get(["hero","health"]) >= limit || deny("low-health", "生命不足")`.
 
 Every state subtree a function reads is declared in `reads`; `get(path)` and `before(path)` allow that path and its descendants, not undeclared ancestors. Missing fields read as undefined, and returning undefined is not JSON. Functions run in an isolated, bounded engine without host access or randomness; those belong in prepare, whose facts actions pass as arguments.
 
@@ -174,9 +180,15 @@ Each description has one reader and one job:
 
 Every consequence a player can notice belongs in some description; one that exists only in code still happens, and the RP model can narrate the opposite. Rates, thresholds and costs reach the RP model through `xbvardesc`; restating them in prose creates a copy that keeps its old value when the rule changes. Submission instructions stay out of the RP model's context. A story behavior that changes managed state needs an allowed field or action before players can use it.
 
-Players see names. Each action's required `title`, such as “购买”, names it in results and failure messages; its `id` is what code and the updater submit. Schema `title` names a field or parameter in failures; unnamed fields show their path. A parameter `description` gives range, format and an example, useful beside panel inputs. Failed conditions show the comparison and actual values; a condition inside a function shows only the function's name and description.
+Players see names. Each action's required `title`, such as “购买”, names it in results and failure messages; its `id` is what code and the updater submit. Schema `title` names a field or parameter in failures; unnamed fields show their path. A parameter `description` gives range, format and an example, useful beside panel inputs.
 
 A panel reads native roots for display through the shared [refresh guidance](<../../../card-workspace/skill/references/xiaobaix-capabilities.md#state-panel-refresh>) and submits through [card-side settlement](<references/card-side.md>). Sending ordinary player text follows the [message-button guidance](<../../../card-workspace/skill/references/xiaobaix-capabilities.md#message-buttons>).
+
+## Investigate a recorded update
+
+When given a failure ID, start with that [recorded update](<references/api.md#recorded-failures>). Check each request in the summary. A JSON parsing failure happened before rule evaluation: explain the syntax fault and whether it recurred. For a decoded batch, use `replayFailure` to distinguish a reproduction with matching rules from a trial with changed rules.
+
+Trace the failing operation to earlier writes, corrections and triggers. Distinguish a valid refusal from an input mistake, missing preparation, rule defect or engine failure. Function declarations give permissions; check actual reads and the source version you tested. Explain the evidence and proposed fix to the player. Wait for approval before editing. Recheck the same attempts with `verifyFailure` and independent intended outcomes, including unaffected values. Trials leave live progress untouched. Keep private state and submitted text out of saved notes and cases.
 
 ## From design to a playable card
 
@@ -193,6 +205,9 @@ The [API reference](<references/api.md>) lists `st.state3` trials, saving, enabl
 
 Go back to each clause in the original request and the confirmed decisions. **If the draft skipped this part, reversed it or did only half, which step would fail?** Where the answer is unclear, change the starting facts or add a check. A single [short sequence](<references/examples/assessment.md>) can distinguish several mistakes.
 
+- Test the batch the updater could submit from one passage, whether the player typed it or used a panel. Put the events together in story order, including a change made in passing. If three or four events fit the turn, check that whole turn in one `input`.
+- Turn promises that apply after every batch into [invariants](<references/api.md#checking-action-combinations>). Include phase and switch values that must survive unrelated actions. Check the intended change separately when an exception applies.
+- For actions in the same stage, explore pairs around shared fields, time advances, phase changes, creation and cleanup. Start from states on both sides of the transition. Review differences against the player's rules: closing a shop may legitimately prevent a later order. Make important combinations explicit cases with the intended result or refusal, then rerun them after repairs.
 - Check linked outcomes at the same step, including the intended recipient and what must stay unchanged. For a transfer, a conserved total alone would also pass if nobody moved any money.
 - Cross a boundary in both directions. Hold the input fixed and change the relevant starting fact: adding 10 and setting 10 agree at 0, but differ at 7. For repeatable outcomes, try the same event again from the result. Use routes from the relevant openings to establish reachability.
 - For a refusal, isolate the failed condition or parameter limit, check that reason and follow with a legal move from the unchanged state. For “only”, “never” and “once”, start from the protected outcome and trace every way to change it: actions, direct edits, tasks and controls. If spending requires authority, try each payment route with the same affordable purchase or payment, changing only authority. Check the payer, recipient and related goods or records on both paths.
@@ -210,7 +225,7 @@ For each managed fact this work affects, trace what the RP model receives → wh
 - **Coverage:** separate conditions the definition enforces from judgements left to the updater; a valid submission can still record the wrong story fact.
 - **Can the updater construct the action?** From the stage's request alone, identify the action, variant, exact nested keys, ID sources, units and required values. Compare that input with what the rule consumes, including functions. Put missing input details in the parameter schema and explain when to use each variant. Test the reconstructed input. In an authorized preview, check what actually reaches the updater, including the offered tool format.
 - **Could the call be simpler?** Walk through a routine turn from the passage to the submission. If the updater must navigate unrelated options, rebuild a stored object or coordinate several writes for one event, simplify the [action inputs](<#what-does-the-updater-need-to-supply>) and rerun the same gameplay trials.
-- **Mixed events:** try one passage that recalls a settled event, completes a new one and discusses a third. Check exactly which event was submitted, what changed and what the next reply receives.
+- **Mixed events:** mix a recap and a proposal into a turn with several completed events. Check which events were submitted together, what changed and what the next reply receives.
 
 Review these relationships in the card text before live trials. In the isolated turn, inspect the actual inputs, reply, submission, settled state and the next RP request. Compare a passage that establishes a transition with one that leaves it pending, and repeat the route after a correction.
 

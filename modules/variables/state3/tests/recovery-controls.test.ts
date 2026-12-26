@@ -8,6 +8,7 @@ import ts from 'typescript';
 import { COPY } from '../ui/copy.js';
 import { isPanelReceipt, PANEL_SOURCE } from '../runtime/history.js';
 import { element, resultLabel, resultStage } from '../ui/result.js';
+import { outcome, retryControl } from '../ui/result-outcome.js';
 import { createResultDialog, DraftChanged } from '../ui/result-dialog.js';
 import type { State3Api } from '../runtime/api.js';
 import type { createState3Page } from '../ui/settings.js';
@@ -22,7 +23,7 @@ function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[
     const source = ts.transpileModule(readFileSync(new URL('../ui/settings.ts', import.meta.url), 'utf8'), {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
     }).outputText.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.url', "'controls-test'");
-    const create = runInNewContext(source + '\ncreateState3Page', { document, AbortController, COPY, element, resultLabel, resultStage, isPanelReceipt, confirm, createAuthorExtensions, EC, DEFINITION_FILE, mountMessagePart,
+    const create = runInNewContext(source + '\ncreateState3Page', { document, AbortController, COPY, element, resultLabel, resultStage, retryControl, isPanelReceipt, confirm, createAuthorExtensions, EC, DEFINITION_FILE, mountMessagePart,
         errorText: String, DraftChanged, notifyInfo() {},
         createResultDialog: (...args: Parameters<typeof createResultDialog>) => {
             const view = createResultDialog(...args);
@@ -31,6 +32,43 @@ function createPage(api: State3Api, document: Document, tasks: Promise<unknown>[
     }) as typeof createState3Page;
     return create(api, index => ({ targets: rollbackTargets(index), assertCurrent() {} }));
 }
+
+// Losing the cached reply while a control is visible must never turn a free
+// calculation into a new paid request. Saving a failure marker is not a retry.
+test('recovery follows the final attempt and never silently buys another request', t => {
+    const failure = { ok: false as const, diagnostics: [{ code: 'action-precondition', operation: 4 }] };
+    const marker: Success = { ok: true, committed: true, saved: false, state: {}, changes: [], actions: [], provenance: [], diagnostics: [],
+        receipt: { id: 'before', revision: 1, source: 'before', delta: null, actions: [],
+            beforeUpdate: { inputDigest: 'story', outcome: 'failed', diagnostics: failure.diagnostics } } };
+    const task = { stage: 'before' as const, steps: [{ phase: 'failed', at: 1 }], finished: true, failure };
+    assert.equal(outcome(marker, task).issue?.operation, 4);
+    assert.equal(retryControl(marker, task, false), undefined);
+    const local = retryControl(failure, task, true)!;
+    assert.equal(local.confirm(false), false);
+    assert.equal(local.confirm(true), true);
+    assert.equal(local.options.localOnly, true);
+    assert.equal(retryControl(failure, task, false, true)?.options.localOnly, true);
+    marker.saved = true;
+    const paid = retryControl(marker, task, false)!;
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'confirm');
+    t.after(() => {
+        if (previous) {Object.defineProperty(globalThis, 'confirm', previous);}
+        else {Reflect.deleteProperty(globalThis, 'confirm');}
+    });
+    const confirm = t.mock.fn(() => false);
+    globalThis.confirm = confirm;
+    assert.equal(paid.confirm(true), false);
+    assert.equal(paid.confirm(false), true);
+    const changed = retryControl(failure, { ...task, local: true }, false, false)!;
+    assert.equal(changed.options.localOnly, false);
+    assert.equal(changed.confirm(false), true);
+    assert.equal(confirm.mock.callCount(), 0);
+    const unknown = retryControl({ ok: false, diagnostics: [{ code: 'model-delivery-unknown' }] }, undefined, false)!;
+    assert.equal(unknown.confirm(false), false);
+    assert.equal(confirm.mock.callCount(), 1);
+    delete marker.receipt!.beforeUpdate;
+    assert.equal(retryControl(marker, undefined, false), undefined);
+});
 
 // Missing diagnostics encourage blind retries. Show a short excerpt on the floor
 // and the exact full error in the result without requesting a second settlement.
@@ -62,6 +100,10 @@ test('before, after and historical controls distinguish quota from throttling wi
     const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-floor="2"] button')];
     buttons.find(node => node.textContent === COPY.floorButtons.result)!.click(); await Promise.all(tasks);
     assert.ok(dialog.textContent!.includes('Example · Model'));
+    for (const detail of dialog.querySelectorAll<HTMLDetailsElement>('main details')) {
+        detail.open = true;
+        detail.dispatchEvent(new document.defaultView!.Event('toggle'));
+    }
     assert.ok(dialog.textContent!.includes(message));
     assert.equal(retries, 0);
     render(4);

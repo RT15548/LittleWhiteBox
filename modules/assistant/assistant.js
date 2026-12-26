@@ -41,7 +41,8 @@ import { buildPatchFailureResult, runPatchValidationAndApply } from "../agent-co
 import { hostToolErrorFacts } from './shared/host-tool-error.js';
 import { createLocalSourcesToolRuntime } from "./shared/local-sources-tool-runtime.js";
 import { workspaceRepository } from './shared/workspace-repository.js';
-import { MAX_READ_RETURN_CHARS, MAX_READ_LINE_CHARS, headPreviewLines, sliceLinesWithBudget, splitSourceLines, truncateReadLine } from './shared/read-window.js';
+import { ADD_GALLERY_IMAGE } from './shared/image-tools.js';
+import { MAX_READ_RETURN_CHARS, MAX_READ_LINE_CHARS, MAX_READ_LINES, headPreviewLines, sliceLinesWithBudget, splitSourceLines, truncateReadLine, workspaceLineFragment } from './shared/read-window.js';
 import { readTextPreview } from '../agent-core/runtime/text-preview.js';
 import { orderedConcurrentRead } from '../agent-core/runtime/ordered-concurrent-read.js';
 import {
@@ -121,8 +122,6 @@ const EMPTY_SKILLS_CATALOG = Object.freeze({
 const MAX_SKILL_PROMPT_ITEMS = 20;
 const MAX_READ_FILE_BYTES = 100 * 1024;
 const MAX_JSAPI_RETURN_CHARS = 50 * 1024;
-const DEFAULT_AUTO_READ_LINES = 2000;
-const MAX_READ_RANGE_LINES = 2000;
 const READ_STREAM_HEAD_EXTRA_LINES = 8;
 const READ_STREAM_HEAD_EXTRA_CHARS = MAX_READ_LINE_CHARS * 2;
 const MAX_PATH_SUGGESTIONS = 3;
@@ -1201,16 +1200,16 @@ function buildReadDirectoryContent(items = []) {
         : item.publicPath.split('/').pop() || '').join('\n');
 }
 
-function resolveReadLimit(value, fallback = DEFAULT_AUTO_READ_LINES) {
+function resolveReadLimit(value, fallback = MAX_READ_LINES) {
     const numeric = Number(value);
     if (!Number.isFinite(numeric)) return fallback;
-    return Math.max(1, Math.min(Math.trunc(numeric), DEFAULT_AUTO_READ_LINES));
+    return Math.max(1, Math.min(Math.trunc(numeric), MAX_READ_LINES));
 }
 
 function resolveReadTail(value) {
     const numeric = Number(value);
     if (!Number.isFinite(numeric) || numeric <= 0) return null;
-    return Math.max(1, Math.min(Math.trunc(numeric), DEFAULT_AUTO_READ_LINES));
+    return Math.max(1, Math.min(Math.trunc(numeric), MAX_READ_LINES));
 }
 
 async function globFiles(args = {}, options = {}) {
@@ -1314,6 +1313,12 @@ async function readFile(args = {}, options = {}) {
     const requestedTail = resolveReadTail(args.tail);
     // The manifest is the project-read authorization boundary. Never fetch an unindexed public path directly.
     const entry = indexedFiles.find((item) => item.publicPath === targetPath) || null;
+    const workspace = scope === LOOKUP_SCOPE_LOCAL;
+    if (args.charOffset !== undefined && (!workspace || !entry || entry.kind === 'image' || requestedTail !== null)) {
+        return buildReadErrorResult('read_char_offset_not_supported', targetPath, {
+            message: 'charOffset 仅适用于工作区文本文件的正向续读，请使用 offset 指定行号。',
+        });
+    }
     const requestedEndAlias = Number(args.endLine);
     const hasTailConflictRange = Number.isFinite(Number(args.offset))
         || Number.isFinite(Number(args.limit))
@@ -1488,12 +1493,23 @@ async function readFile(args = {}, options = {}) {
         || Number.isFinite(Number(args.limit))
         || Number.isFinite(Number(args.startLine))
         || Number.isFinite(requestedEndAlias)
+        || args.charOffset !== undefined
         || requestedTail !== null;
 
     const content = await readTextFile(entry.publicPath, options);
     const lines = content === '' ? [] : splitSourceLines(content);
     const totalLines = lines.length;
     const sizeBytes = new TextEncoder().encode(content).length;
+    const charOffset = args.charOffset ?? 0;
+    if (charOffset !== 0) {
+        const line = lines[requestedOffset - 1];
+        if (!Number.isSafeInteger(charOffset) || charOffset < 0 || !line || charOffset >= line.length
+            || line.codePointAt(charOffset - 1) > 0xffff) {
+            return buildReadErrorResult('read_char_offset_out_of_range', targetPath, {
+                message: '行内续读位置无效，请从该行开头重新读取。', offset: requestedOffset,
+            });
+        }
+    }
 
     if (totalLines === 0) {
         return {
@@ -1528,18 +1544,20 @@ async function readFile(args = {}, options = {}) {
     const requestedStartLine = requestedTail !== null
         ? Math.max(1, totalLines - requestedTail + 1)
         : clampLineNumber(args.offset ?? args.startLine, 1, totalLines);
-    const explicitLimit = resolveReadLimit(args.limit);
     const requestedEndLine = requestedTail !== null
         ? totalLines
         : Number.isFinite(requestedEndAlias)
-            ? clampLineNumber(requestedEndAlias, Math.min(totalLines, requestedStartLine + explicitLimit - 1), totalLines)
-            : Math.min(totalLines, requestedStartLine + explicitLimit - 1, requestedStartLine + MAX_READ_RANGE_LINES - 1);
-    const slice = sliceLinesWithBudget(lines, requestedStartLine, requestedEndLine, { fromEnd: requestedTail !== null });
+            ? clampLineNumber(requestedEndAlias, Math.min(totalLines, requestedStartLine + requestedLimit - 1), totalLines)
+            : Math.min(totalLines, requestedStartLine + requestedLimit - 1);
+    const fromEnd = requestedTail !== null;
+    const first = fromEnd ? requestedEndLine : requestedStartLine;
+    const fragment = workspace && workspaceLineFragment(lines[first - 1], first, charOffset, fromEnd);
+    const slice = fragment || sliceLinesWithBudget(lines, requestedStartLine, requestedEndLine, { fromEnd, workspace });
     const startLine = slice.startLine;
     const endLine = slice.endLine || requestedEndLine;
-    const hasMoreBefore = startLine > 1;
-    const hasMoreAfter = endLine < totalLines;
-    const autoChunked = !hasExplicitRange && (sizeBytes > MAX_READ_FILE_BYTES || totalLines > DEFAULT_AUTO_READ_LINES || slice.charLimited);
+    const hasMoreBefore = startLine > 1 || slice.charOffset > 0;
+    const hasMoreAfter = endLine < totalLines || slice.nextCharOffset != null;
+    const autoChunked = !hasExplicitRange && (sizeBytes > MAX_READ_FILE_BYTES || totalLines > MAX_READ_LINES || slice.charLimited);
 
     return {
         path: entry.publicPath,
@@ -1552,7 +1570,8 @@ async function readFile(args = {}, options = {}) {
         returnedLines: endLine >= startLine ? (endLine - startLine + 1) : 0,
         hasMoreBefore,
         hasMoreAfter,
-        nextOffset: hasMoreAfter ? endLine + 1 : null,
+        nextOffset: slice.nextCharOffset != null ? endLine : hasMoreAfter ? endLine + 1 : null,
+        ...(fragment && { charOffset: fragment.charOffset, nextCharOffset: fragment.nextCharOffset }),
         truncated: hasMoreBefore || hasMoreAfter || slice.charLimited || autoChunked,
         autoChunked,
         charLimited: slice.charLimited,
@@ -1563,7 +1582,7 @@ async function readFile(args = {}, options = {}) {
                 : (hasMoreBefore || hasMoreAfter)
                     ? 'requested_range'
                     : null,
-        contentFormat: 'numbered_lines',
+        contentFormat: slice.contentFormat ?? 'numbered_lines',
         content: slice.content,
     };
 }
@@ -3090,6 +3109,16 @@ async function executeToolCall(name, args, options = {}) {
             }
             return runLivePageInspection(args);
         }
+        case TOOL_NAMES.CARD_GALLERY: {
+            const { runGallery } = await import('../card-gallery/assistant.js');
+            const result = await runGallery(args, options);
+            if (result.images?.length) {
+                const { localSources } = await workspaceRepository.readWorkspace();
+                await getLocalSourcesToolRuntime().hydrateLocalSources(localSources);
+                options.onLocalSourcesUpdated?.(localSources, getLocalSourcesToolRuntime().getWorkspaceState());
+            }
+            return result;
+        }
         case TOOL_NAMES.CARD_FILES:
         case TOOL_NAMES.CARD_ASSETS: {
             const { runCardFiles, handleAssistantCardAssets } = await import('../card-workspace/service.js');
@@ -3418,6 +3447,16 @@ async function handleIframeMessage(event) {
         case 'xb-assistant:minimize':
             getAssistantHostWindow().minimize();
             break;
+        case ADD_GALLERY_IMAGE: {
+            try {
+                const { addAssistantImage } = await import('../card-gallery/drawing-entry.js');
+                await addAssistantImage(payload);
+                replyAssistantHostResult(payload.requestId, { ok: true });
+            } catch (error) {
+                replyAssistantHostResult(payload.requestId, { ok: false, error: error.message });
+            }
+            break;
+        }
         case 'xb-assistant:state3-workbench': {
             const { currentCard } = await import('../card-workspace/host.js');
             const { rootFor } = await import('../card-workspace/paths.js');
@@ -3511,6 +3550,9 @@ async function handleIframeMessage(event) {
                     ? await reloadCardFromComposer(iframe, args, requestId, { signal: controller.signal, onLocalSourcesUpdated })
                     : await getLocalSourcesToolRuntime().execute(toolName, args, {
                         signal: controller.signal,
+                        progress: (done, total, sizes) => postToIframe(iframe, {
+                            type: 'xb-assistant:gallery-progress', payload: { requestId, done, total, sizes },
+                        }),
                         workspaceMeta,
                         isRecipientActive: () => iframe.isConnected,
                         onWorkspaceObserved: observations => { workspaceObservations = observations; },

@@ -1,5 +1,6 @@
 import { AGENT_IMAGE_INPUT_COPY } from '../../agent-core/config.js';
 import { updateChromeIcon } from './ui/chrome-icons.js';
+import { imageButton, unavailableImage } from './ui/image-viewer.js';
 
 export const ATTACHMENT_COPY = Object.freeze({
     imageInputDisabled: `当前模型已关闭「${AGENT_IMAGE_INPUT_COPY.label}」。图片仍可预览，接下来的请求只发送文件名；需要模型看图时可在模型服务中开启。`,
@@ -195,28 +196,15 @@ export function createAttachmentsManager(deps) {
 
         items.forEach((attachment, index) => {
             const card = document.createElement('div');
-            card.className = options.compact ? 'xb-assistant-attachment-card compact' : 'xb-assistant-attachment-card';
+            card.className = 'xb-assistant-attachment-card';
 
             if (attachment.dataUrl) {
-                const image = document.createElement('img');
-                image.className = 'xb-assistant-attachment-image';
-                image.src = attachment.dataUrl;
-                image.alt = attachment.name;
-                card.appendChild(image);
+                card.append(imageButton({ name: attachment.name, url: attachment.dataUrl, addToGallery: deps.addToGallery }).trigger);
             } else {
-                const placeholder = document.createElement('div');
-                placeholder.className = 'xb-assistant-attachment-placeholder';
-                placeholder.textContent = '图片';
-                card.appendChild(placeholder);
+                card.append(unavailableImage(attachment.name));
             }
 
-            const meta = document.createElement('div');
-            meta.className = 'xb-assistant-attachment-name';
-            meta.textContent = attachment.name;
-            card.appendChild(meta);
-
             if (typeof options.onRemove === 'function') {
-                meta.title = attachment.name;
                 const removeButton = document.createElement('button');
                 removeButton.type = 'button';
                 removeButton.className = 'xb-assistant-attachment-remove';

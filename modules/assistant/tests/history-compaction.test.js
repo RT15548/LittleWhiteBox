@@ -68,8 +68,8 @@ function harness(respond, options = {}) {
 }
 
 // Pruning unseen results can repeat expensive tools; pinning the whole turn can block a retry.
-test('only the outstanding parallel batch stays mandatory through repeated preparation', async () => {
-    const h = harness(() => summaryResult('combined'));
+test('a fitting outstanding parallel batch survives repeated preparation', async () => {
+    const h = harness(() => summaryResult('combined'), { requestInputLimit: () => 5200 });
     const user = message('user', 'continue');
     const [oldCall, oldResult] = batch('seen');
     oldResult.content = 'already reviewed '.repeat(400);
@@ -88,16 +88,52 @@ test('only the outstanding parallel batch stays mandatory through repeated prepa
     assert.equal(h.saves(), 1);
 });
 
-// An unsendable packet must not spend a summary request or discard evidence.
-test('disabled compaction and an oversized outstanding batch both preserve the original history', async () => {
+// The same parallel batch must survive a short handoff, but must not consume the
+// next turn's headroom after a long one. Neither decision buys the same evidence twice.
+for (const keep of [true, false]) test('the actual summary decides whether to keep all unread results: ' + keep, async () => {
+    const h = harness(() => summaryResult('m'.repeat(keep ? 26800 : 40200)), {
+        requestInputLimit: preset => preset ? 300000 : 224000, compactionThreshold: () => 204800,
+    });
+    const user = message('user', 'u'.repeat(40000));
+    const [call, left] = batch('left'), [parallel, right] = batch('right');
+    call.toolCalls.push(...parallel.toolCalls);
+    left.content = 'a'.repeat(112500);
+    right.content = 'b'.repeat(112500) + 'END-OF-BATCH';
+    const unseen = [call, left, right];
+    h.state.messages = [user, message('assistant', 'old'.repeat(163000)), ...unseen];
+    const next = await h.run(undefined, { unseenBatchSize: unseen.length });
+    assert.deepEqual(h.state.messages, keep ? [user, ...unseen] : [user]);
+    assert.ok(estimateConversationTokens({ messages: next }) <= (keep ? 89600 : 56000));
+    assert.ok(summarySource(h.requests[0]).includes('END-OF-BATCH'));
+    h.state.messages.push(message('assistant', 'OK'), message('user', '继续'));
+    await h.run();
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.saves(), 1);
+});
+
+// Lost work / paid retries: a batch larger than the whole request must be covered before it leaves history.
+test('oversized unread results are archived intact only when compaction is enabled', async () => {
     for (const disabled of [true, false]) {
-        const h = harness(() => assert.fail(), { compactionThreshold: () => disabled ? null : 3000 });
-        if (!disabled) h.state.messages.at(-1).content = 'large receipt '.repeat(4000);
-        const original = structuredClone(h.state.messages);
-        await assert.rejects(h.run(undefined, { unseenBatchSize: 2 }), { code: 'assistant_context_over_budget' });
-        assert.deepEqual(h.state.messages, original);
-        assert.equal(h.requests.length, 0);
-        assert.equal(h.saves(), 0);
+        const h = harness(() => summaryResult('saved'), { compactionThreshold: () => disabled ? null : 3000 });
+        const user = message('user', 'continue');
+        h.state.messages = [user, ...batch('oversized')];
+        h.state.messages.at(-1).content = 'large receipt '.repeat(4000) + 'RECEIPT-END';
+        let pending = 2;
+        const run = () => h.run(undefined, { unseenBatchSize: pending, onUnseenArchived() { pending = 0; } });
+        if (disabled) {
+            const original = structuredClone(h.state.messages);
+            await assert.rejects(run(), { code: 'assistant_context_over_budget' });
+            assert.deepEqual(h.state.messages, original);
+            assert.equal(h.requests.length, 0);
+            assert.equal(h.saves(), 0);
+        } else {
+            await run();
+            assert.ok(h.requests.map(summarySource).join('').includes('RECEIPT-END'));
+            assert.deepEqual(h.state.messages, [user]);
+            assert.equal(pending, 0);
+            await run();
+            assert.equal(h.saves(), 1);
+        }
     }
 });
 
@@ -216,11 +252,11 @@ for (const crossUser of [false, true]) test(`a long handoff can displace another
     }, { getActiveProviderConfig: () => main, getCompactionProviderConfig: () => summary,
         createAdapter: () => h.adapter,
         requestInputLimit: config => config ? 32000 : 10000, compactionThreshold: () => crossUser ? 9500 : 9900 });
-    const user = message('user', 'CURRENT' + 'p'.repeat(25300));
+    const user = message('user', 'CURRENT' + 'p'.repeat(crossUser ? 1250 : 100));
     const earlier = batch('earlier'), newer = batch('newer');
     earlier[1].content = 'a'.repeat(2250);
     newer[1].content = 'b'.repeat(2150);
-    const history = message('user', 'ONCE-' + 'z'.repeat(16000));
+    const history = message('user', 'ONCE-' + 'z'.repeat(32000));
     h.state.compactions = [];
     h.state.messages = [history, user, ...(crossUser ? [] : [message('assistant', 'work'.repeat(1800))]), ...earlier, ...newer];
     const next = await h.run();
@@ -232,7 +268,7 @@ for (const crossUser of [false, true]) test(`a long handoff can displace another
     const sources = h.requests.map(summarySource);
     assert.equal(sources.filter(source => source.includes('ONCE-')).length, 1);
     assert.ok(sources.at(-1).includes(earlier[1].content));
-    assert.ok(sources.at(-1).includes(`${memory}live-${sources.length - 1}`));
+    assert.equal(sources.filter(source => source.includes(earlier[1].content)).length, 1);
     assert.ok(currentHistorySummary(h.state).includes('live'));
     assert.ok(currentHistorySummary(rewindUserTurn(h.state, 0, true)).includes('past'));
     h.state.messages.push(message('assistant', 'OK'), message('user', 'Continue.'));
@@ -243,17 +279,17 @@ for (const crossUser of [false, true]) test(`a long handoff can displace another
 // Cost / lost evidence: old memory must not evict a short user instruction that fits the raw tail.
 test('an existing summary carried by an older user does not buy another summary of fitting raw history', async () => {
     const h = harness(() => assert.fail('No summary purchase for fitting history'), {
-        compactionThreshold: () => 228000, requestInputLimit: () => 247808,
+        compactionThreshold: () => 39000, requestInputLimit: () => 247808,
         toProviderMessages: (...args) => runtime.toProviderMessages(...args),
     });
     const runtime = createAssistantRuntime({ state: h.state, SYSTEM_PROMPT: 'Fixture', HISTORY_SUMMARY_PREFIX: 'Memory',
         buildUserContentParts: m => m.content, isImageInputEnabled: () => false });
     const evidence = batch('ledger');
     evidence[1].content = 'r'.repeat(108000);
-    h.state.messages = [message('user', '只核对到账金额。'), ...evidence, message('user', 'p'.repeat(635000))];
+    h.state.messages = [message('user', '只核对到账金额。'), ...evidence, message('user', '继续')];
     h.state.compactions = [{ summary: 'm'.repeat(25000) }];
     const original = runtime.toProviderMessages(h.state.messages);
-    assert.ok(estimateConversationTokens({ messages: original }) > 228000);
+    assert.ok(estimateConversationTokens({ messages: original }) > 39000);
     assert.deepEqual(await h.run(), original);
     assert.equal(h.requests.length, 0);
 });

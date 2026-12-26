@@ -110,20 +110,19 @@ export function compileDefinition(input: unknown, inspection?: Inspection): Comp
     const ids = new Map<string, object>();
     const declaredActions = new Set<Action>();
     const roles: { expression: Expression; origin: string[] }[] = [];
-    function inspectWindow(expression: Expression, env: Environment, origin: string[], converting = false): boolean {
+    function inspectWindow(expression: Expression, env: Environment, origin: string[], window?: Set<string> | 'conversion') {
         inspection?.expression(expression, env, origin);
         if (expression.during) {
-            if (converting || (expression.of === 'parent' && !env.scope.parent)) {
+            if (window === 'conversion' || (expression.of === 'parent' && !env.scope.parent)) {
                 reject('scope-target', { path: origin, action: expression.during, role: expression.role });
             }
             roles.push({ expression, origin });
-            return true;
+            window?.add(expression.during);
+            return;
         }
-        let observes = false;
         for (const [index, child] of (expression.args ?? []).entries()) {
-            observes = inspectWindow(child, env, [...origin, 'args', String(index)], converting) || observes;
+            inspectWindow(child, env, [...origin, 'args', String(index)], window);
         }
-        return observes;
     }
     const reads = (env: Environment, expression: Expression) => {
         checkExpression(expression, env);
@@ -155,8 +154,9 @@ export function compileDefinition(input: unknown, inspection?: Inspection): Comp
                 const path = [...scope.pattern, ...pathOf(item.path)];
                 checkPreparedScope(item.value);
                 const sources = requiredReads(item.value, definition);
-                const observesAction = inspectWindow(item.value, env, [...origin, 'value']);
-                plan.computations.push({ scope, origin, item, path, sources, observesAction, init: section === 'init', reads: reads(env, item.value) });
+                const during = new Set<string>();
+                inspectWindow(item.value, env, [...origin, 'value'], during);
+                plan.computations.push({ scope, origin, item, path, sources, during, init: section === 'init', reads: reads(env, item.value) });
                 if (section === 'rules') {
                     const rule = local.rules![index];
                     plan.rules.push({ path, id: rule.id, kind: rule.kind });
@@ -170,19 +170,20 @@ export function compileDefinition(input: unknown, inspection?: Inspection): Comp
         }
         for (const [index, item] of (local.triggers ?? []).entries()) {
             const triggerOrigin = [...scope.origin, 'triggers', String(index)];
-            inspectWindow(item.when, env, [...triggerOrigin, 'when']);
+            const during = new Set<string>();
+            inspectWindow(item.when, env, [...triggerOrigin, 'when'], during);
             checkPreparedScope(item.when);
             const accessed = reads(env, item.when), writes: Pattern[] = [];
             for (const [i, effect] of item.effects.entries()) {
                 const at = [...triggerOrigin, 'effects', String(i)];
-                if (effect.value) {inspectWindow(effect.value, env, [...at, 'value']);}
+                if (effect.value) {inspectWindow(effect.value, env, [...at, 'value'], during);}
                 if (!('path' in effect)) {reject('scope-structure', { rule: item.id });}
                 const paths = writesOf(env, effect);
                 inspection?.effect(effect, paths, env);
                 writes.push(...paths);
                 accessed.push(...writeKey(env, effect.path, at), ...reads(env, effect.value)); checkPreparedScope(effect.value);
             }
-            plan.triggers.push({ item, scope, reads: accessed, writes, origin: [...scope.origin, 'triggers', String(index)] });
+            plan.triggers.push({ item, scope, reads: accessed, writes, during, origin: triggerOrigin });
         }
         for (const [index, action] of (local.actions ?? []).entries()) {
             if (declaredActions.has(action)) {continue;}
@@ -198,7 +199,7 @@ export function compileDefinition(input: unknown, inspection?: Inspection): Comp
                 accessed.push(...reads(env, expression));
             };
             for (const [i, conversion] of action.conversions.entries()) {
-                inspectWindow(conversion.value, { plan, scope: plan.root }, [...origin, 'conversions', String(i), 'value'], true);
+                inspectWindow(conversion.value, { plan, scope: plan.root }, [...origin, 'conversions', String(i), 'value'], 'conversion');
                 pathOf(conversion.path);
                 inspect({ plan, scope: plan.root }, conversion.value);
             }

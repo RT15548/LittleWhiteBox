@@ -4,6 +4,7 @@ export { splitSourceLines };
 
 export const MAX_READ_RETURN_CHARS = 50 * 1024;
 export const MAX_READ_LINE_CHARS = 2000;
+export const MAX_READ_LINES = 2000;
 const READ_LINE_TRUNCATION_SUFFIX = `... (line truncated to ${MAX_READ_LINE_CHARS} chars)`;
 
 export function truncateReadLine(line = '') {
@@ -21,6 +22,22 @@ export function headPreviewLines(preview) {
     return lines;
 }
 
+// Keep a fragment on its own page, without a numbered prefix that could be
+// mistaken for a complete, editable line. The first page is a cheap preview.
+export function workspaceLineFragment(line, lineNumber, charOffset, fromEnd) {
+    if (!charOffset && line.length <= MAX_READ_LINE_CHARS) return null;
+    let start = fromEnd ? line.length - MAX_READ_LINE_CHARS : charOffset;
+    if (fromEnd && line.codePointAt(start - 1) > 0xffff) start++;
+    let end = Math.min(line.length, start + (start ? MAX_READ_RETURN_CHARS : MAX_READ_LINE_CHARS));
+    if (line.codePointAt(end - 1) > 0xffff) end--;
+    return {
+        startLine: lineNumber, endLine: lineNumber, returnedLines: 1,
+        contentFormat: 'line_fragment', content: line.slice(start, end),
+        charOffset: start, nextCharOffset: end < line.length ? end : null,
+        charLimited: end < line.length || fromEnd,
+    };
+}
+
 export function sliceLinesWithBudget(lines, startLine, requestedEndLine, options = {}) {
     const selected = [];
     const lastLine = Math.min(Math.max(startLine, requestedEndLine), lines.length);
@@ -29,6 +46,12 @@ export function sliceLinesWithBudget(lines, startLine, requestedEndLine, options
 
     for (let index = 0; index <= lastLine - startLine; index += 1) {
         const lineNumber = options.fromEnd ? lastLine - index : startLine + index;
+        // Ask for this line as the first item of the next page so that its
+        // continuation never skips any later lines from a mixed file.
+        if (options.workspace && lines[lineNumber - 1].length > MAX_READ_LINE_CHARS) {
+            charLimited = true;
+            break;
+        }
         const line = truncateReadLine(lines[lineNumber - 1]);
         const formatted = options.numbered === false ? line : numberedLine(lineNumber, line, lines.length);
         const addition = formatted.length + (selected.length ? 1 : 0);

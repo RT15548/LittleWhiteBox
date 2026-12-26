@@ -191,7 +191,7 @@ for (const { sessions, skip, changeImageInput, separate } of [{sessions: false},
     const initiallyEnabled = !['cycle', 'retry-cycle'].includes(changeImageInput);
     let imageInput = initiallyEnabled;
     if (changeImageInput) state.messages[0].attachments = [image];
-    const files = new Map([['runtime/api.ts', 'API fixture']]);
+    const files = new Map([['runtime/api.ts', 'API fixture ' + 'r'.repeat(4600)]]);
     const pendingToolCalls = new Map(), operations = [], main = [], stages = new Set();
     let nextId = 0, summaries = 0;
     const call = (name, args) => ({ text: '', toolCalls: [{ id: name, name, arguments: JSON.stringify(args) }] });
@@ -205,13 +205,14 @@ for (const { sessions, skip, changeImageInput, separate } of [{sessions: false},
                 assert.equal(JSON.stringify(request).includes(image.dataUrl), false, 'Summaries use attachment names, not image bytes');
                 if (changeImageInput && skip) imageInput = false;
                 if (['cycle', 'retry-cycle'].includes(changeImageInput)) imageInput = true;
-                return summaryResult(skip && summarySource(request).includes('END-OF-WRITE') ? 'm'.repeat(changeImageInput ? 36000 : 28000) : 'The island definition has been written.');
+                const source = summarySource(request);
+                return summaryResult(skip && source.includes('END-OF-WRITE') ? 'm'.repeat(source.length + 8000) : 'The island definition has been written.');
             }
             assert.equal(isSummaryAdapter, false, 'The real reply still belongs to the main connection');
             main.push(request);
             if (main.length === 1) return call('Write', { filePath: 'local/island.json', content: 'x'.repeat(24000) + 'END-OF-WRITE' });
             if (main.length === 2) {
-                assert.equal(summaries, 0, 'the only batch is still unseen');
+                assert.equal(summaries, 0, 'the write alone is below the trigger');
                 assert.ok(request.toolResponses?.some(r => r.id === 'Write') || request.messages.some(m => m.tool_call_id === 'Write'));
                 return call('Read', { filePath: 'runtime/api.ts' });
             }
@@ -241,7 +242,7 @@ for (const { sessions, skip, changeImageInput, separate } of [{sessions: false},
         getCompactionProviderConfig: () => separate ? { provider: 'openai-compatible', maxTokens: 900, currentPresetName: 'Cheap' } : null,
         getToolDefinitions: () => TOOL_DEFINITIONS.filter(tool => ['Write', 'Read', ...(changeImageInput && imageInput ? ['ReadImage'] : [])].includes(tool.function.name)),
         SYSTEM_PROMPT: 'Fixture', HISTORY_SUMMARY_PREFIX: 'Memory',
-        MAX_CONTEXT_TOKENS: 15000, SUMMARY_TRIGGER_TOKENS: 5000, REQUEST_TIMEOUT_MS: 1200,
+        MAX_CONTEXT_TOKENS: 15000, SUMMARY_TRIGGER_TOKENS: changeImageInput && initiallyEnabled ? 10100 : 8500, REQUEST_TIMEOUT_MS: 1200,
         isAbortError: error => error.name === 'AbortError', createAdapter: config => config.currentPresetName === 'Cheap' ? adapterFor(true) : adapter,
     });
     await runtime.runAssistantLoop(run);

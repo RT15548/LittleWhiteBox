@@ -11,26 +11,41 @@ export interface Draft { id: number; items: unknown[]; errors: unknown[]; valida
 
 // A simplified call validates only the newly supplied items. Until every
 // retained item is valid, diagnose the merged draft without preparing it.
-export function rejectedSubmission(submission: Submission, validate: ValidateFunction, compiled: Compiled, stage: UpdateStage): Failure {
-    const checked = inspectInput(submission.state, compiled, stage, checkOperands);
+export function rejectedSubmission(submission: Submission, validate: ValidateFunction, compiled: Compiled, stage: UpdateStage): {
+    point: 'input' | 'submission'; result: Failure;
+} {
+    const checked = inspectInput(structuredClone(submission.state), compiled, stage, checkOperands);
+    let schemaOnly = false;
     const items = submission.state.map((item, operation): SubmissionItem => {
-        const feedback = !checked.ok && checked.items?.[operation];
-        if (feedback && feedback.status === 'rejected') {return feedback;}
-        if (validate({ ...submission, state: [item] })) {return { item, status: 'unchecked' };}
+        const feedback = checked.ok ? undefined : checked.items?.[operation];
+        const issues = feedback?.diagnostics ?? [];
+        if (feedback && issues.some(issue => issue.code !== 'model-submission')) {return feedback;}
+        // Conversions postpone the engine's parameter check. A bad annotation
+        // must not hide a separate schema-only error on the same raw input.
+        let probe = item;
+        if (issues.some(issue => issue.reason === 'invalid-reason')) {
+            const { reason: _reason, ...operands } = item as JsonObject;
+            probe = operands;
+        }
+        if (validate({ ...submission, state: [probe] })) {return feedback ?? { item, status: 'static-passed' };}
+        schemaOnly = true;
         // The schema offers every action as an alternative. Prefer errors on
         // the supplied fields over missing keys from unrelated alternatives.
         const errors = new Map();
         for (const { instancePath, keyword, params } of validate.errors ?? []) {
             const path = instancePath.slice('/state/0'.length);
-            if (path && path !== '/op' && path !== '/action') {errors.set(path, { path, keyword, params });}
+            if (path && path !== '/op' && path !== '/action') {errors.set(path, { instancePath: path, keyword, params });}
         }
-        return { item, status: 'rejected', diagnostics: [{
+        return { item, status: 'rejected', diagnostics: [...issues, {
             code: 'model-submission', reason: 'invalid-arguments', operation, errors: [...errors.values()],
         }] };
     });
+    // When every refusal came from the engine, preserve the exact same
+    // neighbour statuses and evidence as an ordinary write and its replay.
+    if (!schemaOnly && !checked.ok) {return { point: 'input', result: checked };}
     const diagnostics = items.flatMap(item => item.diagnostics ?? []);
     if (!diagnostics.length) {reject('model-submission', { reason: 'invalid-arguments' });}
-    return { ok: false, diagnostics, items };
+    return { point: 'submission', result: { ok: false, diagnostics, items } };
 }
 
 export function revise(draft: Draft, patch: JsonObject, state: unknown[]) {

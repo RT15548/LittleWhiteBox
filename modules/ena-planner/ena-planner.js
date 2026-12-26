@@ -10,7 +10,7 @@ import { EnaPlannerStorage } from '../../core/server-storage.js';
 import { filterPlannerResponse } from './ena-planner-filter.js';
 import { postToIframe, isTrustedIframeEvent } from '../../core/iframe-messaging.js';
 import { DEFAULT_PROMPT_BLOCKS, BUILTIN_TEMPLATES } from './ena-planner-presets.js';
-import { migratePlannerPromptConfig } from './ena-planner-prompt-migration.js';
+import { migratePlannerPromptConfig, PROMPT_ROLE_VERSION } from './ena-planner-prompt-migration.js';
 import { buildPlannerTurnMessages } from './ena-planner-messages.js';
 import { renderPlannerEjs } from './ena-planner-ejs.js';
 import { createPlannerHost } from './ena-planner-host.js';
@@ -21,7 +21,7 @@ import {
     throwIfSignalAborted,
 } from '../../shared/common/abort-utils.js';
 import jsyaml from '../../libs/js-yaml.mjs';
-import { observeAsyncCallback } from '../../shared/common/async-errors.js';
+import { observeAsyncCallback, observeBackgroundTask } from '../../shared/common/async-errors.js';
 
 const handleIframeMessageEvent = observeAsyncCallback(handleIframeMessage, { source: import.meta.url, operation: "handleIframeMessage" });
 
@@ -44,6 +44,7 @@ function getDefaultSettings() {
         responseKeepTags: ['plot', 'note', 'plot-log', 'state'],
 
         // Planner prompts (designer)
+        promptRoleVersion: PROMPT_ROLE_VERSION,
         promptBlocks: structuredClone(DEFAULT_PROMPT_BLOCKS),
         // Saved prompt templates: { name: promptBlocks[] }
         promptTemplates: structuredClone(BUILTIN_TEMPLATES),
@@ -70,6 +71,7 @@ let configLoaded = false;
 let overlay = null;
 let iframeMessageBound = false;
 let logsClearBuffer = null;
+const memoryOnlyLogs = new WeakSet();
 let lifecycleEpoch = 0;
 let configSaveQueue = Promise.resolve();
 const STALE_LIFECYCLE = Symbol('stale-lifecycle');
@@ -186,13 +188,14 @@ async function saveConfigNow(updateConfig) {
             let nextConfig = structuredClone(config);
             const updated = typeof updateConfig === 'function' ? updateConfig(nextConfig) : updateConfig;
             if (updated !== undefined) nextConfig = updated;
-            const normalizedConfig = normalizeSettings(migratePlannerPromptConfig(structuredClone(nextConfig)));
+            const normalizedConfig = normalizeSettings(structuredClone(nextConfig));
             await EnaPlannerStorage.updateAndSave(draft => {
                 assertCurrentLifecycle(operationEpoch);
                 draft.config = normalizedConfig;
             }, { silent: false });
             assertCurrentLifecycle(operationEpoch);
             config = normalizedConfig;
+            clampLogs();
             return true;
         } catch (error) {
             if (error === STALE_LIFECYCLE || !isCurrentLifecycle(operationEpoch)) return false;
@@ -234,7 +237,8 @@ function clampLogs() {
     if (state.logs.length > s.logsMax) state.logs = state.logs.slice(0, s.logsMax);
 }
 
-function appendLog(log) {
+function appendLog(log, persist) {
+    if (!persist || !config.logsPersist) memoryOnlyLogs.add(log);
     if (logsClearBuffer !== null) {
         logsClearBuffer.unshift(log);
         const maxLogs = ensureSettings().logsMax;
@@ -244,20 +248,18 @@ function appendLog(log) {
 
     state.logs.unshift(log);
     clampLogs();
-    persistLogsMaybe();
+    if (!memoryOnlyLogs.has(log)) persistLogsMaybe();
 }
 
 function persistLogsMaybe() {
     if (!configLoaded) return;
     const s = ensureSettings();
     if (!s.logsPersist) return;
-    state.logs = state.logs.slice(0, s.logsMax);
-    EnaPlannerStorage.set('logs', structuredClone(state.logs)).catch((caughtError) => { console.warn({ source: import.meta.url, operation: "persistLogsMaybe" }, caughtError); });
-}
-
-function loadPersistedLogsMaybe() {
-    const s = ensureSettings();
-    if (!s.logsPersist) state.logs = [];
+    const epoch = lifecycleEpoch;
+    const saving = saveLogsNow(state.logs.filter(item => !memoryOnlyLogs.has(item))).then(ok => {
+        if (!ok && isCurrentLifecycle(epoch)) toastErr(PLANNER_COPY.logSaveFailed);
+    });
+    observeBackgroundTask(saving, { source: import.meta.url, operation: 'persistLogsMaybe' });
 }
 
 function nowISO() {
@@ -301,26 +303,6 @@ function getCurrentCharSafe() {
         }
     } catch (caughtError) { console.warn({ source: import.meta.url, operation: "getCurrentCharSafe" }, caughtError); }
     return null;
-}
-
-/**
- * -------------------------
- * Character card — always include desc/personality/scenario
- * --------------------------
- */
-function formatCharCardBlock(charObj) {
-    if (!charObj) return '';
-    const name = charObj?.name ?? '';
-    const description = charObj?.description ?? '';
-    const personality = charObj?.personality ?? '';
-    const scenario = charObj?.scenario ?? '';
-
-    const parts = [];
-    parts.push(`【角色卡】${name}`.trim());
-    if (description) parts.push(`【description】\n${description}`);
-    if (personality) parts.push(`【personality】\n${personality}`);
-    if (scenario) parts.push(`【scenario】\n${scenario}`);
-    return parts.join('\n\n');
 }
 
 function substituteMacrosViaST(text) {
@@ -405,25 +387,18 @@ function debugWorldbookForUi() {
 }
 
 function debugCharForUi() {
-    const charObj = getCurrentCharSafe();
-    if (!charObj) {
-        const ctx = getContextSafe();
-        return [
-            '⚠️ 未检测到角色。',
-            `ctx: ${!!ctx}, ctx.characterId: ${ctx?.characterId}, ctx.this_chid: ${ctx?.this_chid}`,
-            `window.this_chid: ${window.this_chid}`,
-            `window.characters count: ${window.characters?.length ?? 'N/A'}`
-        ].join('\n');
-    }
-    const block = formatCharCardBlock(charObj);
-    return [
-        `角色名: ${charObj?.name}`,
-        `desc长度: ${(charObj?.description ?? '').length}`,
-        `personality长度: ${(charObj?.personality ?? '').length}`,
-        `scenario长度: ${(charObj?.scenario ?? '').length}`,
-        `world: ${charObj?.world ?? charObj?.data?.extensions?.world ?? '(无)'}`,
-        `---\n${block.slice(0, 500)}...`
-    ].join('\n');
+    const card = getCurrentCharSafe();
+    if (!card) return PLANNER_COPY.noCharacter;
+    const sections = [['角色描述', card.description], ['性格', card.personality], ['场景', card.scenario]];
+    const world = card.world || card.data?.extensions?.world;
+    const summary = [
+        card.name || '未命名角色',
+        ...sections.map(([label, value]) => label + '：' + (value ? value.length + ' 字' : '未填写')),
+        '世界书：' + (world || '未绑定'),
+    ];
+    const sample = sections.map(([, value]) => value).filter(Boolean).join('\n\n');
+    if (sample) summary.push('', sample.length > 500 ? sample.slice(0, 500) + '…' : sample);
+    return summary.join('\n');
 }
 
 /**
@@ -460,7 +435,8 @@ async function buildPlannerMessages(context, options = {}) {
     throwIfSignalAborted(signal);
     const messages = [];
     for (const block of getPromptBlocksByRole('system')) {
-        messages.push({ role: 'system', content: await renderTemplateAll(block.content, signal, messageVars) });
+        const content = await renderTemplateAll(block.content, signal, messageVars);
+        if (content.trim()) messages.push({ role: 'system', content });
     }
     // Story Summary's adopted recall is already in the host request. Neither
     // fetch canonical memory nor run retrieval/EJS again on captured materials.
@@ -477,8 +453,9 @@ async function buildPlannerMessages(context, options = {}) {
  * Planning runner + logging
  * --------------------------
  */
-async function runPlanningOnce(context, silent = false, options = {}) {
+async function runPlanningOnce(context, options) {
     const operationEpoch = lifecycleEpoch;
+    const persist = config.logsPersist;
     const log = {
         time: nowISO(), ok: false, model: '',
         requestMessages: [], rawReply: '', filteredReply: '', error: ''
@@ -501,17 +478,18 @@ async function runPlanningOnce(context, silent = false, options = {}) {
 
         const filtered = filterPlannerResponse(rawReply, tags);
         log.filteredReply = filtered;
+        if (!filtered) throw new Error(PLANNER_COPY.empty);
         log.ok = true;
 
+        throwIfSignalAborted(options.signal);
         if (!isCurrentLifecycle(operationEpoch)) throw createLifecycleAbortError();
-        if (!options.transient) appendLog(log);
+        appendLog(log, persist);
         return { rawReply, filtered };
     } catch (e) {
         if (options.signal?.aborted || e?.name === 'AbortError') throw e;
         if (!isCurrentLifecycle(operationEpoch)) throw createLifecycleAbortError();
         log.error = String(e?.message ?? e);
-        if (!options.transient) appendLog(log);
-        if (!silent) toastErr(log.error);
+        appendLog(log, persist);
         throw e;
     }
 }
@@ -536,21 +514,13 @@ const enaPlannerSend = createPlannerHost({
         assertPlannerPresetReady(api);
         return api;
     },
-    plan: (context, options) => runPlanningOnce(context, true, { ...options, transient: true }),
+    plan: runPlanningOnce,
     onError(error) {
         console.warn('[EnaPlanner] Planning failed:', error);
         toastErr(String(error?.message ?? error));
     },
 });
 
-
-function getIframeConfigPayload() {
-    const s = ensureSettings();
-    return {
-        ...s,
-        logs: state.logs,
-    };
-}
 
 function openSettings() {
     if (document.getElementById(OVERLAY_ID)) return;
@@ -562,7 +532,7 @@ function openSettings() {
         top: 0;
         left: 0;
         width: 100vw;
-        height: ${window.innerHeight}px;
+        height: 100dvh;
         background: rgba(0,0,0,0.5);
         z-index: 99999;
         display: flex;
@@ -572,16 +542,22 @@ function openSettings() {
     `;
 
     const iframe = document.createElement('iframe');
+    iframe.title = '剧情规划';
     iframe.src = HTML_PATH;
-    iframe.style.cssText = `
-        width: min(1200px, 96vw);
-        height: min(980px, 94vh);
-        max-height: calc(100% - 24px);
+    const rgb = getComputedStyle(document.body).color.match(/\d+/g)?.map(Number);
+    if (rgb?.length >= 3) iframe.style.colorScheme = rgb[0] * .3 + rgb[1] * .59 + rgb[2] * .11 > 140 ? 'dark' : 'light';
+    iframe.style.cssText += `
+        width: min(70rem, 96vw);
+        height: min(56rem, 92dvh);
         border: none;
-        border-radius: 12px;
-        background: #1a1a1a;
+        border-radius: 1.2rem;
+        background: light-dark(#fdfdfd, #1f1f1f);
+        box-shadow: 0 18px 65px #0003;
     `;
 
+    if (matchMedia('(max-width: 740px)').matches) {
+        Object.assign(iframe.style, { width: '100vw', height: '100dvh', borderRadius: '0' });
+    }
     overlay.appendChild(iframe);
     document.body.appendChild(overlay);
 
@@ -611,7 +587,7 @@ async function handleIframeMessage(ev) {
     const { type, payload } = ev.data;
     switch (type) {
         case 'xb-ena:ready':
-            postToIframe(iframe, { type: 'xb-ena:config', payload: getIframeConfigPayload() });
+            postToIframe(iframe, { type: 'xb-ena:config', payload: ensureSettings() });
             break;
         case 'xb-ena:close':
             closeSettings();
@@ -626,10 +602,7 @@ async function handleIframeMessage(ev) {
                 if (!config.enabled) enaPlannerSend.cancel();
                 postToIframe(iframe, {
                     type: 'xb-ena:config-saved',
-                    payload: {
-                        ...getIframeConfigPayload(),
-                        requestId
-                    }
+                    payload: { requestId }
                 });
             } else {
                 postToIframe(iframe, {
@@ -637,50 +610,22 @@ async function handleIframeMessage(ev) {
                     payload: {
                         message: '保存失败',
                         requestId,
-                        config: getIframeConfigPayload(),
-                    }
-                });
-            }
-            break;
-        }
-        case 'xb-ena:reset-prompt-default': {
-            const requestId = payload?.requestId || '';
-            const defaultPromptBlocks = structuredClone(getDefaultSettings().promptBlocks);
-            const ok = await saveConfigNow(nextConfig => {
-                nextConfig.promptBlocks = defaultPromptBlocks;
-            });
-            if (!isCurrentLifecycle(messageEpoch)) return;
-            if (ok) {
-                postToIframe(iframe, {
-                    type: 'xb-ena:config-saved',
-                    payload: {
-                        ...getIframeConfigPayload(),
-                        requestId
-                    }
-                });
-            } else {
-                postToIframe(iframe, {
-                    type: 'xb-ena:config-save-error',
-                    payload: {
-                        message: '重置失败',
-                        requestId,
-                        config: getIframeConfigPayload(),
                     }
                 });
             }
             break;
         }
         case 'xb-ena:run-test': {
+            const { requestId } = payload;
             try {
                 const api = await resolveTextApi('planner');
                 assertPlannerPresetReady(api);
                 await callPlanner([{ role: 'user', content: PLANNER_COPY.test }], {}, api);
                 if (!isCurrentLifecycle(messageEpoch)) return;
-                postToIframe(iframe, { type: 'xb-ena:test-done' });
-                postToIframe(iframe, { type: 'xb-ena:logs', payload: { logs: state.logs } });
+                postToIframe(iframe, { type: 'xb-ena:test-done', payload: { requestId } });
             } catch (err) {
                 if (!isCurrentLifecycle(messageEpoch)) return;
-                postToIframe(iframe, { type: 'xb-ena:test-error', payload: { message: String(err?.message ?? err) } });
+                postToIframe(iframe, { type: 'xb-ena:test-error', payload: { requestId, message: String(err?.message ?? err) } });
             }
             break;
         }
@@ -696,7 +641,7 @@ async function handleIframeMessage(ev) {
                 break;
             }
 
-            const previousLogs = structuredClone(state.logs);
+            const previousLogs = state.logs;
             const bufferedLogs = [];
             logsClearBuffer = bufferedLogs;
             const ok = await saveLogsNow([]);
@@ -723,10 +668,10 @@ async function handleIframeMessage(ev) {
             try {
                 const output = await debugWorldbookForUi();
                 if (!isCurrentLifecycle(messageEpoch)) return;
-                postToIframe(iframe, { type: 'xb-ena:debug-output', payload: { output } });
+                postToIframe(iframe, { type: 'xb-ena:debug-output', payload: { kind: 'context', output } });
             } catch (err) {
                 if (!isCurrentLifecycle(messageEpoch)) return;
-                postToIframe(iframe, { type: 'xb-ena:debug-output', payload: { output: String(err?.message ?? err) } });
+                postToIframe(iframe, { type: 'xb-ena:debug-output', payload: { kind: 'context', output: String(err?.message ?? err) } });
             }
             break;
         }
@@ -749,7 +694,7 @@ export async function initEnaPlanner() {
     } catch {
         return false;
     }
-    loadPersistedLogsMaybe();
+    clampLogs();
     enaPlannerSend.install();
 
     window.xiaobaixEnaPlanner = { openSettings, closeSettings };

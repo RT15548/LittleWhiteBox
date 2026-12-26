@@ -6305,6 +6305,13 @@ function initializePage() {
         closeGalleryModal();
     });
     
+    $('nd_modal_card_gallery').addEventListener('click', () => {
+        const id = modalData.images[modalData.currentIndex]?.imgId;
+        if (id) postToParent({ type: 'ADD_TO_CARD_GALLERY', ids: [id] });
+    });
+    $('nd_batch_card_gallery').addEventListener('click', () => {
+        if (batchSelectedIds.size) postToParent({ type: 'ADD_TO_CARD_GALLERY', ids: [...batchSelectedIds] });
+    });
     $('nd_modal_save').addEventListener('click', () => {
         if (!modalData.images.length) return;
         const c = modalData.images[modalData.currentIndex];

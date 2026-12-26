@@ -1,6 +1,7 @@
 import { getRequestHeaders, getThumbnailUrl } from '../../../../../../script.js';
 import { readWorkspaceImage } from '../assistant/shared/workspace-images.js';
 import { runWithAbortDeadline } from '../../shared/common/abort-utils.js';
+import { assertCharacterWriteTarget } from '../../shared/common/character-write.js';
 import { currentCard } from './host.js';
 import { COPY } from './copy.js';
 
@@ -55,8 +56,7 @@ async function refreshAvatars(imageUrl, avatar, signal) {
 
 export async function setCardAvatar(avatar, sourcePath, signal) {
     targetCard(avatar);
-    // The host endpoint strips the first ".png", then appends the extension.
-    if (avatar.replace('.png', '') + '.png' !== avatar) throw new Error(COPY.avatarUnsafeFileName);
+    assertCharacterWriteTarget(avatar);
     let image;
     try {
         image = await readWorkspaceImage(sourcePath);

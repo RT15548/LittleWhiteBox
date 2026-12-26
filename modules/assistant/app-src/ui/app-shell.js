@@ -86,6 +86,7 @@ export function buildAppMarkup(state) {
                             <section class="xb-assistant-task-plan" id="xb-assistant-task-plan" hidden></section>
                             <div class="xb-assistant-toast xb-assistant-chat-toast" id="xb-assistant-toast" aria-live="polite"></div>
                             <div class="xb-assistant-compose-row">
+                                <div class="xb-assistant-text-drafts" id="xb-assistant-text-drafts" hidden></div>
                                 <div class="xb-assistant-attachment-gallery xb-assistant-draft-gallery" id="xb-assistant-draft-gallery" style="display:none;"></div>
                                 <div class="xb-assistant-compose-main">
                                     <textarea id="xb-assistant-input" rows="1" aria-label="${C.input}" placeholder=""></textarea>

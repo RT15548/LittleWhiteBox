@@ -4896,6 +4896,13 @@ async function handleFrameMessage(event) {
             postStatus('success', '已选择', 'gallery');
             break;
 
+        case 'ADD_TO_CARD_GALLERY': {
+            try {
+                const { addDrawings } = await import('../../../card-gallery/drawing-entry.js');
+                await addDrawings(data.ids);
+            } catch (error) { postStatus('error', error.message, 'gallery'); }
+            break;
+        }
         case 'SAVE_GALLERY_IMAGE': {
             try {
                 const preview = await getPreview(data.imgId);

@@ -68,6 +68,7 @@ export function createChatUi(deps) {
         renderAttachmentGallery,
         isImageInputEnabled = () => true,
         onLocalPathClick,
+        addToGallery,
     } = deps;
 
     let chatScrollTicking = false;
@@ -82,7 +83,7 @@ export function createChatUi(deps) {
     const projectTools = createToolActivityProjection(getToolActivity, getToolActions);
     const processViews = new WeakMap();
     const thoughtViews = new WeakMap();
-    const appendMessageActions = createMessageActions(state);
+    const appendMessageActions = createMessageActions();
 
     function buildTextSignature(text) {
         const value = String(text || '');
@@ -95,15 +96,6 @@ export function createChatUi(deps) {
     }
 
     function getRenderableMessageSignature(message, messageIndex = -1) {
-        const feedbackKeyPrefix = Number.isInteger(messageIndex) && messageIndex >= 0
-            ? `:${messageIndex}`
-            : '';
-        const actionFeedback = feedbackKeyPrefix
-            ? Object.fromEntries(
-                Object.entries(state.messageActionFeedback || {})
-                    .filter(([key]) => key.endsWith(feedbackKeyPrefix)),
-            )
-            : {};
         return JSON.stringify({
             role: message.role,
             content: buildTextSignature(message.content),
@@ -119,7 +111,6 @@ export function createChatUi(deps) {
                 ? {
                     editing: state.editingMessageIndex === messageIndex,
                     actions: getMessageActions(state.messages, messageIndex),
-                    actionFeedback,
                 }
                 : undefined,
         });
@@ -319,7 +310,7 @@ export function createChatUi(deps) {
         if (Array.isArray(message.attachments) && message.attachments.length) {
             const gallery = document.createElement('div');
             gallery.className = 'xb-assistant-attachment-gallery';
-            renderAttachmentGallery(gallery, message.attachments, { compact: true });
+            renderAttachmentGallery(gallery, message.attachments);
             bubble.appendChild(gallery);
         }
 
@@ -352,7 +343,8 @@ export function createChatUi(deps) {
 
     function createNoticeUnit(message) {
         const disabled = Boolean(state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant);
-        return { key: message, signature: disabled, build() {
+        const reconnect = state.reconnect?.notice === message;
+        return { key: message, signature: `${reconnect}:${disabled}`, build() {
             const row = document.createElement('div');
             row.className = 'xb-assistant-run-notice';
             const reason = document.createElement('span');
@@ -367,11 +359,11 @@ export function createChatUi(deps) {
                 reason.setAttribute('role', 'status');
                 row.append(reason);
             }
+            if (!reconnect) return row;
             const button = document.createElement('button');
             button.type = 'button';
             button.className = 'xb-assistant-continue';
-            button.textContent = ACTIVITY_COPY.continueLabel;
-            button.title = ACTIVITY_COPY.continueMessage;
+            button.textContent = ACTIVITY_COPY.reconnect;
             button.disabled = disabled;
             row.append(button);
             return row;
@@ -401,7 +393,7 @@ export function createChatUi(deps) {
         const current = new Map((state.localSources || []).flatMap(source => source.files || []).filter(file => file.kind === 'image').map(file => [file.blobId, file]));
         images = images.map(file => current.has(file.blobId) ? { ...file, ...current.get(file.blobId) } : { ...file, unavailable: true });
         const unit = { key: message, signature: JSON.stringify(images), build: () => {
-            const view = createImageResultGallery(images, { open: onLocalPathClick });
+            const view = createImageResultGallery(images, { open: onLocalPathClick, addToGallery });
             unit.dispose = view.dispose;
             return view.node;
         } };

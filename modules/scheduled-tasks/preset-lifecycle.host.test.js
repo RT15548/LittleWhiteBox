@@ -280,6 +280,7 @@ function harness(t, { taskStorage, initialSettings = {}, accountState = {}, date
     }
     const { EventEmitter: HostEventEmitter } = load(hostEventCode);
     imports['../../shared/common/abort-utils.js'] = load(compile('../../shared/common/abort-utils.js'));
+    imports['../../shared/common/character-write.js'] = load(compile('../../shared/common/character-write.js'));
     imports['./preset-task-events.js'] = load(eventCode);
     imports['./task-save-copy.js'] = load(compile('./task-save-copy.js'));
     imports['./task-trigger.js'] = load(compile('./task-trigger.js'));
@@ -1384,6 +1385,68 @@ test('concurrent character toggles preserve independent edits without blocking o
         assert.deepEqual(h.savedCharacter('first.png').data.extensions['xiaobaix-tasks'].tasks, expected);
         assert.equal(h.win.signals.resident.aborted, true);
         assert.equal(h.win.stops.resident, 1);
+    });
+});
+
+// Lost artwork: a toggle submitted during an uncertain card write must rebase
+// on the saved list. If the server is still writing, no stale list can be sent.
+test('queued task edits recover a missed card confirmation without replacing new artwork', async t => {
+    for (const delayed of [false, true]) await t.test(delayed ? 'still writing' : 'saved', async t => {
+        const h = harness(t), avatar = 'art.png', gate = deferred(), started = deferred();
+        t.after(() => gate.resolve());
+        const sibling = { ...task('other', ''), disabled: false };
+        h.character(sibling, avatar);
+        const live = h.host.characters[0];
+        live.json_data = JSON.stringify(live);
+        const artwork = { ...task('art', ''), x: { images: ['new bytes'] } };
+        const stored = h.savedCharacter(avatar).data.extensions['xiaobaix-tasks'];
+        let reads = 0;
+        const read = async name => {
+            reads++;
+            return structuredClone(h.savedCharacter(name));
+        };
+        const writing = h.api.runCharacterCardTransaction({
+            avatar, taskIds: new Set([artwork.id]), read,
+            run: async (_data, _check, deferTasks) => {
+                started.resolve();
+                await gate.promise;
+                if (!delayed) stored.tasks.push(artwork);
+                deferTasks([artwork.id], delayed ? tasks => tasks.some(entry => entry.id === artwork.id) : undefined);
+                return { changedTaskIds: [] };
+            },
+        });
+        await started.promise;
+        const published = [];
+        const publishing = h.api.runCharacterCardTransaction({
+            avatar, taskIds: new Set(), read, wholeCard: true,
+            run: async saved => {
+                published.push(saved.data.extensions['xiaobaix-tasks'].tasks);
+                return { changedTaskIds: [] };
+            },
+        });
+        const publication = delayed ? assert.rejects(publishing, { unconfirmed: true }) : publishing;
+        const toggle = h.toggle('character', sibling.id, true).completion;
+        const outcome = delayed ? assert.rejects(toggle, { unconfirmed: true }) : toggle;
+        gate.resolve();
+        await writing;
+        await publication;
+        assert.deepEqual(published, delayed ? [] : [[sibling, artwork]]);
+        await outcome;
+        if (delayed) {
+            assert.equal(h.requests.includes('/api/characters/merge-attributes'), false);
+            assert.throws(() => h.api.pendingCharacterTaskCheck(avatar)(h.savedCharacter(avatar)), { unconfirmed: true });
+            stored.tasks.push(artwork);
+            h.api.pendingCharacterTaskCheck(avatar)(h.savedCharacter(avatar));
+            assert.equal(h.api.pendingCharacterTaskCheck(avatar), undefined);
+            await h.toggle('character', sibling.id, true).completion;
+        }
+        const expected = [{ ...sibling, disabled: true }, artwork];
+        assert.deepEqual(h.savedCharacter(avatar).data.extensions['xiaobaix-tasks'].tasks, expected);
+        assert.deepEqual(JSON.parse(live.json_data).data.extensions['xiaobaix-tasks'].tasks, expected);
+        const confirmedReads = reads;
+        await h.toggle('character', sibling.id, false).completion;
+        assert.equal(reads, confirmedReads);
+        assert.deepEqual(h.savedCharacter(avatar).data.extensions['xiaobaix-tasks'].tasks, [sibling, artwork]);
     });
 });
 

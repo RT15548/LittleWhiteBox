@@ -24,6 +24,7 @@ import { confirmTaskSettingsSave, saveCharacterTasksConfirmed, savePresetTaskCon
 import { runTaskSave, waitTaskSave } from './task-save-operation.js';
 import { prepareGlobalTaskScripts, retainUncertainGlobalScripts, finishGlobalTaskScripts, taskScriptId } from './global-task-scripts.js';
 import { throwIfSignalAborted } from '../../shared/common/abort-utils.js';
+import { runCardMerge } from '../../shared/common/character-write.js';
 import { TASK_SAVE_COPY } from './task-save-copy.js';
 import { PRESET_START_TIMING, PRESET_START_LABEL, getTaskTriggerTiming, setTaskTriggerTiming } from './task-trigger.js';
 import { PRESET_TASK_FIELD, PRESET_PROMPT_ORDER_CHARACTER_ID } from './task-storage-fields.js';
@@ -303,46 +304,126 @@ export function readCharacterTaskSnapshot() {
     return { avatar: character.avatar, name: character.name, tasks: structuredClone(getCharacterTasks(character)) };
 }
 
-export async function saveCharacterTask({ avatar, previous, task, signal }) {
-    const character = characters[this_chid];
-    if (!character || character.avatar !== avatar || getContext().groupId) throw new Error(TASK_SAVE_COPY.characterRequired);
-    const tasks = getCharacterTasks(character);
-    const index = task.id ? tasks.findIndex(item => item.id === task.id) : -1;
-    if (JSON.stringify(index < 0 ? null : tasks[index]) !== JSON.stringify(previous)) throw new Error(TASK_SAVE_COPY.changed);
-    const next = structuredClone(task);
-    const previousRuntime = index < 0 ? null : captureTaskRuntime(tasks[index], 'character');
-    if (index < 0) next.id ||= uuidv4();
-    const desired = tasks.slice();
-    if (index < 0) desired.push(next); else desired[index] = next;
-    await saveCharacterTasks(desired, { target: { character }, signal, expectedTask: { id: task.id, previous } });
-    if (previousRuntime) resetTaskRun(previousRuntime.key, { cancelStartup: true });
-    state.lastTasksHash = '';
-    if (window.__XB_TASKS_INITIALIZED__) refreshUI();
-    return next.id;
-}
-
 // The host replaces character objects after editing a card (including its lorebook).
 // The avatar identifies the saved card; object identity does not identify a write queue.
 const characterTaskWrites = new Map();
 const characterTaskPreparations = new Map();
+// A list write replaces every task. After a missed confirmation the page's
+// copy cannot be used as the base of the next edit, even one already queued.
+const pendingTaskReads = new Map();
+
+// All editors of the same card share one queue, including batches that
+// publish a new host character object after verifying the persisted card.
+function queueCharacterWrite(avatar, signal, identities, operation, wholeCard = false) {
+    const previous = characterTaskWrites.get(avatar);
+    const work = (previous?.tail || Promise.resolve()).then(() => {
+        throwIfSignalAborted(signal);
+        // Publication calls the native form save itself, so it must never
+        // hold the merge slot while awaiting that form.
+        if (wholeCard) return operation();
+        return runCardMerge(avatar, () => {
+            throwIfSignalAborted(signal);
+            return operation();
+        });
+    });
+    const release = () => {
+        if (characterTaskWrites.get(avatar) === write) characterTaskWrites.delete(avatar);
+    };
+    const write = { identities, tail: work.then(release, release) };
+    characterTaskWrites.set(avatar, write);
+    return waitTaskSave(() => work, signal);
+}
+
+function finishCharacterTaskChanges(runtimes, ids) {
+    if (!ids.length) return;
+    for (const id of ids) {
+        const runtime = runtimes.get(id);
+        if (runtime) resetTaskRun(runtime.key, { cancelStartup: true });
+    }
+    state.lastTasksHash = '';
+    if (window.__XB_TASKS_INITIALIZED__) refreshUI();
+}
+
+function recoverCharacterTasks(character, saved, pending) {
+    const field = saved.data.extensions?.[TASKS_MODULE_NAME];
+    const tasks = field === undefined ? [] : field?.tasks;
+    // The server may still be finishing a timed-out request. A read of the
+    // old list is not permission to replace it while that write is in flight.
+    if (!Array.isArray(tasks) || (pending.matches && !pending.matches(tasks))) return false;
+    const runtimes = new Map();
+    const current = resolveTaskCharacter(character);
+    if (current === characters[this_chid]) {
+        for (const task of getCharacterTasks(current)) {
+            if (pending.ids.includes(task.id) && JSON.stringify(task) !== JSON.stringify(tasks.find(item => item.id === task.id))) {
+                runtimes.set(task.id, captureTaskRuntime(task, 'character'));
+            }
+        }
+    }
+    publishCharacterTasks(current, tasks);
+    pendingTaskReads.delete(character.avatar);
+    finishCharacterTaskChanges(runtimes, pending.ids);
+    return true;
+}
+
+function pendingTaskError(cause) {
+    return Object.assign(new Error(TASK_SAVE_COPY.pending, { cause }), { unconfirmed: true });
+}
+
+// The host editor can also replace the entire list after an uncertain
+// upload. Reuse exactly the evidence required for the next task edit.
+export function pendingCharacterTaskCheck(avatar) {
+    const pending = pendingTaskReads.get(avatar);
+    if (!pending) return;
+    return saved => {
+        const character = characters.find(card => card.avatar === avatar);
+        if (!character || !recoverCharacterTasks(character, saved, pending)) throw pendingTaskError();
+    };
+}
+
+export function runCharacterCardTransaction({ avatar, signal, taskIds, read, run, wholeCard = false }) {
+    const identities = characterTaskWrites.get(avatar)?.identities || new WeakMap();
+    return queueCharacterWrite(avatar, signal, identities, async () => {
+        const character = characters[this_chid];
+        if (!character || character.avatar !== avatar || getContext().groupId) throw new Error(TASK_SAVE_COPY.characterRequired);
+        const saved = await read(avatar, signal);
+        const pending = pendingTaskReads.get(avatar);
+        const blocked = pending && !recoverCharacterTasks(character, saved, pending);
+        // A native form save replaces the entire task list, even when the
+        // caller is only exporting the card and didn't edit any tasks.
+        if (blocked && wholeCard) throw pendingTaskError();
+        const runtimes = new Map();
+        if (taskIds.size && !blocked && characters[this_chid]?.avatar === avatar) {
+            for (const task of getCharacterTasks(resolveTaskCharacter(character))) {
+                if (taskIds.has(task.id)) runtimes.set(task.id, captureTaskRuntime(task, 'character'));
+            }
+        }
+        const result = await run(saved, (id, previous) => {
+            if (blocked) throw pendingTaskError();
+            const active = getCharacterTasks(resolveTaskCharacter(character)).find(task => task.id === id) ?? null;
+            if (JSON.stringify(active) !== JSON.stringify(previous)) throw new Error(TASK_SAVE_COPY.changed);
+        }, (ids, matches) => pendingTaskReads.set(avatar, { ids, matches, read }));
+        finishCharacterTaskChanges(runtimes, result.changedTaskIds);
+        return result;
+    }, wholeCard);
+}
 
 function resolveTaskCharacter(character) {
     if (!character) return character;
     return characters.find(item => item?.avatar === character.avatar) || character;
 }
 
-function publishCharacterTasks(character, tasks) {
+export function publishCharacterTasks(character, tasks) {
     if (character.json_data) {
         const json = JSON.parse(character.json_data);
         json.data ??= {};
         json.data.extensions ??= {};
-        json.data.extensions[TASKS_MODULE_NAME] = { tasks };
+        json.data.extensions[TASKS_MODULE_NAME] = { ...json.data.extensions[TASKS_MODULE_NAME], tasks };
         character.json_data = JSON.stringify(json);
         if (characters[this_chid] === character) $('#character_json_data').val(character.json_data);
     }
     character.data ??= {};
     character.data.extensions ??= {};
-    character.data.extensions[TASKS_MODULE_NAME] = { tasks };
+    character.data.extensions[TASKS_MODULE_NAME] = { ...character.data.extensions[TASKS_MODULE_NAME], tasks };
 }
 
 function prepareCharacterTasks(character = characters[this_chid]) {
@@ -379,7 +460,7 @@ async function onCharacterEdited() {
     }
 }
 
-async function saveCharacterTasks(tasks, { signal, target, mutation, expectedTask } = {}) {
+async function saveCharacterTasks(tasks, { signal, target, mutation } = {}) {
     throwIfSignalAborted(signal);
     const character = resolveTaskCharacter(target?.character || characters[this_chid]);
     if (!character) throw new Error(TASK_SAVE_COPY.characterRequired);
@@ -398,24 +479,20 @@ async function saveCharacterTasks(tasks, { signal, target, mutation, expectedTas
         copy.id ||= taskSaveKey(copy, identities);
         return copy;
     });
-    const work = (previousWrite?.tail || Promise.resolve()).then(async () => {
-        throwIfSignalAborted(signal);
-        if (expectedTask) {
-            const currentTask = expectedTask.id ? getCharacterTasks(resolveTaskCharacter(character)).find(item => item.id === expectedTask.id) || null : null;
-            if (JSON.stringify(currentTask) !== JSON.stringify(expectedTask.previous)) throw new Error(TASK_SAVE_COPY.changed);
+    return queueCharacterWrite(avatar, signal, identities, async () => {
+        const pending = pendingTaskReads.get(avatar);
+        if (pending) {
+            let saved;
+            try { saved = await pending.read(avatar, signal); }
+            catch (cause) { throw pendingTaskError(cause); }
+            throwIfSignalAborted(signal);
+            if (!recoverCharacterTasks(character, saved, pending)) throw pendingTaskError();
         }
         const merged = mergeTaskListChanges(base, snapshot, getCharacterTasks(resolveTaskCharacter(character)), mutation, identities);
         await saveCharacterTasksConfirmed(avatar, TASKS_MODULE_NAME, merged, signal);
         // Publish to the current copy of this card, never the object retired by ST.
         publishCharacterTasks(resolveTaskCharacter(character), merged);
     });
-    const release = () => {
-        if (characterTaskWrites.get(avatar) === write) characterTaskWrites.delete(avatar);
-    };
-    // A failed save rejects its caller without poisoning later submissions.
-    const write = { identities, tail: work.then(release, release) };
-    characterTaskWrites.set(avatar, write);
-    return await waitTaskSave(() => work, signal);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2831,7 +2908,7 @@ function taskListToggleHandler(scope) {
         try {
             await setTaskProps(resolveTask, { disabled: !checkbox.prop('checked') }, task.name);
         } catch (error) {
-            toastr.error(TASK_SAVE_COPY.failed);
+            toastr.error(TASK_SAVE_COPY.failure(error));
             throw error;
         } finally {
             checkbox.prop('disabled', false);
@@ -2892,7 +2969,7 @@ async function initTasks() {
         if (from < 0 || to < 0 || to >= list.length) return;
         [list[from], list[to]] = [list[to], list[from]];
         try { await persistTaskListByScope(scope, list, { target }); }
-        catch (error) { toastr.error(TASK_SAVE_COPY.failed); throw error; }
+        catch (error) { toastr.error(TASK_SAVE_COPY.failure(error)); throw error; }
         refreshTaskLists();
     }, { source: import.meta.url, operation: 'moveTask' }));
     $('#add_scoped_task').off('.xbTasks').on('click.xbTasks', observeAsyncCallback(() =>

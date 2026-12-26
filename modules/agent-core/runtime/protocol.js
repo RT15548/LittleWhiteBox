@@ -1,5 +1,5 @@
 import { hasTrailingArgumentData, repairLooseToolArguments } from './loose-tool-arguments.js';
-import { TOOL_ARGUMENTS_INVALID } from './tool-arguments.js';
+import { rememberRejectedCall, TOOL_ARGUMENTS_INVALID } from './tool-arguments.js';
 
 function normalizeToolCallArguments(toolCall = {}) {
     const name = String(toolCall?.name || '').trim();
@@ -111,6 +111,9 @@ export function resolveResultToolCalls(result = {}, providerConfig = {}, options
                 error.toolCallId = call.id;
                 error.toolName = call.name;
                 error.argumentIssue = trailing ? 'trailing_data' : cause instanceof SyntaxError ? 'invalid_json' : 'not_object';
+                if (trailing && cause instanceof SyntaxError) {
+                    rememberRejectedCall(result, error, { malformed: { raw: call.arguments, field: 'arguments' } });
+                }
                 throw error;
             }
         }

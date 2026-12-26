@@ -40,11 +40,12 @@ export function createTaskEditorSaveHandler(editor, save, affirmative) {
             popup.value = affirmative;
             return true;
         } catch (cause) {
+            const message = TASK_SAVE_COPY.failure(cause);
             if (!detached) {
                 error.dataset.saveStatus = cause?.code || TASK_SAVE_ERROR.FAILED;
-                error.textContent = TASK_SAVE_COPY.failed;
+                error.textContent = message;
                 error.hidden = false;
-            } else toastr.error(TASK_SAVE_COPY.failed);
+            } else toastr.error(message);
             console.error(`[循环任务] ${TASK_SAVE_COPY.failed}`, cause);
             return false;
         } finally {

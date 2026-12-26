@@ -26,7 +26,7 @@ import { createBeforeGeneration } from './runtime/before-generation.js';
 import { digest } from './definition/digest.js';
 import { readSettings, saveSettings, state3Selected, selectState3 } from './runtime/settings.js';
 export { state3Selected } from './runtime/settings.js';
-import type { Result, RunOptions, Success } from './types.js';
+import type { Receipt, Result, RunOptions, Success } from './types.js';
 import type { State3Api } from './runtime/api.js';
 import { authorizeExtensions, assertExtensionTrust, revokeExtensionTrust, extensionTrust } from './extensions/trust.js';
 import { testDraftExtension } from './extensions/testing.js';
@@ -35,12 +35,15 @@ import { EXTENSION_COPY } from './extensions/copy.js';
 let runtime: { page: ReturnType<typeof createState3Page>; modeChanged(): void; dispose(): void } | undefined;
 
 // The selected swipe owns the changes. A live attempt can add diagnostics or a pending save.
-function withFeedback(recorded: Success, live: Result): Result {
-    if (!live.ok) {return recorded.breakdown ? { ...live, breakdown: recorded.breakdown } : live;}
-    if (!recorded.breakdown && live.receipt) {return live;}
+function withFeedback(recorded: Success, live: Result, entries: Receipt[]): Result {
+    if (!live.ok) {return { ...live, breakdown: entries };}
+    if (live.rolledBack) {return entries.every(isOpeningReceipt) ? live : recorded;}
+    if (!recorded.breakdown && live.receipt && recorded.receipt?.id === live.receipt.id) {return live;}
     // A correction explains its own delta in the preview, never the whole floor's total.
-    const details = live.receipt && isReviewReceipt(live.receipt) ? {} : live;
-    return { ...details, ...recorded, diagnostics: live.diagnostics, persistence: live.persistence,
+    const review = live.receipt && isReviewReceipt(live.receipt);
+    const sameSettlement = live.receipt && recorded.receipt?.id === live.receipt.id && recorded.receipt.revision === live.receipt.revision;
+    return { ...(review ? {} : live), ...recorded, provenance: !review && sameSettlement ? live.provenance : recorded.provenance,
+        diagnostics: live.diagnostics, persistence: live.persistence,
         saved: recorded.saved === false ? false : live.saved, restoration: live.restoration };
 }
 
@@ -49,6 +52,7 @@ export function initState3() {
     const events = createModuleEvents('variables3'), macros = createState3Macros();
     let lastResult: Result | undefined, page: ReturnType<typeof createState3Page> | undefined;
     let resultMessage: ChatMessage | undefined;
+    let failureRevision: number | null | undefined;
     let beforeResult: Success | undefined;
     let swipeRecovery: MutationObserver | undefined;
     let lifecycle = new AbortController(), selectedMode = state3Selected();
@@ -105,13 +109,15 @@ export function initState3() {
         if (epoch === lifecycle && target) {replies.complete(ctx.chat.indexOf(target), result);}
         const interrupted = !result.ok && result.diagnostics[0]?.code === 'context-busy' && replies.executing;
         if (current() && !interrupted) {
-            lastResult = result; resultMessage = target; await syncProjection();
+            lastResult = result; resultMessage = target;
+            failureRevision = !result.ok && target ? adapter.floorRevision(target) : undefined;
+            await syncProjection();
             if (!current()) {return result;}
             if (result.ok && result.receipt?.beforeUpdate) {beforeResult = result;}
             refresh();
             if (result.ok && result.committed) {document.dispatchEvent(new CustomEvent('lwb:state3:committed', { detail: structuredClone(result) }));}
         }
-        return result;
+        return result.ok || !result.items && !result.diagnostics[0]?.syntax ? result : replies.publicFailure(result);
     };
     // Every rule writeback, through CardFiles or this API, refreshes the description macros before it resolves.
     const rulesChanged = async () => {
@@ -123,6 +129,9 @@ export function initState3() {
     const autoAfter = () => readSettings().auto && adapter.bundle().definition.updates.includes('after');
     const replies: ReturnType<typeof createReplyTasks> = createReplyTasks({
         context: getContext,
+        bundle: adapter.bundle,
+        floorRevision: adapter.floorRevision,
+        captureFailed: error => notifyError({ code: 'failure-capture', cause: diagnostic(error) }),
         enabled: intent => state3Selected() && !inGroup(getContext()) && Boolean(getContext().chatMetadata[CHAT_KEY])
             && (intent === 'continue' || autoAfter()),
         busy: () => updater.status().busy,
@@ -138,7 +147,7 @@ export function initState3() {
         refresh,
         observe: work => observeBackgroundTask(report(work), { source: import.meta.url, operation: 'afterGeneration' }),
     });
-    const updater = createState3Updater({ service, adapter, available, idle: waitForAfterAiReady, track: replies.track, sent: replies.sent, changed: () => { refresh(); replies.wake(); }, rewound: async () => {
+    const updater = createState3Updater({ service, adapter, available, idle: waitForAfterAiReady, track: replies.track, sent: replies.sent, observe: replies.observeUpdate, changed: () => { refresh(); replies.wake(); }, rewound: async () => {
         lastResult = undefined; resultMessage = undefined; beforeResult = undefined;
         await syncProjection(); refresh();
     } });
@@ -183,7 +192,10 @@ export function initState3() {
         openDraft, saveDraft, checkDraft, verifyDraft, exportRules, prepareRuleImport,
         saveCardDraft, importRules,
         refreshRules: options => reloadRules({ ...options, signal: mergeAbortSignals(lifecycle.signal, options.signal)! }),
-        lastResult: () => lastResult,
+        lastResult: () => lastResult && !lastResult.ok ? replies.publicFailure(lastResult) : lastResult,
+        listFailures: replies.failures.listFailures, getFailure: replies.failures.getFailure,
+        replayFailure: (id, options) => replies.failures.replayFailure(id, owned(options)),
+        verifyFailure: (id, draft, options) => replies.failures.verifyFailure(id, draft, owned(options)),
         async retrySave() {
             const epoch = lifecycle, result = lastResult;
             const saved = await adapter.retrySave();
@@ -196,8 +208,8 @@ export function initState3() {
             if (result?.ok && result.saved === false && result.receipt?.beforeUpdate && resultMessage) {await before.resume(getContext().chat.indexOf(resultMessage));}
             return saved;
         }, settings: readSettings, saveSettings,
-        update: () => {if (replies.running) {reject('commit-busy');} return retain(updater.update(owned({ stage: 'after' as const })));},
-        recomputeBefore: index => before.run(index), skipBefore: index => before.skip(index), undoBefore: index => before.undo(index),
+        update: options => {if (replies.running) {reject('commit-busy');} return retain(updater.update(owned({ stage: 'after' as const, localOnly: options?.localOnly })));},
+        recomputeBefore: (index, options) => before.run(index, options?.localOnly), skipBefore: index => before.skip(index), undoBefore: index => before.undo(index),
         previewRequest: options => updater.previewRequest(owned(options)),
         cancel: () => { replies.cancel(); before.cancel(); refresh(); }, updateStatus: () => before.status(),
         revokeExtensionTrust,
@@ -253,9 +265,15 @@ export function initState3() {
             adapter.assertMutable(snapshot);
             snapshot.rollback!.assertCurrent();
         } };
-    });
+    }, replies.failures);
     function refresh() {
         if (lifecycle.signal.aborted) {return;}
+        if (lastResult && !lastResult.ok) {lastResult = replies.retained(lastResult);}
+        if (beforeResult?.extensions) {
+            const retained = replies.retainedBefore(beforeResult);
+            if (lastResult === beforeResult) {lastResult = retained;}
+            beforeResult = retained;
+        }
         notifyPanel();
         if (!state3Selected() || inGroup(getContext())) { document.querySelectorAll('.lwb-state3-controls').forEach(node => node.remove()); return; }
         try {
@@ -279,6 +297,9 @@ export function initState3() {
                     edited: Boolean(receipt.beforeUpdate && receipt.beforeUpdate.inputDigest !== digest(ctx.chat[index]?.mes)) }] : [];
             });
             const resultIndex = resultMessage ? getContext().chat.indexOf(resultMessage) : snapshot.index;
+            if (lastResult && !lastResult.ok && resultMessage && failureRevision !== adapter.floorRevision(resultMessage)) {
+                lastResult = undefined; resultMessage = undefined;
+            }
             if (lastResult && resultIndex >= 0) {
                 const existing = results.find(item => item.index === resultIndex);
                 // Public staged commits can outlive the last retained feedback.
@@ -287,7 +308,7 @@ export function initState3() {
                     && existing.result.receipt.revision > lastResult.receipt.revision) {
                     lastResult = undefined; resultMessage = undefined;
                 } else if (existing?.result.ok) {
-                    existing.result = withFeedback(existing.result, lastResult);
+                    existing.result = withFeedback(existing.result, lastResult, snapshot.records[resultIndex].entries);
                 } else if (existing) {existing.result = lastResult;} else {results.push({ index: resultIndex, result: lastResult,
                     stage: ctx.chat[resultIndex]?.is_user ? 'before' : 'after', edited: false });}
             }
@@ -334,23 +355,35 @@ export function initState3() {
             const latest = new Map(results.map(item => [item.index, item]));
             for (const [index, task] of timelines) {
                 const receipt = snapshot.records[index].entries.at(-1);
-                if (task.revision !== undefined && task.revision !== receipt?.revision) {timelines.delete(index); continue;}
+                if (task.revision !== undefined && task.revision !== (receipt?.revision ?? null)) {timelines.delete(index); continue;}
                 const item = latest.get(index);
                 if (item && task.edited) {item.edited = true;}
                 const feedback = task.unsaved ?? task.failure;
                 if (feedback && !item) {
                     results.push({ index, result: feedback, stage: task.stage, edited: false });
+                } else if (task.failure && item?.result.ok && item.result.saved !== false && item.result.receipt?.beforeUpdate?.outcome !== 'failed') {
+                    item.result = withFeedback(item.result, task.failure, snapshot.records[index].entries);
+                }
+            }
+            // No retry control is available during an update. Avoid compiling
+            // the rules on each progress event for an earlier failed floor.
+            if (!before.status().busy) {
+                for (const item of results) {
+                    if (item.stage && floors.includes(item.index) && (!item.result.ok || item.result.receipt?.beforeUpdate?.outcome === 'failed')) {
+                        item.localRetry = !updater.usesModel(item.stage);
+                    }
                 }
             }
             page?.mountControl(snapshot.index, results, { updates, beforeIndex, definition, timelines,
                 history: {
+                    before: index => snapshot.records[index]?.entries.find(entry => entry.beforeUpdate)?.beforeUpdate,
                     stage(index) {
                         const tail = snapshot.records[index]?.entries.at(-1);
                         if (tail && !isOpeningReceipt(tail)) {return ctx.chat[index]?.is_user ? 'before' : 'after';}
                     },
                     result(index, feedback) {
                         const recorded = project(index);
-                        return recorded && feedback ? withFeedback(recorded, feedback) : recorded ?? feedback;
+                        return recorded && feedback ? withFeedback(recorded, feedback, snapshot.records[index].entries) : recorded ?? feedback;
                     },
                 },
                 cancelTask(index) {

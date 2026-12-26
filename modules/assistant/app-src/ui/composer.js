@@ -15,18 +15,10 @@ export function composerBusy(state) {
     return !!(state.isBusy || state.isPreparingRun || state.isClearingConversation || state.isClosingAssistant || state.configSave?.status === 'saving');
 }
 
-export function bindComposerActions(root, { state, loadCard, compact, changePermission, confirm, closeMenu }) {
+export function bindComposerActions(root, { state, loadCard, changePermission, closeMenu }) {
     root.querySelector('#xb-assistant-load-card').addEventListener('click', () => {
         closeMenu();
         if (!composerBusy(state)) void loadCard();
-    });
-    root.querySelector('#xb-assistant-compact').addEventListener('click', async () => {
-        if (composerBusy(state)) return;
-        const select = root.querySelector('#xb-assistant-compaction-api');
-        const target = select.textContent;
-        root.querySelector('#xb-assistant-context').open = false;
-        root.querySelector('#xb-assistant-context-meter').focus();
-        if (await confirm({ title: C.confirmCompact(target), confirm: C.confirmCompactAction }) && !composerBusy(state)) void compact();
     });
     root.querySelector('#xb-assistant-compose-permission').addEventListener('change', event => { void changePermission(event.target.value); });
 }

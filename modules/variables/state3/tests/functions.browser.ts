@@ -66,6 +66,14 @@ export async function verifyBuiltFunctions(api: State3Api) {
         const priorRetry = dispatched;
         expect((await check(unused)).ok && (await check(unused)).ok && dispatched === priorRetry + 1,
             'K8: only validated sources are reused; checking never calls dormant functions');
+        const predicate = bundle('(_, {deny}) => deny("locked", "Locked")');
+        predicate.definition.rules = [];
+        predicate.definition.actions = [{ id: 'open', title: 'Open', description: 'Open', parameters: { type: 'object' },
+            conversions: [], requires: { call: 'compute', args: [] }, effects: [{ path: ['output'], value: { literal: true } }] }];
+        const refused = await api.tryDefinition(predicate, [{ action: 'open', params: {} }], { stage: 'after' });
+        const condition = refused.diagnostics[0]?.condition;
+        expect(!refused.ok && condition?.kind === 'function' && condition.denial?.code === 'locked'
+            && !!condition.denial.message, 'K8: Worker returns the predicate refusal with its reason');
         const thrown = await api.tryDefinition(bundle('()=>{throw new TypeError("broken inventory");}'));
         expect(!thrown.ok && thrown.diagnostics[0].code === 'function_exception'
             && thrown.diagnostics[0].phase === 'execute' && thrown.diagnostics[0].errorName === 'TypeError'

@@ -3,14 +3,14 @@ import { CARD_EXTENSION } from '../variables/state3/definition/format.js';
 import { CARD_ROOT, rootFor, decodeCardKey } from './paths.js';
 import { serializeItemDocument, parseItemDocument, itemDocumentPath, ITEM_KINDS } from './item-document.js';
 import { projectAssetTask } from './asset-task.js';
+import { CARD_FIELDS, TEXT_FIELDS } from './editor-fields.js';
 import { DESIGN_FILE, WORK_FILE, isCheckPath, isPrivateFile, privateFileKind } from './project-paths.js';
+export { CARD_FIELDS, TEXT_FIELDS };
 export { CARD_ROOT, rootFor } from './paths.js';
 export { DESIGN_FILE } from './project-paths.js';
 
 // File layout and projections are shared by the tool, host and workspace UI.
 export const CARD_FILE = 'card.json';
-export const TEXT_FIELDS = ['description', 'personality', 'scenario', 'mes_example', 'system_prompt', 'post_history_instructions', 'creator_notes'];
-export const CARD_FIELDS = ['name', 'tags', 'creator', 'character_version'];
 export const json = value => JSON.stringify(value, null, 2);
 
 export function locateFile(path) {

@@ -23,6 +23,7 @@ const PATHS = {
     newDirectory: ['M3 7V4h6l2 3h10v6M3 7v13h8', 'M17 15v6M14 18h6'],
     rename: ['m14 5 5 5M4 20l5-1L21 7l-5-5L4 14Z'],
     download: ['M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'],
+    share: ['M12 15V3m-5 5 5-5 5 5M5 12H3v9h18v-9h-2'],
     restore: ['M3 3v5h5', 'M3 8a9 9 0 1 1 0 8'],
     save: ['M4 3h12l4 4v14H4Z', 'M8 3v6h7V3M8 21v-7h8v7'],
     plus: ['M12 5v14M5 12h14'],

@@ -54,6 +54,8 @@ node dist/tools/state3.cjs pack my-card original.png updated.png
 
 ## 离线检查与试算
 
+在「制作规则 → 失败现场」中，修改规则前点「导出失败现场」。运行 `node dist/tools/state3.cjs replay state3-failure.json`，用文件中的规则、起始变量和准备数据复现最后一次尝试。`reproduced` 表示重现原拒绝，`different` 表示结果有变化，`incomplete` 表示缺少复现条件。JSON 解析失败时，只有语法诊断，没有可执行的操作。单独导出的复现用例使用下方的 `verify` 命令。
+
 ```sh
 node dist/tools/state3.cjs check my-card
 node dist/tools/state3.cjs check updated.png

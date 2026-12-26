@@ -46,10 +46,42 @@
 .lwb-state3-extension+.lwb-state3-extension{margin-top:0}
 .lwb-state3-extension+h3{margin-top:24px}
 .lwb-state3-dialog summary{cursor:pointer}
-.lwb-state3-result-dialog{width:min(820px,94vw);padding:0}
+.lwb-state3-result-dialog{width:min(680px,94vw);padding:0;overflow:hidden;--s3-line:var(--SmartThemeBorderColor,#8885);--s3-accent:var(--SmartThemeQuoteColor,#8dc5fb);background:color-mix(in srgb,var(--SmartThemeBlurTintColor,#222) 96%,var(--SmartThemeBodyColor,#eee) 4%);backdrop-filter:blur(22px)}
 .lwb-state3-result-dialog[open]{display:flex;flex-direction:column}
 .lwb-state3-result-dialog header{padding:16px 20px;margin:0;border-bottom:1px solid var(--SmartThemeBorderColor,#666);flex:none}
-.lwb-state3-result-dialog main{overflow:auto;padding:0 20px 16px;min-height:0}
+.lwb-state3-result-dialog main,.lwb-state3-result-dialog .lwb-state3-process{overflow:auto;overscroll-behavior:contain;padding:0 20px 16px;min-height:0;line-height:1.5;overflow-wrap:anywhere}
+.lwb-state3-result-dialog [hidden]{display:none}
+.lwb-state3-result-dialog .lwb-state3-result-tabs{margin:0;gap:24px;padding:0 20px;flex:none;border-bottom:1px solid var(--s3-line)}
+.lwb-state3-result-tabs button.menu_button{padding:10px 4px;border-radius:0;background:none;border:0;border-bottom:2px solid transparent;margin:0;opacity:.75}
+.lwb-state3-result-tabs button[aria-pressed=true]{border-bottom-color:var(--s3-accent);font-weight:600;opacity:1}
+.lwb-state3-result-dialog .lwb-state3-status{display:flex;gap:9px;align-items:center;margin:16px 0 6px;font-size:1.13em}
+.lwb-state3-status[data-tone]:before{content:"";flex:none;width:.6em;height:.6em;border-radius:50%;background:currentColor}
+.lwb-state3-status[data-tone=success]:before{background:#36b389}
+.lwb-state3-status[data-tone=failure]:before{background:#ef735f}
+.lwb-state3-status[data-tone=warning]:before{background:#dea132}
+.lwb-state3-result-dialog .lwb-state3-summary,.lwb-state3-count,.lwb-state3-effect{margin:6px 0 12px}
+.lwb-state3-result-dialog .lwb-state3-summary,.lwb-state3-count,.lwb-state3-request small,.lwb-state3-request span{font-size:.92em;opacity:.84;font-variant-numeric:tabular-nums}
+.lwb-state3-result-dialog .lwb-state3-cause{margin:8px 0;font-weight:600}
+.lwb-state3-result-dialog details{margin:0}
+.lwb-state3-result-dialog summary{padding:10px 0;min-height:42px;overflow-wrap:anywhere}
+.lwb-state3-result-dialog summary:focus-visible{outline:2px solid var(--s3-accent);outline-offset:-2px}
+.lwb-state3-result-dialog main>section>details,.lwb-state3-action-name,.lwb-state3-request{border-top:1px solid var(--s3-line)}
+.lwb-state3-action-name,.lwb-state3-request{padding:12px 0}
+.lwb-state3-request:first-of-type{border-top:0}
+.lwb-state3-request>div{display:flex;justify-content:space-between;gap:8px}
+.lwb-state3-request p,.lwb-state3-request small{display:block;margin:4px 0 0;white-space:pre-wrap}
+.lwb-state3-result-dialog .lwb-state3-request>details>summary{padding:7px 0;font-size:.94em}
+.lwb-state3-batch>div{padding-inline-start:12px;border-inline-start:2px solid var(--s3-line)}
+.lwb-state3-batch .lwb-state3-operation>summary>span{color:var(--s3-accent);opacity:1}
+.lwb-state3-result-dialog .lwb-state3-change-group>summary>span{display:block;padding-inline-start:1em;opacity:.83;font-size:.94em;font-weight:400;margin-top:3px}
+.lwb-state3-result-dialog .lwb-state3-branch>div{padding-inline-start:10px;border-inline-start:1px solid var(--s3-line)}
+.lwb-state3-result-dialog .lwb-state3-operation>summary>span{float:right;font-size:.9em;opacity:.84}
+.lwb-state3-result-dialog .lwb-state3-operation[data-status=rejected]>summary{font-weight:650;border-inline-start:3px solid #ef735f;padding-inline-start:8px}
+.lwb-state3-result-dialog .lwb-state3-path{font-size:.86em;opacity:.85}
+.lwb-state3-result-dialog .lwb-state3-compare[open]>summary{display:list-item}
+.lwb-state3-result-dialog .lwb-state3-compare p{white-space:pre-wrap;margin:0 0 10px}
+.lwb-state3-result-dialog .lwb-state3-actions small{flex-basis:100%}
+.lwb-state3-result-dialog .lwb-state3-actions:empty{display:none}
 .lwb-state3-result-dialog main p{white-space:pre-wrap;overflow-wrap:anywhere}
 .lwb-state3-result-dialog main h3{display:none}
 .lwb-state3-result-dialog output{padding:0 20px 12px;margin:0;flex:none}
@@ -57,7 +89,7 @@
 .lwb-state3-status{font-weight:600;margin:14px 0}
 .lwb-state3-progress{border-top:1px solid var(--SmartThemeBorderColor);padding:10px 0;margin:12px 0}
 .lwb-state3-progress summary{font-weight:600;padding:4px 0}
-.lwb-state3-progress>div{display:flex;gap:12px;line-height:1.6;margin-top:5px}
+.lwb-state3-progress>div>div{display:flex;gap:12px;line-height:1.6;margin-top:5px}
 .lwb-state3-progress time{font-variant-numeric:tabular-nums;opacity:.75;flex:none}
 .lwb-state3-progress p{margin:12px 0 0;line-height:1.5}
 .lwb-state3-change{padding:12px 0;border-bottom:1px solid #8883;overflow-wrap:anywhere;line-height:1.6}
@@ -66,6 +98,13 @@
 .lwb-state3-reason{margin:4px 0 0;font-size:.92em}
 .lwb-state3-dialog dl{display:grid;grid-template-columns:fit-content(30%) minmax(0,1fr);gap:6px 12px}
 .lwb-state3-dialog dt,.lwb-state3-dialog dd{margin:0}
-.lwb-state3-result-dialog .lwb-state3-actions{margin-top:16px}
+.lwb-state3-result-dialog .lwb-state3-actions{margin:14px 0}
 .lwb-state3-dialog [data-error=true]{color:var(--SmartThemeQuoteColor,#f9b)}
 @media(max-width:600px){.lwb-state3-dialog{padding:12px;width:calc(100vw - 12px);max-height:calc(100dvh - 20px)}.lwb-state3-actions button{flex:1 1 auto}.lwb-state3-result-dialog{padding:0}.lwb-state3-result-dialog header{padding:12px}.lwb-state3-result-dialog main{padding:0 12px 12px}.lwb-state3-result-dialog output{padding-inline:12px}.lwb-state3-dialog h2{font-size:18px}}
+@media(max-width:600px){
+    .lwb-state3-result-dialog .lwb-state3-result-tabs,.lwb-state3-result-dialog .lwb-state3-process{padding-inline:12px}
+    .lwb-state3-result-dialog header{flex-wrap:nowrap;gap:6px;padding-block:8px}
+    .lwb-state3-result-dialog header h2{min-width:0;overflow-wrap:anywhere}
+    .lwb-state3-result-dialog .lwb-state3-operation>summary>span{float:none;display:block;padding-inline-start:1em}
+    .lwb-state3-result-dialog .lwb-state3-actions button{min-height:42px;min-width:0;white-space:normal}
+}

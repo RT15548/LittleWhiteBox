@@ -477,3 +477,23 @@ body.immersive-mode .flex-container.flex1.alignitemscenter {
 #completion_prompt_manager_footer_append_prompt option[value="lwb_story_outline"] {
     display: none;
 }
+.lwb-gallery-notice {
+    position: fixed;
+    z-index: 10010;
+    inset: auto 50% max(16vh, 5rem) auto;
+    transform: translateX(50%);
+    width: max-content;
+    max-width: 94vw;
+    padding: .85rem;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .6rem;
+    color: var(--SmartThemeBodyColor);
+    background: var(--SmartThemeBlurTintColor);
+    backdrop-filter: blur(20px);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: .75rem;
+}
+.lwb-gallery-notice button { cursor: pointer; color: inherit; padding: .45em .65em; background: #8883; border: 0; border-radius: .4rem; }
+.lwb-gallery-notice button:first-of-type { color: white; background: #2366cb; }

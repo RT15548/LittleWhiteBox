@@ -12,6 +12,8 @@
 
 小白X的 srcdoc、Blob 两种 HTML 渲染方式都支持这样调用。卡片需要与酒馆同源，也就是协议、域名和端口相同；嵌入的外站网页不能直接调用。如果代码就在酒馆页面里运行（例如[循环任务](tasks.md)脚本），把 `window.parent` 换成 `window`。
 
+固定立绘、场景、CG 等作品素材可以放在[角色卡图库](card-gallery.md#对外取图接口)，按引用名直接取图。
+
 ## 在自己的聊天 UI 中显示图片卡
 
 调用 `xiaobaixDraw.mountMessageImages({ element, messageId })`，小白X会在正文里的 `[image:…]` 位置显示现有图片卡。翻版本、重画、保存、放大、菜单均由小白X处理；原生聊天楼层可以隐藏，也可以尚未加载。

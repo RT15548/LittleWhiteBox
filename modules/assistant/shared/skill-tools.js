@@ -1,4 +1,5 @@
 import { DRAW_SKILL } from '../../draw/assistant/contract.js';
+import { GALLERY_SKILL } from '../../card-gallery/assistant-contract.js';
 import { CARD_SKILL, FRONTEND_SKILL } from '../../card-workspace/assistant-contract.js';
 import { LIVE_PAGE_SKILL } from '../../live-page-inspection/tool-contract.ts';
 import { STATE2_SKILL } from '../../variables/state2/skill/contract.js';
@@ -6,7 +7,7 @@ import { STATE3_SKILL } from '../../variables/state3/skill/contract.ts';
 import { SKILL_MANAGEMENT_SKILL } from '../skills/contract.js';
 import { DELEGATE_RUN, PLAN_WRITE } from './plan-contract.js';
 
-export const BUILTIN_SKILLS = Object.freeze([DRAW_SKILL, CARD_SKILL, FRONTEND_SKILL, STATE3_SKILL, STATE2_SKILL, LIVE_PAGE_SKILL, SKILL_MANAGEMENT_SKILL]);
+export const BUILTIN_SKILLS = Object.freeze([DRAW_SKILL, GALLERY_SKILL, CARD_SKILL, FRONTEND_SKILL, STATE3_SKILL, STATE2_SKILL, LIVE_PAGE_SKILL, SKILL_MANAGEMENT_SKILL]);
 const skillsById = new Map(BUILTIN_SKILLS.map(skill => [skill.id, skill]));
 const skillTools = new Set(BUILTIN_SKILLS.flatMap(skill => skill.tools));
 const mainOnlyTools = new Set([PLAN_WRITE, DELEGATE_RUN]);

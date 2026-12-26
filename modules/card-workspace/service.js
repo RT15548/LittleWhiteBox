@@ -1,4 +1,4 @@
-import { currentCard, linkedBooks, readCharacter, readBook, readTarget, refreshVariableFiles, saveFile } from './host.js';
+import { currentCard, linkedBooks, readCharacter, readBook, readTarget, refreshVariableFiles, saveFile, saveCardBatch } from './host.js';
 import { readFiles, storeFiles, observePaths, observeCardReload, storeItemReceipt } from './workspace.js';
 import { cardFiles, locateFile, rootFor, projectNotes } from './files.js';
 import { isCheckPath, isPrivateFile } from './project-paths.js';
@@ -191,6 +191,16 @@ async function refreshFiles(paths, signal, pending) {
     return { paths: requested, refreshed: true };
 }
 
+function assertUniqueItem(target, files) {
+    if (!ITEM_KINDS[target.kind]) return;
+    const peers = files.filter(file => {
+        const candidate = locateFile(file.path);
+        if (candidate?.root !== target.root || candidate.kind !== target.kind || candidate.book !== target.book) return false;
+        try { return parseItemDocument(target.kind, file.originalContent ?? file.content).id === target.id; } catch { return false; }
+    });
+    if (peers.length > 1) throw new Error(COPY.duplicateIdentity);
+}
+
 async function saveFiles(paths, { signal, onWorkspaceObserved }, pending, overwritePaths = []) {
     if (!Array.isArray(overwritePaths) || overwritePaths.some(path => !paths.includes(path))) throw new Error(COPY.overwriteSelection);
     const overwrite = new Set(overwritePaths);
@@ -204,7 +214,11 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, pending, overwr
         const file = files.find(item => item.path === path);
         let target = locateFile(path);
         if (!file || !target) { results.push({ path, saved: false, error: !file ? COPY.missing : COPY.unsupported }); continue; }
-        try { target = resolveItemTarget(target, file); } catch (error) {
+        try {
+            target = resolveItemTarget(target, file);
+            assertAvailable(target, pending);
+            assertUniqueItem(target, files);
+        } catch (error) {
             results.push({ path, saved: false, error: error.message }); continue;
         }
         if (target.kind === 'variables') {
@@ -212,30 +226,23 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, pending, overwr
             if (!groups.has(key)) groups.set(key, variableFileGroup(target.root, files, locateFile));
             continue;
         }
-        const key = path;
+        const key = ['card', 'field', 'greeting', 'regex', 'tasks'].includes(target.kind) ? `${target.root}#card-batch` : path;
         if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push({ target, file });
+        groups.get(key).push({ target, file, overwrite: overwrite.has(path) });
     }
-    for (const entries of groups.values()) {
+    const fail = (entries, error) => {
+        results.push(...entries.map(item => ({ path: item.file.path, saved: false, error: error.message,
+            ...(error.unconfirmed ? { unconfirmed: true } : {}),
+            ...(error instanceof CardSaveConflict ? { conflict: error.reason } : {}) })));
+    };
+    async function record(entries, result) {
+        const [first] = entries;
         try {
-            signal?.throwIfAborted();
-            const [first, ...companions] = entries;
-            assertAvailable(first.target, pending);
-            if (ITEM_KINDS[first.target.kind]) {
-                const peers = files.filter(file => {
-                    const target = locateFile(file.path);
-                    if (target?.root !== first.target.root || target?.kind !== first.target.kind || target?.book !== first.target.book) return false;
-                    try { return parseItemDocument(target.kind, file.originalContent ?? file.content).id === first.target.id; } catch { return false; }
-                });
-                if (peers.length > 1) throw new Error(COPY.duplicateIdentity);
-            }
-            if (first.target.kind === 'variables' && entries.some(item => overwrite.has(item.file.path))) throw new Error(COPY.overwriteVariableFile);
-            const result = await saveFile(first.target, first.file, signal, companions, overwrite.has(first.file.path));
             if (ITEM_KINDS[first.target.kind]) {
                 const receipt = await storeItemReceipt(first.file, result.content, first.target.kind, recordSave);
                 results.push({ ...receipt, saved: true, unchanged: result.unchanged === true,
                     ...(result.missingActivationConfig ? { missingActivationConfig: true } : {}) });
-                continue;
+                return;
             }
             const receipts = entries.map((item, index) => ({ path: item.file.path, content: result.contents?.[index] ?? result.content,
                 ...(item.file.originalRelativePath ? { fromPath: item.target.root + item.file.originalRelativePath } : {}),
@@ -251,10 +258,24 @@ async function saveFiles(paths, { signal, onWorkspaceObserved }, pending, overwr
                     ...(result.missingActivationConfig ? { missingActivationConfig: true } : {}),
                     hasUnsavedEdits: groupChanged || !sameDraft });
             });
-        } catch (error) {
-            results.push(...entries.map(item => ({ path: item.file.path, saved: false, error: error.message,
-                ...(error instanceof CardSaveConflict ? { conflict: error.reason } : {}) })));
-        }
+        } catch (error) { fail(entries, error); }
+    }
+    for (const entries of groups.values()) {
+        try {
+            signal?.throwIfAborted();
+            const [first, ...companions] = entries;
+            if (first.target.kind === 'variables' && entries.some(item => overwrite.has(item.file.path))) throw new Error(COPY.overwriteVariableFile);
+            if (companions.length && first.target.kind !== 'variables') {
+                const { outcomes } = await saveCardBatch(entries, signal);
+                for (const outcome of outcomes) {
+                    if (outcome.error) fail([outcome], outcome.error);
+                    else await record([outcome], outcome);
+                }
+            } else {
+                const result = await saveFile(first.target, first.file, signal, companions, first.overwrite);
+                await record(entries, result);
+            }
+        } catch (error) { fail(entries, error); }
     }
     if (observations.length) onWorkspaceObserved(observations);
     return { ok: results.every(item => item.saved), results,

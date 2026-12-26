@@ -226,7 +226,7 @@ test('an active owner observes durable cancellation without waiting for its leas
     assert.equal(cancelled, true);
 });
 
-// 主人指定的关键边界：页面冻结超过租约时长，另一个页面已经把 preparing 记录清理掉了。
+// 页面冻结超过租约时长，另一个页面已经把 preparing 记录清理掉了。
 // 旧页面解冻后原地继续执行，绝不允许再向后端提交——那会凭一个没人认领的 requestId
 // 造出孤儿任务，而它对应的槽位早已从正文里删除。
 test('a frozen flow whose journal entry was cleaned up never reaches the backend', async () => {

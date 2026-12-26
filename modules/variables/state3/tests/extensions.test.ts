@@ -3,6 +3,7 @@ import test from 'node:test';
 import { checkOperands, needsModel } from '../model/tools.js';
 import { TOOL_ARGUMENTS_INVALID } from '../../../agent-core/runtime/tool-arguments.js';
 import { createUpdateRetries } from '../model/retry.js';
+import { diagnosticFacts } from '../engine/diagnostic-facts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -10,6 +11,8 @@ import ts from 'typescript';
 import { fixture, accepted } from './fixture.js';
 import { extensionExample as diceExample, marketToolExample } from '../extensions/example.js';
 import { createSettlementService } from '../runtime/service.js';
+import { attemptCheck, detachFailure, failureRecord, itemChecks, type Basis, type ObserveUpdate } from '../runtime/failure-record.js';
+import { regressionCase, replayRecord } from '../verification/replay.js';
 import { compileDefinition } from '../definition/compile.js';
 import { initialize, settle, trySettlement } from '../engine/settle.js';
 import { createExtensionRun } from '../extensions/runtime.js';
@@ -285,19 +288,19 @@ test('X7: complete package round trip, disabled sources and deletion preserve co
     assert.throws(()=>prepareVariableWrite(root,edited,remote));
 });
 
-async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[], api?: PublicAgentApi) {
+async function updaterHarness(stage:'before'|'after', answers:AgentChatResult[], api?: PublicAgentApi, observe?: ObserveUpdate) {
     const h=await harness(), tasks:AgentChatInput[]=[], reservations:AgentChatInput[]=[];
     const ctx={chat:[{mes:'March.',is_user:stage==='before'}]};
     const source=ts.transpileModule(readFileSync(new URL('../model/updater.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
     const factory=runInNewContext(source+'\ncreateState3Updater',{
         getContext:()=>ctx, latestUserIndex:()=>0, captureContext:async(_ctx:unknown,_target:unknown,task:AgentChatInput)=>{reservations.push(task);return {};}, exposeVariableReads:()=>()=>{}, passageText:(text:string)=>text,
         compileDefinition,buildUpdateTask,SUBMIT_TOOL:'write',variableModel:async()=>({modelId:(await api?.getStatus?.())?.main.id,label:'main'}),reject,diagnostic,digest,modelSource,beforeOutcome,beforeReceipt,beforeFloorOutcome,
-        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,createUpdateRetries, needsModel, checkOperands, rejectedSubmission, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
+        mergeAbortSignals,activeTools,TOOL_CALL_LIMIT,correctionTask,handoffReceipt,AbortController,structuredClone,createUpdateRetries, diagnosticFacts, needsModel, checkOperands, rejectedSubmission, revise, revisionTask, TOOL_ARGUMENTS_INVALID,
         window:{xiaobaixAgent:api??{openSession:async()=>({chat:async(task:AgentChatInput)=>{tasks.push(task);return answers.shift();},
             toolResult:(call:{id:string},value:Json)=>({role:'tool',tool_call_id:call.id,content:JSON.stringify(value)}),dispose(){}})}},
     });
     const phases:string[]=[];
-    const updater=factory({service:h.service,adapter:h.adapter,available(){},track(_index:number,_stage:string,phase:string){phases.push(phase);}});
+    const updater=factory({service:h.service,adapter:h.adapter,observe,available(){},track(_index:number,_stage:string,phase:string){phases.push(phase);}});
     return {...h,tasks,reservations,updater,phases};
 }
 const response=(calls:{name:string;arguments:string;id?:string}[]):AgentChatResult=>({completion:'complete',truncated:false,text:'',toolCalls:calls,
@@ -632,6 +635,141 @@ test('both wire modes correct malformed tools and count only actual dispatches',
         assert.deepEqual(h.counters,{prepare:1,after:1});
     }
     assert.equal(sends,6);
+});
+
+// An invalid argument must go only to its own correction. Misclassifying a
+// broken envelope as a rule error buys retries without a usable diagnosis.
+test('native arguments and both simple layers retain the correct syntax fault through the Agent API', async t => {
+    const bodies: string[] = [];
+    let payload = '';
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+        bodies.push(await new Request(input, init).text());
+        return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: '',
+            tool_calls: [{ id: 'w', type: 'function', function: { name: 'write', arguments: payload } }] } }] });
+    });
+    for (const [mode, field, raw, kind] of [
+        ['native', 'arguments', '{"state":["secret\\q"]}', 'invalid-escape'],
+        ['native', 'arguments', '{"state":[]}{"secret":1}', 'trailing-data'],
+        ['native-simple', 'arguments', '{"input_json":"secret', 'unclosed-string'],
+        ['native-simple', 'input_json', '{"state":["secret"]', 'unclosed-object'],
+    ] as const) {
+        bodies.length = 0;
+        payload = field === 'input_json' ? JSON.stringify({ input_json: raw }) : raw;
+        const h = await updaterHarness('after', [], offlineApi(mode));
+        const original = h.saved();
+        const result: Result = await h.updater.update({ stage: 'after', index: 0 });
+        assert.equal(result.ok, false);
+        assert.equal(bodies.length, 4);
+        for (const body of bodies.slice(1)) {
+            const message = JSON.parse(body).messages.at(-1).content;
+            const { errors: [error] } = JSON.parse(message.slice(message.indexOf('\n\n') + 2));
+            assert.equal(error.arguments, raw);
+            assert.equal(error.syntax.field, field);
+            assert.equal(error.syntax.kind, kind);
+        }
+        assert.equal(result.diagnostics[0].syntax?.repeat?.match, 'identical');
+        assert.equal(JSON.stringify(result).includes('secret'), false);
+        assert.deepEqual(h.saved(), original);
+        assert.equal(h.counters.prepare, 0);
+    }
+});
+
+// A short order can violate the same long enum at every index. Copying the
+// catalog into each issue floods paid corrections and used to evict the scene.
+test('the card owns large choice lists; each rejected field remains diagnosable without copying them', async () => {
+    const choices = Array.from({ length: 1000 }, (_, i) => '商品' + String(i).padStart(4, '0'));
+    const state = [{ action: 'purchase', params: { goods: choices.slice(0, 60).map(item => item.replace('商品', '货物')) } }];
+    const call = write(state);
+    assert.ok(new TextEncoder().encode(call.arguments).length < 1024);
+    let basis!: Basis;
+    const checks: ReturnType<typeof attemptCheck>[] = [];
+    const h = await updaterHarness('after', Array.from({ length: 4 }, () => response([call])), undefined, (_index, event) => {
+        if ('staged' in event) {basis = event.staged;}
+        else {checks.push(attemptCheck(event.point, event.result));}
+    });
+    h.bundle.definition.actions.push({ id: 'purchase', title: 'Buy', description: 'Buy', stages: ['after'],
+        parameters: { type: 'object', properties: { goods: { type: 'array', items: { type: 'string', enum: choices } } }, required: ['goods'] },
+        conversions: [], requires: { literal: true }, effects: [{ path: ['party', 'roll'], value: { literal: 1 } }] });
+    h.setCard(h.bundle);
+    const failure: Result = await h.updater.update({ stage: 'after', index: 0 });
+    assert.equal(checks.length, 4);
+    for (const task of h.tasks.slice(1)) {
+        const content = String(task.messages.at(-1)!.content);
+        const { errors } = JSON.parse(content.slice(content.indexOf('\n\n') + 2));
+        assert.deepEqual(errors[0].items[0].item, state[0]);
+        assert.equal(JSON.stringify(errors).includes(choices[0]), false);
+    }
+    const record = detachFailure(failureRecord({ stage: 'after', finished: true, steps: checks.flatMap(check => [
+        { phase: 'sent', at: 1 }, { phase: 'submitted', at: 2, submission: { state: structuredClone(state) }, check },
+    ]) }, basis, failure.diagnostics, false));
+    assert.equal('bundle' in record, false);
+    assert.equal(JSON.stringify(record).includes(choices[0]), false);
+    assert.equal(record.attempts[0].submission!.state[0], record.attempts[3].submission!.state[0]);
+    for (const { check } of record.attempts) {
+        const fields = check!.diagnostics[0].parameters!;
+        assert.equal(fields.length, 60);
+        assert.deepEqual(fields[59].path, ['goods', '59']);
+        assert.equal(fields[59].keyword, 'enum');
+    }
+    assert.equal((await replayRecord(record, basis.bundle)).status, 'reproduced');
+});
+
+// The wire format must not decide whether an already paid batch can be replayed.
+test('both wire modes preserve engine parameter errors for replay and regression export', async t => {
+    const state = [{ op: 'inc', path: ['party', 'stamina'], delta: -1 }, { action: 'buy', params: { age: '40' } }];
+    let payload = '';
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ choices: [{ finish_reason: 'tool_calls',
+        message: { role: 'assistant', content: '', tool_calls: [{ id: 'w', type: 'function', function: { name: 'write', arguments: payload } }] } }] }));
+    for (const mode of ['native', 'native-simple']) {
+        const batches = [
+            { batch: state, expected: ['action-parameters'] },
+            { batch: [state[0], { ...state[1], reason: 5, path: ['party'] }], expected: ['invalid-reason', 'conflicting-operands', 'action-parameters'] },
+            { batch: [state[0], { ...state[1], params: { age: 40 }, reason: 5 }], expected: ['invalid-reason'] },
+        ];
+        let basis!: Basis;
+        const checks: ReturnType<typeof attemptCheck>[] = [];
+        const h = await updaterHarness('after', [], offlineApi(mode), (_index, event) => {
+            if ('staged' in event) {basis = event.staged;}
+            else {checks.push(attemptCheck(event.point, event.result));}
+        });
+        h.bundle.definition.actions.push({ id: 'buy', title: 'Buy', description: 'Buy', stages: ['after'],
+            parameters: { type: 'object', properties: { age: { type: 'integer' } }, required: ['age'] }, conversions: [],
+            requires: { literal: true }, effects: [{ path: ['party', 'roll'], value: { literal: 1 } }] });
+        h.setCard(h.bundle);
+        for (const { batch, expected } of batches) {
+            const args = write(batch).arguments;
+            payload = mode === 'native' ? args : JSON.stringify({ input_json: args });
+            checks.length = 0;
+            const result: Result = await h.updater.update({ stage: 'after', index: 0 });
+            assert.equal(checks.length, 4);
+            for (const check of checks) {
+                assert.deepEqual(itemChecks(check)![1].diagnostics!.map(issue => issue.reason ?? issue.code), expected);
+            }
+            const record = failureRecord({ stage: 'after', finished: true, steps: checks.flatMap(check => [
+                { phase: 'sent', at: 1 }, { phase: 'submitted', at: 2, submission: { state: batch }, check },
+            ]) }, basis, result.diagnostics, false);
+            const replay = await replayRecord(record, basis.bundle);
+            assert.equal(replay.status, 'reproduced');
+            assert.deepEqual('statuses' in replay && replay.statuses, ['static-passed', 'rejected']);
+            if (batch === state) {assert.equal((await regressionCase(record, basis.bundle)).cases[0].steps[0].input.length, 2);}
+            else {await assert.rejects(regressionCase(record, basis.bundle), { code: 'failure-no-check' });}
+        }
+        if (mode === 'native-simple') {
+            const buy = h.bundle.definition.actions.at(-1)!;
+            buy.parameters = { type: 'object', properties: { age: { type: 'integer' }, roll: { type: 'integer' } }, required: ['age', 'roll'] };
+            buy.conversions = [{ path: ['roll'], value: { literal: 1 } }];
+            h.setCard(h.bundle);
+            const item = { action: 'buy', params: { age: '40' }, reason: 5 };
+            payload = JSON.stringify({ input_json: write([item]).arguments });
+            checks.length = 0;
+            await h.updater.update({ stage: 'after', index: 0 });
+            assert.equal(checks[0].point, 'submission');
+            const issues = itemChecks(checks[0])![0].diagnostics!;
+            assert.deepEqual(issues.map(issue => issue.reason), ['invalid-reason', 'invalid-arguments']);
+            assert.ok(Array.isArray(issues[1].errors) && issues[1].errors.some(error => error.instancePath === '/params/age'));
+        }
+        assert.equal(h.counters.prepare, 0);
+    }
 });
 
 // A decoded rejection is editable, never executable. Leaving a malformed item

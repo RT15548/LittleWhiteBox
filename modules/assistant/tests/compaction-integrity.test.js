@@ -65,6 +65,40 @@ test('an archived delegation hands saved paths and unpaid recovery handles to th
     assert.equal(h.state.compactions.at(-1).drawingHandoffs, undefined, 'old batches no longer pinned in a different task');
 });
 
+// Lost paid work: an unread mixed batch can disappear before the main model
+// sees it. A prose-only summary must not lose the handle for a free save.
+test('archiving an unread batch preserves a direct drawing receipt alongside a large read', async () => {
+    const draw = TOOL_NAMES.DRAW_IMAGE, read = TOOL_NAMES.READ;
+    const failure = { error: 'workspace_image_save_failed', receiptId: 'direct-123', receivedCount: 2 };
+    const batch = [
+        { role: 'assistant', toolCalls: [{ id: 'draw', name: draw, arguments: '{"prompt":"mountain"}' },
+            { id: 'read', name: read, arguments: '{"filePath":"local/card.txt","scope":"local"}' }] },
+        { role: 'tool', toolCallId: 'draw', toolName: draw, content: JSON.stringify({ ok: false, ...failure, images: [] }) },
+        { role: 'tool', toolCallId: 'read', toolName: read, content: JSON.stringify({ path: 'local/card.txt', content: '文'.repeat(8000) }) },
+    ];
+    const h = harness({ messages: batch, inputLimit: 12000, format: formatToolResultDisplay });
+    const next = await h.run(undefined, { unseenBatchSize: batch.length });
+    assert.ok(h.requests.some(request => summarySource(request).includes(failure.receiptId)));
+    assert.ok(next[0].content.includes(failure.receiptId));
+    assert.deepEqual(h.saved.at(-1).compactions.at(-1).drawingHandoffs, [{ images: [], drawingFailures: [failure] }]);
+});
+
+// Losing the document identity can resume an inspection on the wrong page.
+test('an archived page inspection gives the summarizer the exact next inspection arguments', async () => {
+    const name = TOOL_NAMES.INSPECT_PAGE;
+    const args = { action: 'styles', selector: '.card', properties: ['font', '--color'], pseudo: '::before' };
+    const next = { ...args, frameId: 'frame-1', documentId: 'original-document', offset: 11999 };
+    const result = { ok: true, action: args.action, content: 'x'.repeat(next.offset), nextOffset: next.offset, next };
+    const h = harness({ inputLimit: 8000, format: formatToolResultDisplay, messages: [
+        { role: 'assistant', toolCalls: [{ id: 'page', name, arguments: JSON.stringify(args) }] },
+        { role: 'tool', toolCallId: 'page', toolName: name, content: JSON.stringify(result) },
+    ] });
+    await h.run(undefined, { unseenBatchSize: 2 });
+    assert.ok(h.requests.some(request => summarySource(request).includes(JSON.stringify(next))));
+    const last = { ...result, next: null, nextOffset: null };
+    assert.equal(formatToolResultDisplay({ toolName: name, content: JSON.stringify(last) }).readNext, undefined);
+});
+
 // A long paid fetch must supply the summarizer with an actionable cursor, not just page text.
 test('an archived web page still identifies exactly where to resume the same fetch', async () => {
     const pages = createWebResults(() => 'archive-fixture');
@@ -132,14 +166,16 @@ for (const provider of ['anthropic', 'sillytavern-claude']) test(provider + ' re
 
 // Lost work / paid failure: the unseen batch must fit the actual replay, including any mandatory thinking.
 for (const model of ['claude-sonnet-4-5', 'deepseek-v4-flash']) test(model + ' prices the unread batch as replayed after a checkpoint', async () => {
-    const unread = cycle('unread', 14000);
+    const unread = cycle('unread', 9000);
     unread[0].providerPayload.anthropicContent[0].thinking = 't'.repeat(17000);
     const h = harness({ model, messages: [...cycle('old', 12000), ...unread], inputLimit: 8000 });
     const run = () => h.run(undefined, { unseenBatchSize: unread.length });
     if (model === 'deepseek-v4-flash') {
-        await assert.rejects(run(), { code: 'assistant_context_over_budget' });
-        assert.equal(h.requests.length, 0);
-        assert.equal(h.saved.length, 0);
+        const next = await run();
+        assert.deepEqual(next.map(m => m.role), ['system', 'user']);
+        const source = h.requests.map(summarySource).join('');
+        for (const result of unread.slice(1)) assert.ok(source.includes(result.content));
+        assert.equal(h.saved.length, 1);
         return;
     }
     const next = await run();

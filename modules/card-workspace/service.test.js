@@ -37,6 +37,10 @@ function harness(readDesign, saveFile, data = {}, host = {}) {
     const source = readFileSync(new URL('./service.js', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
     return runInNewContext(source + '\nObject.assign(runCardFiles, { prepareCardReload, applyCardReload })', { ...workspace, ...files, ...documents, CardSaveConflict, equalText, COPY, Set, CARD_SAVE_RECOVERY, SET_CARD_AVATAR_ACTION,
         saveFile, flattenLocalSourceFiles, isLocalSourceFileModified, normalizeLocalSourceFile, isCheckPath, variableFileGroup, variableGroupChanged,
+        saveCardBatch: async entries => ({ outcomes: await Promise.all(entries.map(async item => {
+            try { return { ...item, ...await saveFile(item.target, item.file, undefined, [], item.overwrite) }; }
+            catch (error) { return { ...item, error }; }
+        })) }),
         readTarget: (target, signal) => readWorkFile(target.avatar, target.relative, signal),
         currentCard: () => ({ avatar: 'fixture.png', name: 'fixture' }),
         readCharacter: async () => ({ data }), linkedBooks: () => [], isPrivateFile, resumeVariableFiles, CARD_EXTENSION,

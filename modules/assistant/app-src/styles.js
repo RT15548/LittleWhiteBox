@@ -1,6 +1,11 @@
 import { ASSISTANT_ACTION_ICON_SIZE, ASSISTANT_HEADER_HEIGHT, ASSISTANT_NARROW_QUERY, ASSISTANT_WINDOW_CONTROLS_WIDTH, ASSISTANT_WINDOW_MODE_PARAM } from '../shared/window-layout.js';
 
 const STYLE_DATA_ATTRIBUTE = 'data-xb-assistant-styles';
+const THINKING_THUMB = `
+    box-sizing: border-box; width: var(--thumb); height: 40px;
+    border: 4px solid var(--xb-assistant-surface); border-radius: 8px;
+    background: var(--thinking-accent);
+`;
 
 export function injectAssistantStyles(rootId) {
     document.documentElement.dataset.hostDesktop = String(new URLSearchParams(window.location.search).get(ASSISTANT_WINDOW_MODE_PARAM) === 'desktop');
@@ -51,13 +56,13 @@ export function injectAssistantStyles(rootId) {
             overflow-x: hidden;
         }
         #${rootId} { width: 100%; height: 100%; overflow: hidden; box-sizing: border-box; background: var(--xb-assistant-surface); }
-        .xb-assistant-confirm-dialog, .xb-assistant-backup-dialog {
+        .xb-assistant-confirm-dialog, .xb-assistant-backup-dialog, .xb-assistant-text-preview {
             box-sizing: border-box; width: min(420px, calc(100% - 32px)); max-height: calc(100% - 32px);
             padding: 22px; border: 1px solid var(--xb-assistant-border); border-radius: 16px;
             background: var(--xb-assistant-surface); color: var(--xb-assistant-text);
             box-shadow: 0 16px 48px var(--xb-assistant-shadow); overflow: auto; overflow-wrap: anywhere;
         }
-        .xb-assistant-confirm-dialog::backdrop { background: rgb(25 25 23 / 32%); }
+        .xb-assistant-confirm-dialog::backdrop, .xb-assistant-text-preview::backdrop { background: rgb(25 25 23 / 32%); }
         .xb-assistant-backup-dialog::backdrop { background: rgb(25 25 23 / 32%); }
         .xb-assistant-backup-dialog h2 { margin: 0; font-size: 17px; }
         .xb-assistant-backup-dialog p { margin: 14px 0; line-height: 1.6; }
@@ -182,23 +187,18 @@ export function injectAssistantStyles(rootId) {
         .xb-assistant-api-popover-body { min-height: 0; overflow: auto; padding: 14px 16px 16px; scroll-padding-block: 10px 56px; }
         .xb-assistant-api-popover-body .xb-model-footer { bottom: -16px; padding-bottom: 14px; }
         .xb-assistant-compaction-field { display: grid; gap: 8px; font-size: 13px; }
-        .xb-assistant-compaction-options { display: grid; gap: 12px; margin-top: 12px; }
+        .xb-assistant-compaction-options:not([hidden]) { display: grid; gap: 12px; margin-top: 12px; }
+        .xb-assistant-compaction-confirm p { line-height: 1.6; overflow-wrap: anywhere; }
+        .xb-assistant-compaction-confirm > div { display: flex; justify-content: space-between; gap: 10px; }
         #xb-assistant-compact {
             display: inline-flex; justify-self: end; align-items: center; gap: 6px; border-color: transparent;
             background: var(--xb-assistant-accent-strong); color: white;
         }
-        .xb-assistant-thinking {
-            padding: 8px 10px; display: grid; gap: 8px; font-size: 13px; border-top: 1px solid var(--xb-assistant-border);
-        }
-        .xb-assistant-thinking > div:not([hidden]) { display: flex; gap: 8px; }
-        .xb-assistant-thinking label:not([hidden]) { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
-        .xb-assistant-thinking input { width: 0; flex: 1; }
-        .xb-assistant-thinking select { max-width: 65%; }
-        .xb-assistant-compose :is(.xb-assistant-compaction-options, .xb-assistant-thinking) button {
+        .xb-assistant-compose .xb-assistant-compaction-options button {
             min-height: 36px; padding: 0 12px; border: 1px solid var(--xb-assistant-border); border-radius: 8px;
             background: var(--xb-assistant-surface-soft); color: var(--xb-assistant-text); font: inherit; cursor: pointer;
         }
-        .xb-assistant-compaction-field :is(button, select), .xb-assistant-thinking :is(input, select) {
+        .xb-assistant-compaction-field :is(button, select), .xb-assistant-model-picker input[type=number] {
             min-width: 0; min-height: 40px; padding: 6px 10px; border-radius: 8px;
             border: 1px solid var(--xb-assistant-border); background: var(--xb-assistant-surface-soft);
             color: var(--xb-assistant-text); font: inherit;
@@ -1573,52 +1573,65 @@ export function injectAssistantStyles(rootId) {
             text-decoration: underline;
             cursor: pointer;
         }
-        .xb-assistant-attachment-card {
-            position: relative;
-            width: 132px;
-            padding: 8px;
-            border-radius: 14px;
-            background: var(--xb-assistant-surface-soft);
-            box-shadow: none;
+        .xb-assistant-image-results, .xb-assistant-bubble .xb-assistant-attachment-gallery {
+            flex-flow: column; align-items: flex-start; gap: 6px; min-width: 0;
         }
-        .xb-assistant-attachment-card.compact {
-            background: rgba(255, 255, 255, 0.58);
-            box-shadow: none;
+        .xb-assistant-image-results { margin: 0; max-width: 100%; }
+        .xb-assistant-bubble .xb-assistant-attachment-notice { flex-basis: auto; }
+        .xb-assistant-image-results + .xb-assistant-image-results { margin-top: -8px; }
+        .xb-assistant-bubble.role-user .xb-assistant-attachment-gallery { align-items: flex-end; }
+        .xb-assistant-bubble.role-user:has(> .xb-assistant-attachment-gallery:first-child) { padding: 0; background: none; }
+        .xb-assistant-attachment-card { --image-edge: 260px; position: relative; max-width: min(var(--image-edge), 100%); }
+        .xb-assistant-attachment-card[aria-busy] {
+            width: 96px; height: 96px; border-radius: 14px; background: var(--xb-assistant-surface-soft);
         }
-        .xb-assistant-attachment-image,
+        .xb-assistant-attachment-card .xb-assistant-image-trigger {
+            display: block; max-width: 100%; min-height: 0; padding: 0; border: 0; border-radius: 14px;
+            background: transparent; cursor: zoom-in; touch-action: manipulation; -webkit-touch-callout: none;
+        }
+        .xb-assistant-image-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        .xb-assistant-attachment-image {
+            display: block; max-width: 100%; max-height: var(--image-edge);
+            width: auto; height: auto; border-radius: inherit; object-fit: contain; user-select: none;
+        }
         .xb-assistant-attachment-placeholder {
-            width: 100%;
-            height: 90px;
-            border-radius: 10px;
-            object-fit: cover;
             display: block;
-            background: var(--xb-assistant-accent-soft);
-        }
-        .xb-assistant-attachment-placeholder {
-            display: grid;
-            place-items: center;
             color: var(--xb-assistant-text-soft);
             font-size: 13px;
         }
-        .xb-assistant-attachment-name {
-            margin-top: 8px;
-            font-size: 12px;
-            line-height: 1.4;
-            word-break: break-word;
+        dialog.xb-assistant-viewer {
+            position: fixed; inset: 0; margin: 0; border: 0; padding: 0;
+            width: 100%; height: 100%; max-width: none; max-height: none; overflow: hidden;
+            background: #000; color: white; overscroll-behavior: contain;
         }
-        .xb-assistant-image-results .xb-assistant-attachment-card {
-            width: min(280px, 100%);
-            display: grid;
-            gap: 8px;
+        .xb-assistant-viewer-stage { height: 100%; overflow: hidden; touch-action: none; user-select: none; }
+        .xb-assistant-viewer-stage img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+        .xb-assistant-viewer-bar:not([hidden]) {
+            position: absolute; inset: 0 0 auto; display: flex; align-items: center;
+            padding: max(4px, env(safe-area-inset-top)) 6px 4px; background: rgb(0 0 0 / 48%);
         }
-        .xb-assistant-image-results .xb-assistant-attachment-image {
-            height: 180px;
-            object-fit: contain;
+        .xb-assistant-viewer :is(button, a) {
+            padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
         }
-        .xb-assistant-image-results .xb-assistant-local-path-link {
-            text-align: left;
-            font-size: 12px;
+        .xb-assistant-viewer-bar > :not([hidden]) {
+            display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%;
         }
+        .xb-assistant-viewer-bar > :first-child { margin-right: auto; }
+        .xb-assistant-viewer svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+        .xb-assistant-viewer-menu {
+            position: absolute; top: calc(56px + env(safe-area-inset-top)); right: 10px;
+            border-radius: 12px; padding: 4px; background: #262626; box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
+            max-height: calc(100% - 84px); overflow: auto;
+        }
+        .xb-assistant-viewer-menu button { display: block; width: 100%; min-height: 44px; padding: 0 16px; text-align: left; font-size: 15px; border-radius: 8px; }
+        .xb-assistant-viewer :is(button,a):hover { background: rgb(255 255 255 / 14%); }
+        .xb-assistant-viewer output:not(:empty) {
+            position: absolute; bottom: 14%; left: 50%; transform: translateX(-50%);
+            width: max-content; max-width: 82%; background: #262626; padding: 8px 14px; border-radius: 10px;
+            font-size: 14px; pointer-events: none; overflow-wrap: anywhere;
+        }
+        :root[data-host-desktop="true"] .xb-assistant-viewer-bar { top: auto; bottom: 0; }
+        :root[data-host-desktop="true"] .xb-assistant-viewer-menu { top: auto; bottom: 56px; }
         .xb-assistant-delivery-prelude {
             display: flex;
             align-items: center;
@@ -1963,24 +1976,49 @@ export function injectAssistantStyles(rootId) {
             margin: 4px 8px 0;
             min-width: 0;
         }
+        .xb-assistant-text-drafts:not([hidden]) {
+            display: flex; gap: 6px; min-width: 0; overflow-x: auto; padding: 2px;
+        }
+        .xb-assistant-text-drafts > div {
+            display: flex; align-items: center; flex: 0 0 auto; min-width: 0; max-width: 100%;
+            box-sizing: border-box; background: var(--xb-assistant-surface-soft);
+            border: 1px solid var(--xb-assistant-border); border-radius: 12px;
+        }
+        .xb-assistant-compose .xb-assistant-text-drafts button, .xb-assistant-text-preview button {
+            background: transparent; border: none; color: var(--xb-assistant-text-soft);
+            display: grid; place-items: center; flex-shrink: 0; min-height: 40px; min-width: 38px;
+            font: inherit; font-size: 12px; padding: 4px 6px; cursor: pointer; border-radius: 10px;
+        }
+        .xb-assistant-compose .xb-assistant-text-drafts button:first-child {
+            flex-shrink: 1; min-width: 0; grid-template-columns: 24px minmax(0,1fr);
+            gap: 2px 6px; justify-items: start; padding: 7px; color: var(--xb-assistant-text);
+        }
+        .xb-assistant-text-drafts span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+        .xb-assistant-text-drafts small { color: var(--xb-assistant-text-soft); font-size: 11px; }
+        .xb-assistant-text-drafts svg, .xb-assistant-text-preview svg {
+            display: block; width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.7;
+            stroke-linecap: round; stroke-linejoin: round;
+        }
+        .xb-assistant-text-drafts button:first-child svg { grid-row: 1 / 3; width: 22px; height: 22px; }
+        .xb-assistant-compose .xb-assistant-text-drafts button:hover,
+        .xb-assistant-text-preview button:hover { background: var(--xb-assistant-accent-soft); }
+        .xb-assistant-compose .xb-assistant-text-drafts button:focus-visible { outline-offset: -2px; }
+        .xb-assistant-text-preview[open] {
+            display: grid; width: min(680px, calc(100% - 24px)); padding: 12px 16px 16px;
+            grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
+        }
+        .xb-assistant-text-preview pre {
+            grid-column: 1 / -1; min-height: 0; max-height: 65dvh; overflow: auto;
+            white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; line-height: 1.65;
+        }
         .xb-assistant-draft-gallery .xb-assistant-attachment-card {
             width: clamp(72px, 30%, 104px);
             max-width: 100%;
             padding: 0;
             background: none;
         }
-        .xb-assistant-draft-gallery :is(.xb-assistant-attachment-image, .xb-assistant-attachment-placeholder) {
-            height: auto;
-            aspect-ratio: 4 / 3;
-            object-fit: contain;
-        }
-        .xb-assistant-draft-gallery .xb-assistant-attachment-name {
-            margin-top: 4px;
-            color: var(--xb-assistant-text-soft);
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
+        .xb-assistant-draft-gallery .xb-assistant-image-trigger { width: 100%; }
+        .xb-assistant-draft-gallery .xb-assistant-attachment-image { width: 100%; aspect-ratio: 4 / 3; }
         .xb-assistant-compose .xb-assistant-attachment-remove {
             position: absolute;
             inset-block-start: 0;
@@ -2046,18 +2084,69 @@ export function injectAssistantStyles(rootId) {
         .xb-assistant-compose .xb-assistant-model-picker > button:not(:has(svg)) { color: var(--xb-assistant-text); font-size: 12px; }
         .xb-assistant-model-picker > button:not(:has(svg))::before { display: none; }
         .xb-assistant-model-picker .xb-assistant-compose-menu {
+            --thinking-accent: #30497f;
             inset-inline: auto 0;
-            width: min(286px, calc(100vw - 84px));
+            width: min(272px, calc(100vw - 84px));
             max-width: none;
             min-width: 0;
+            grid-template-columns: minmax(0, 1fr);
+            padding: 14px 12px 4px;
+            border-radius: 18px;
         }
+        .xb-assistant-thinking-title {
+            display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+            padding-inline: 4px; font-size: 14px; font-weight: 500;
+        }
+        .xb-assistant-thinking-title strong { color: var(--thinking-accent); font-size: 15px; }
         .xb-assistant-compose .xb-assistant-model-picker .xb-assistant-compose-menu-item {
-            display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px;
-            padding-block: 8px; overflow-wrap: anywhere; font-weight: 600;
+            gap: 8px; padding: 4px; font-size: 14px; white-space: nowrap;
+            border-top: 1px solid var(--xb-assistant-border); border-radius: 0 0 10px 10px;
         }
-        .xb-assistant-model-picker small { color: var(--xb-assistant-text-soft); font-size: 12px; font-weight: 400; }
-        .xb-assistant-model-picker .xb-assistant-compose-menu-item span[aria-hidden] {
-            grid-area: 1 / 2 / 3 / 3; font-size: 18px; color: var(--xb-assistant-text-soft);
+        .xb-assistant-model-picker small {
+            margin-inline-start: auto; overflow: hidden; text-overflow: ellipsis;
+            color: var(--xb-assistant-text-soft); font-size: 13px;
+        }
+        .xb-assistant-model-picker small + span { font-size: 20px; line-height: 1; color: var(--xb-assistant-text-soft); }
+        .xb-assistant-model-picker label:not([hidden]) {
+            display: grid; gap: 4px; padding-top: 4px; font-size: 13px;
+        }
+        .xb-assistant-model-picker input[type=number] { box-sizing: border-box; font-size: 16px; }
+        .xb-assistant-model-picker input[type=number]:invalid { border-color: #bd493f; }
+        .xb-assistant-thinking-limit {
+            margin: 4px 4px 0; color: var(--xb-assistant-text-soft); font-size: 13px; line-height: 1.45;
+        }
+        .xb-assistant-thinking {
+            --thumb: 12px;
+            --step: calc(100% / var(--stops));
+            --fill: calc(var(--step) * (var(--position) + .5));
+            position: relative; display: grid; align-items: center;
+        }
+        .xb-assistant-thinking::before {
+            content: ""; position: absolute; top: 16px; width: 100%; height: 12px; border-radius: 6px;
+            background:
+                radial-gradient(circle at center, rgb(255 255 255 / 60%) 1.5px, transparent 2.5px)
+                    left center / var(--step) 100% repeat-x,
+                linear-gradient(to right, var(--thinking-accent) var(--fill), #bec9df var(--fill));
+        }
+        .xb-assistant-thinking input {
+            position: relative; appearance: none; background: transparent; margin: 0;
+            justify-self: center; width: calc(100% - var(--step) + var(--thumb)); min-width: 0;
+            height: 44px; cursor: pointer; touch-action: pan-y;
+        }
+        .xb-assistant-thinking input:focus-visible {
+            outline: 2px solid var(--xb-assistant-focus); outline-offset: 0; border-radius: 10px;
+        }
+        .xb-assistant-thinking input::-webkit-slider-thumb { appearance: none; ${THINKING_THUMB} }
+        .xb-assistant-thinking input::-moz-range-thumb { ${THINKING_THUMB} }
+        .xb-assistant-thinking-ticks {
+            display: grid; grid-template-columns: repeat(var(--stops), minmax(0, 1fr)); padding-bottom: 6px;
+            color: var(--xb-assistant-text-soft); font-size: 11px; line-height: 1.4; text-align: center;
+        }
+        :root[data-host-desktop="false"] dialog.xb-model-chooser {
+            width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0;
+            border: 0; border-radius: 0;
+            padding: max(10px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right))
+                max(10px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
         }
         .xb-assistant-picker-list { max-height: min(45vh, 320px); overflow-y: auto; overscroll-behavior: contain; }
         .xb-assistant-picker-list.is-provider { max-height: min(58vh, 420px); }

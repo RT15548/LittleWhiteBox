@@ -2,7 +2,7 @@ import Ajv from 'ajv';
 import Ajv2019 from 'ajv/dist/2019.js';
 import Ajv2020 from 'ajv/dist/2020.js';
 import toolModeContract from '../tool-mode-contract.cjs';
-import { rejectedToolCalls, TOOL_ARGUMENTS_INVALID } from '../runtime/tool-arguments.js';
+import { rememberRejectedCall, TOOL_ARGUMENTS_INVALID } from '../runtime/tool-arguments.js';
 
 const { NATIVE_SIMPLE } = toolModeContract;
 const INPUT = 'input_json';
@@ -138,14 +138,17 @@ export function assertSimpleNativeFragments(calls, assembled, wireIndexes) {
     }
 }
 
-function readObject(raw, call, field) {
+function readObject(raw, call, result, field = 'arguments') {
+    const label = field === 'arguments' ? '工具参数' : field;
     let value;
     try {
         value = JSON.parse(raw);
     } catch {
-        throw argumentError(call, 'invalid_json', `${field} 无法解析为 JSON`);
+        const error = argumentError(call, 'invalid_json', `${label} 无法解析为 JSON`);
+        if (typeof raw === 'string') rememberRejectedCall(result, error, { malformed: { raw, field } });
+        throw error;
     }
-    if (!isObject(value)) throw argumentError(call, 'not_object', `${field} 必须是 JSON 对象`);
+    if (!isObject(value)) throw argumentError(call, 'not_object', `${label} 必须是 JSON 对象`);
     return value;
 }
 
@@ -160,22 +163,20 @@ export function decodeSimpleNativeResult(result, prepared) {
         }
         const contract = contracts.get(call.name);
         if (contract === null) {
-            if (Object.keys(readObject(call.arguments || '{}', call, '工具参数')).length) {
+            if (Object.keys(readObject(call.arguments || '{}', call, result)).length) {
                 throw argumentError(call, 'unexpected_arguments', '此工具不接收参数');
             }
             return call;
         }
-        const outer = readObject(call.arguments, call, '工具参数');
+        const outer = readObject(call.arguments, call, result);
         if (typeof outer[INPUT] !== 'string' || Object.keys(outer).length !== 1) {
             throw argumentError(call, 'invalid_envelope', `工具参数应只包含字符串 ${INPUT}`);
         }
-        const args = readObject(outer[INPUT], call, INPUT);
+        const args = readObject(outer[INPUT], call, result, INPUT);
         const { validator, validate } = contract;
         if (!validate(args)) {
             const error = argumentError(call, 'invalid_schema', validator.errorsText(validate.errors, { dataVar: INPUT }));
-            if (result.toolCalls.length === 1 && result.completion === 'complete' && !result.truncated) {
-                rejectedToolCalls.set(error, { name: call.name, args, validate });
-            }
+            rememberRejectedCall(result, error, { args, validate });
             throw error;
         }
         return { ...call, arguments: outer[INPUT] };

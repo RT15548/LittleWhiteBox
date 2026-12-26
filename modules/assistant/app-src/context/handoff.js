@@ -70,13 +70,13 @@ export function captureHandoff(state) {
 // page handoff, so sending again produces exactly one message. Only a saved message consumes
 // the handoff; one that arrived while saving stays pending. The caller may pass the handoff
 // frozen when the message was first sent, so a retry keeps its original position.
-export async function commitUserTurn({ state, pushMessage, post, content, attachments, handoff = captureHandoff(state) }) {
+export async function commitUserTurn({ state, pushMessage, post, content, attachments, files, handoff = captureHandoff(state) }) {
     // A new user turn consumes the previous run's status in the same session write.
     const notice = state.messages.at(-1)?.role === 'notice' ? state.messages.pop() : null;
     const index = state.messages.length;
     let saved, message;
     try {
-        const persisted = pushMessage({ role: 'user', content, attachments, ...(handoff.text ? { handoff: handoff.text } : {}) });
+        const persisted = pushMessage({ role: 'user', content, attachments, ...(handoff.text ? { handoff: handoff.text } : {}) }, files);
         message = state.messages[index];
         saved = await persisted;
     } catch (error) {

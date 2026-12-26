@@ -11,7 +11,6 @@ export const COPY = Object.freeze({
     setAvatar: '更换角色卡封面',
     avatarSaved: name => `已更换「${name}」的封面`,
     avatarTarget: '请指定要更换封面的角色卡。',
-    avatarUnsafeFileName: '这张角色卡的文件名无法安全更换封面。请在角色卡管理里重命名，名称里不要带「.png」，再试一次。',
     avatarImageMissing: '找不到这张工作区图片，请选一张仍在工作区里的图片。',
     avatarImageInvalid: '这张图片打不开，原封面未改动。请选另一张图片。',
     avatarSaveFailed: status => `酒馆没有接受这次换图（HTTP ${status}）。`,
@@ -48,9 +47,23 @@ export const COPY = Object.freeze({
     duplicateIdentity: '有多个工作区文件指向同一个条目，请先合并编辑内容。',
     unnamed: '未命名', body: '正文', settings: '设置', script: '执行脚本', replacement: '替换内容', source: '完整文件',
     assetInvalid: '角色卡图片的资料或原文件不一致，请重新选图。',
+    assetOptions: '请检查图片处理选项：画质为 0 到 1，最长边为正整数。保留原图时请勿指定画质和尺寸。',
+    assetBatch: '请为每张图片填写不同的图片键和工作区路径。批量设置时，请把处理选项放在对应图片上。',
+    assetUnsupported: '当前浏览器无法生成 WebP，请选择保留原图。',
+    assetDecode: '图片无法解码，请检查原图。',
     damagedAsset: (position, key) => `第 ${position} 张图片${key ? `（${key}）` : ''}的资料损坏。原记录保留在角色卡中，可替换或移除。`,
     assetMissing: '找不到这个图片键的原图。',
     assetDraftNote: '草稿已更新，写回角色卡后生效',
+    assetReceipt: ({ unchanged, results }) => {
+        if (unchanged) return COPY.assetDraftUnchanged;
+        if (!Array.isArray(results)) return COPY.assetDraftNote;
+        const original = results.reduce((sum, item) => sum + item.originalSize, 0);
+        const saved = results.reduce((sum, item) => sum + item.asset.size, 0);
+        return `已准备 ${results.length} 张图片（${Math.ceil(original / 1024)} KB → ${Math.ceil(saved / 1024)} KB），写回角色卡后生效`;
+    },
+    assetTotal: size => `这张卡的草稿图片合计 ${Math.ceil(size / 1024)} KB`,
+    assetPreparedLine: (key, original, saved) => `${key}：${Math.ceil(original / 1024)} KB → ${Math.ceil(saved / 1024)} KB`,
+    assetRetained: { unsupported: '浏览器不支持 WebP 转换，保留原图', animated: '保留动画格式', 'not-smaller': '转换后没有变小，保留原图' },
     assetDraftUnchanged: '草稿内容未变；角色卡以写回结果为准',
     assetActions: { list: '查看角色卡图片', read: '预览角色卡图片', set: '设置角色卡图片草稿', remove: '移除角色卡图片草稿' },
     assetListIncomplete: '部分任务文件无法读取，请修复列出的文件后重新查看图片。',
@@ -64,6 +77,7 @@ export const COPY = Object.freeze({
     folders: { cards: '角色卡', assets: '角色卡图片', world_book: '世界书', regex: '正则', tasks: '循环任务', message: '开场白', [CHECKS_DIR]: '验收场景' },
     fields: { [DESIGN_FILE]: '设计方案', [WORK_FILE]: '制作记录', 'card.json': '角色资料', 'description.md': '角色描述', 'personality.md': '性格', 'scenario.md': '场景', 'mes_example.md': '对话示例', 'system_prompt.md': '系统提示', 'post_history_instructions.md': '历史后提示', 'creator_notes.md': '作者备注' },
     greeting: index => index === 0 ? '首条开场白' : `备选开场白 ${index}`,
+    greetingsEditing: '请先关闭酒馆的备用开场白窗口，等酒馆保存后再写回这条开场白。草稿已保留。',
     greetingGap: '新开场白请接在现有序号之后', unconfirmed: '未能确认写回结果，请重新读取酒馆中的内容',
     noFiles: '请指定要写回的文件', unsupportedSetting: 'card.json 只编辑名称、标签、作者、版本和主世界书，正文与条目请编辑对应文件',
     help: '文件在工作区编辑，写回后才修改角色卡。',

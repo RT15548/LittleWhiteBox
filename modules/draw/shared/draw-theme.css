@@ -81,7 +81,7 @@
 }
 
 /* Native controls only follow our palette inside draw-owned surfaces.
-   悬浮胶囊固定深色（用户要求），不随 draw 主题切换。 */
+   悬浮胶囊固定深色，不随 draw 主题切换。 */
 :where(.lwb-draw-ui, .nd-float, .xb-nd-img, .xb-nd-more-menu) { color-scheme: var(--draw-color-scheme); }
 .nd-float { color-scheme: dark; }
 .nd-float {

@@ -1,5 +1,6 @@
 import { getRequestHeaders, saveSettings } from '../../../../../../script.js';
 import { EXT_ID } from '../../core/constants.js';
+import { assertCharacterWriteTarget } from '../../shared/common/character-write.js';
 import { observeHostSettingsSave } from './host-settings-save.js';
 import { taskSaveDeadline, taskSaveRejected, saveWithRecovery } from './task-save-operation.js';
 import { readPresetTaskField } from './task-storage-fields.js';
@@ -29,6 +30,7 @@ export async function confirmTaskSettingsSave(fields, signal) {
 }
 
 export async function saveCharacterTasksConfirmed(avatar, field, tasks, signal) {
+    assertCharacterWriteTarget(avatar);
     await saveWithRecovery(
         () => requestTaskSave('/api/characters/merge-attributes', {
             avatar, data: { extensions: { [field]: { tasks } } },

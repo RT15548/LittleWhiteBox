@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import { bindComposerActions } from '../app-src/ui/composer.js';
+import { bindCompactionPanel } from '../app-src/ui/compaction-panel.js';
+import { bindContextMeter } from '../app-src/ui/context-meter.js';
+import { normalizeAgentConfig } from '../../agent-core/config.js';
 import { buildAppMarkup } from '../app-src/ui/app-shell.js';
 import { installSelectValue } from '../../agent-core/tests/helpers/select-value.js';
 import { loadCardIntoConversation } from '../app-src/runtime/card-load.js';
@@ -17,23 +20,43 @@ import { rootFor, storedCardWorkspacePath } from '../../card-workspace/paths.js'
 test('card preview starts before confirmation, compaction confirms, and permission stays usable during an action', async t => {
     const { document, window } = parseHTML(`<html><body>${buildAppMarkup({ config: {}, configSave: {} })}</body></html>`);
     installSelectValue(t, window);
-    document.getElementById('xb-assistant-compaction-api').textContent = 'main';
     const state = {};
-    let confirmed = false, confirmations = 0, loads = 0, summaries = 0, permissions = 0;
+    let loads = 0, summaries = 0, permissions = 0;
     bindComposerActions(document.body, { state, closeMenu() {},
-        loadCard() { loads++; state.isBusy = true; }, compact() { summaries++; state.isBusy = true; },
-        changePermission() { permissions++; }, async confirm(options) { confirmations++; assert.ok(options.title && options.confirm); return confirmed; } });
-    const click = async id => { document.getElementById(id).click(); await new Promise(resolve => setTimeout(resolve)); };
-    await click('xb-assistant-compact');
-    assert.deepEqual([loads, summaries, confirmations], [0, 0, 1]);
-    await click('xb-assistant-load-card'); await click('xb-assistant-load-card');
-    assert.deepEqual([loads, confirmations], [1, 1]);
+        loadCard() { loads++; state.isBusy = true; }, changePermission() { permissions++; } });
+    bindContextMeter(document.body);
+    let config = normalizeAgentConfig({ currentPresetName: 'Main', presets: { Main: { model: 'Main' } } });
+    const panel = bindCompactionPanel(document.body, { getConfig: () => config, disabled: () => state.isBusy,
+        compact() { summaries++; state.isBusy = true; } });
+    const context = document.getElementById('xb-assistant-context');
+    const accept = context.querySelector('[data-compact-accept]');
+    const ask = () => {
+        context.open = true;
+        panel.refresh();
+        context.querySelector('#xb-assistant-compact').click();
+    };
+    ask();
+    context.querySelector('[data-compact-cancel]').click();
+    accept.click();
+    ask();
+    document.body.dispatchEvent(new window.Event('pointerdown'));
+    context.dispatchEvent(new window.Event('toggle'));
+    context.open = true;
+    accept.click();
+    ask();
+    config = structuredClone(config);
+    accept.click();
+    ask();
+    const load = document.getElementById('xb-assistant-load-card');
+    load.click(); load.click();
+    accept.click();
     document.getElementById('xb-assistant-compose-permission').dispatchEvent(new window.Event('change'));
-    assert.deepEqual([permissions, confirmations], [1, 1]);
-    confirmed = true;
+    assert.deepEqual([loads, summaries, permissions], [1, 0, 1]);
     state.isBusy = false;
-    await click('xb-assistant-compact'); await click('xb-assistant-compact');
-    assert.deepEqual([summaries, confirmations], [1, 2]);
+    ask();
+    assert.equal(summaries, 0);
+    accept.click(); accept.click();
+    assert.equal(summaries, 1);
 });
 
 for (const outcome of ['success', 'failure', 'timeout', 'cancel', 'large']) test(`local card load ${outcome} records only completed host evidence`, async () => {

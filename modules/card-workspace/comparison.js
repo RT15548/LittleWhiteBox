@@ -1,5 +1,6 @@
 import { ITEM_KINDS, parseItemDocument } from './item-document.js';
 import { COPY } from './copy.js';
+import { sha256 } from '../../libs/js-sha256.mjs';
 
 export class CardSaveConflict extends Error {
     constructor(file) {
@@ -13,6 +14,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 
 export const equalJson = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+export const jsonFingerprint = value => sha256(JSON.stringify(canonical(value)));
 
 export function equalText(left, right, settings = false) {
     if (left == null || right == null) return left === right;
