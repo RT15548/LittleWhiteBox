@@ -1,12 +1,13 @@
 import { DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
 
-export const EVENT_MEMORY_ROLES = Object.freeze([
-    '状态变化',
-    '约定承诺',
-    '信息揭示',
-    '偏好习惯',
-    '具体经历',
-]);
+export const EVENT_MEMORY_ROLE = Object.freeze({
+    change: '状态变化',
+    commitment: '约定承诺',
+    revelation: '信息揭示',
+    preference: '偏好习惯',
+    experience: '具体经历',
+});
+export const EVENT_MEMORY_ROLES = Object.freeze(Object.values(EVENT_MEMORY_ROLE));
 
 const EVENT_FIELDS = ['id', 'title', 'timeLabel', 'summary', 'participants', 'causedBy', '_addedAt', DREAM_EVENT_SOURCE_KEY];
 

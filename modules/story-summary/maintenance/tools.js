@@ -2,6 +2,7 @@ import { MEMORY_PAGE_SIZE, MEMORY_PAGE_CHARS } from './limits.js';
 import { SOURCE_PAGE_CHARS } from './evidence.js';
 import { EVENT_MEMORY_ROLES } from '../data/events.js';
 import { RELATION_TRENDS } from '../data/fact-predicates.js';
+import { KEYWORD_WEIGHTS } from '../data/keywords.js';
 import { MEMORY_COLLECTIONS } from './domain.js';
 import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
 import { SUMMARY_DIAGNOSTIC_LIMIT, SUMMARY_DIAGNOSTIC_REASON_CHARS } from '../summary-diagnostics.js';
@@ -50,7 +51,7 @@ const fields = {
         progress: { type: 'integer', minimum: 0, maximum: ARC_PROGRESS_MAX, description: 'Arc completion, same scale as summary generation.' },
         moments: { ...strings, description: 'Complete ordered list of supported key moments, including earlier moments.' },
     },
-    keywords: { text: { ...string, description: 'Story-wide keyword.' }, weight: { type: 'string', enum: ['核心', '重要', '一般'] } },
+    keywords: { text: { ...string, description: 'Story-wide keyword.' }, weight: { type: 'string', enum: KEYWORD_WEIGHTS } },
     characterAliases: {
         from: { ...string, description: 'One alternate written name.' }, to: { ...string, description: 'Established main name of the same person.' },
         evidence: { ...string, maxLength: 120, description: 'Short explanation of the identity match.' },

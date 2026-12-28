@@ -1,6 +1,7 @@
 import { EVENT_MEMORY_ROLES, normalizeEventStringArray } from '../data/events.js';
 import { calcAtomQuality } from '../vector/llm/atom-quality.js';
 import { RELATION_TRENDS, factKeyConflicts } from '../data/fact-predicates.js';
+import { KEYWORD_WEIGHTS } from '../data/keywords.js';
 import { normalizeCharacterAliases, collectAliasGraphIssues } from '../data/character-aliases.js';
 import { MemoryMaintenanceError, requireMemory } from './errors.js';
 import { compareCards, eventSourceRange, maintenanceContent, restoreRecord } from './records.js';
@@ -91,7 +92,7 @@ export function validateRecord(collection, value, cutoff) {
             && value.progress >= 0 && value.progress <= 1 && Array.isArray(value.moments)
             && value.moments.every(moment => typeof moment === 'string' || text(moment?.text)), 'invalid_record');
     } else if (collection === 'keywords') {
-        requireMemory(text(value.text) && ['核心', '重要', '一般'].includes(value.weight), 'invalid_record');
+        requireMemory(text(value.text) && KEYWORD_WEIGHTS.includes(value.weight), 'invalid_record');
     } else if (collection === 'characterAliases') {
         requireMemory(text(value.from) && text(value.to) && value.from !== value.to
             && typeof value.evidence === 'string' && value.evidence.length <= 120, 'invalid_record');

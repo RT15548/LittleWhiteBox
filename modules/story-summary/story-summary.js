@@ -853,14 +853,14 @@ async function prepareSummaryExecution(execution) {
     await updateFrameStatsAfterSummary(store, execution);
 }
 
-async function runSummaryAttempt(execution, mesId, config, callbacks) {
+async function runSummaryAttempt(execution, mesId, config, callbacks, retry) {
     const id = summaryDiagnostics.begin(execution.diagnosticRun);
     try {
         await prepareSummaryExecution(execution);
         const result = await runSummaryGeneration(mesId, config, {
             ...callbacks,
             onProgress: progress => summaryDiagnostics.progress(id, progress),
-        }, { signal: execution.controller.signal, targetChatId: execution.chatId });
+        }, { signal: execution.controller.signal, targetChatId: execution.chatId, retry });
         summaryDiagnostics.finish(id, result);
         return result;
     } catch (error) {
@@ -3334,7 +3334,7 @@ async function autoRunSummaryWithRetry(targetMesId, configForRun) {
                     await autoVectorizeMissingEvents(store, execution);
                     await rebuildActiveVectorCacheAfterSummary(execution);
                 },
-            });
+            }, lastResult?.retry);
             lastResult = result;
 
             if (result.cancelled) {

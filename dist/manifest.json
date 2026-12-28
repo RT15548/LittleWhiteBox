@@ -1,5 +1,5 @@
 {
-  "buildId": "44de0c2fca85b51ad56a",
+  "buildId": "91315f7a7092e6fb80a0",
   "entries": {
     "apps/assistant": {
       "file": "apps/assistant-C5YwFfLW.js",
@@ -36,7 +36,7 @@
       ]
     },
     "apps/story-summary": {
-      "file": "apps/story-summary-CNZGGqnA.js",
+      "file": "apps/story-summary-Ccf9bAUu.js",
       "css": [
         "assets/settings-ui-BTCFlfxm.css"
       ]
@@ -265,14 +265,14 @@
         "assets/settings-ui-BTCFlfxm.css"
       ]
     },
-    "apps/story-summary-CNZGGqnA.js": {
+    "apps/story-summary-Ccf9bAUu.js": {
       "imports": [
         "shared/preload-helper-BdDHxvum.js",
-        "shared/relation-graph-CcIkna4v.js",
+        "shared/relation-graph-jwGH8QHk.js",
         "shared/viewport-DmQ4kouW.js",
         "shared/identifier-BmY7aKNz.js",
         "shared/models-DvXwpOzN.js",
-        "shared/events-_wuZY8dK.js",
+        "shared/events-6sIT_Mdv.js",
         "shared/plan-contract-Due0hnUA.js",
         "shared/settings-panel-BfP9_YOH.js",
         "shared/settings-markup-DgRoVd5o.js",
@@ -387,7 +387,7 @@
         "shared/host-rTHZaXdO.js",
         "shared/character-write-1h9D3gM7.js",
         "shared/fflate-BlfIrDfz.js",
-        "shared/story-summary-OWOE3Yzt.js",
+        "shared/story-summary-DtK5nYkm.js",
         "shared/generate-interceptor-DSGIbheE.js",
         "shared/gallery-cache-BLbwP8Ob.js",
         "shared/scene-source-DQZJWm3O.js",
@@ -485,7 +485,7 @@
       ],
       "dynamicImports": [
         "shared/gateway-_DgKmhnO.js",
-        "shared/story-summary-OWOE3Yzt.js",
+        "shared/story-summary-DtK5nYkm.js",
         "shared/assistant-5hzEkxZa.js",
         "shared/settings-repository-CX278-HC.js",
         "shared/provider-resolution-CIFBWAiy.js",
@@ -1908,7 +1908,7 @@
       "dynamicImports": [],
       "css": []
     },
-    "shared/events-_wuZY8dK.js": {
+    "shared/events-6sIT_Mdv.js": {
       "imports": [
         "shared/identifier-BmY7aKNz.js",
         "shared/js-sha256-CjrkMIxL.js"
@@ -2724,9 +2724,9 @@
       "dynamicImports": [],
       "css": []
     },
-    "shared/projection-BsEiMBoI.js": {
+    "shared/projection-uYUlN7sO.js": {
       "imports": [
-        "shared/events-_wuZY8dK.js",
+        "shared/events-6sIT_Mdv.js",
         "shared/anchor-source-C6VYXK3b.js",
         "shared/inscription-EayxglBO.js"
       ],
@@ -2935,11 +2935,11 @@
       ],
       "css": []
     },
-    "shared/relation-graph-CcIkna4v.js": {
+    "shared/relation-graph-jwGH8QHk.js": {
       "imports": [
         "shared/error-guidance-Cpmi65bN.js",
         "shared/js-sha256-CjrkMIxL.js",
-        "shared/events-_wuZY8dK.js"
+        "shared/events-6sIT_Mdv.js"
       ],
       "dynamicImports": [],
       "css": []
@@ -3432,14 +3432,14 @@
       "dynamicImports": [],
       "css": []
     },
-    "shared/story-summary-BWYCraVs.js": {
+    "shared/story-summary--UzW5ZGu.js": {
       "imports": [
-        "shared/story-summary-OWOE3Yzt.js"
+        "shared/story-summary-DtK5nYkm.js"
       ],
       "dynamicImports": [],
       "css": []
     },
-    "shared/story-summary-OWOE3Yzt.js": {
+    "shared/story-summary-DtK5nYkm.js": {
       "imports": [
         "shared/preload-helper-BdDHxvum.js",
         "shared/constants-RJ4jNr01.js",
@@ -3450,7 +3450,7 @@
         "shared/server-storage-CqZgyVG3.js",
         "shared/fflate-BlfIrDfz.js",
         "shared/generate-interceptor-DSGIbheE.js",
-        "shared/relation-graph-CcIkna4v.js",
+        "shared/relation-graph-jwGH8QHk.js",
         "shared/viewport-DmQ4kouW.js",
         "shared/image-marker-syntax-EluNoBC0.js",
         "shared/chat-message-image-markup-n_NoHH-k.js",
@@ -3474,7 +3474,7 @@
         "shared/js-sha256-CjrkMIxL.js",
         "shared/model-list-DT58LZcl.js",
         "shared/settings-repository-CX278-HC.js",
-        "shared/events-_wuZY8dK.js",
+        "shared/events-6sIT_Mdv.js",
         "shared/db-YpkKUS5O.js",
         "shared/plan-contract-Due0hnUA.js",
         "shared/prompt-cache-usage-7b27d_De.js",
@@ -3486,7 +3486,7 @@
         "shared/streaming-generation-Nohe4FRf.js",
         "shared/db-YpkKUS5O.js",
         "runtime/agent-core-PBEhSq-r.js",
-        "shared/projection-BsEiMBoI.js"
+        "shared/projection-uYUlN7sO.js"
       ],
       "css": []
     },

@@ -1,6 +1,8 @@
 // Model output boundary. No store mutation; temporary references live only here.
+import { tryParseJson } from '../../../shared/common/json-candidate.js';
 import { sanitizeCharacterAliasUpdates } from '../data/character-aliases.js';
-import { EVENT_MEMORY_ROLES } from '../data/events.js';
+import { normalizeEventMemoryRole, stripEventSourceMarkers } from '../data/events.js';
+import { KEYWORD_WEIGHTS, DEFAULT_KEYWORD_WEIGHT } from '../data/keywords.js';
 import { highestRecordNumber } from '../data/record-identity.js';
 import { factKey, isRelationFact, RELATION_TRENDS } from '../data/fact-predicates.js';
 import { parseModelArcProgress } from './arc-progress.js';
@@ -9,8 +11,6 @@ const FACT_PREDICATE_ALIASES = new Map([
     ['当前位置', '位置'], ['当前所在地', '位置'], ['所在位置', '位置'],
     ['所在地', '位置'], ['当前状态', '状态'],
 ]);
-// Accept one extra cause beyond the prompt's target; never truncate valid links.
-const MAX_DIRECT_CAUSES = 3;
 const SOURCE_ERRORS = {
     source_missing: '缺少来源楼层标注',
     source_ambiguous: '来源楼层标注不唯一',
@@ -19,18 +19,22 @@ const SOURCE_ERRORS = {
     source_range: '来源楼层须按顺序落在本批范围内',
 };
 
-function invalidSource(path, code) {
-    const error = new Error(`${path}：${SOURCE_ERRORS[code]}`);
-    error.code = code;
-    error.path = path;
-    throw error;
+// Only code-owned paths and requirements go back to the model, never received values.
+export class SummaryFieldError extends Error {
+    constructor(path, reason, code = 'invalid_summary_field') {
+        super(`${path}：${reason}`);
+        this.code = code;
+        this.path = path;
+        this.reason = reason;
+    }
 }
 
 function invalid(path, reason) {
-    const error = new Error(`${path}：${reason}`);
-    error.code = 'invalid_summary_field';
-    error.path = path;
-    throw error;
+    throw new SummaryFieldError(path, reason);
+}
+
+function invalidSource(path, code) {
+    throw new SummaryFieldError(path, SOURCE_ERRORS[code], code);
 }
 
 function object(value, path) {
@@ -38,9 +42,14 @@ function object(value, path) {
     return value;
 }
 
-function text(value, path, allowEmpty = false) {
-    if (typeof value !== 'string' || (!allowEmpty && !value.trim())) invalid(path, '须为有效文本');
-    return value.trim();
+function optionalText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function text(value, path) {
+    const result = optionalText(value);
+    if (!result) invalid(path, '须为非空文本');
+    return result;
 }
 
 function array(value, path) {
@@ -49,18 +58,25 @@ function array(value, path) {
 }
 
 function optionalArray(value, path) {
-    return value === undefined ? [] : array(value, path);
+    return value == null ? [] : array(value, path);
 }
 
-function names(value, path) {
-    return array(value, path).map((name, i) => text(name, `${path}[${i}]`));
+function stringList(value) {
+    let items = value;
+    const item = optionalText(value);
+    // A stringified list such as "[]" must not become a character name.
+    if (item.startsWith('[') || item.startsWith('{')) {
+        const decoded = tryParseJson(item);
+        if (decoded.ok) items = decoded.value;
+    }
+    return (Array.isArray(items) ? items : [items]).map(optionalText).filter(Boolean);
 }
 
 function parseSourceMarkerBody(value) {
     // Normalize only source notation, never narrative text or other numerals.
     const body = value
         .replace(/[＃０-９－，]/gu, character => String.fromCharCode(character.charCodeAt(0) - 0xFEE0))
-        .replace(/[−–—]/gu, '-')
+        .replace(/[−–—~～至到]/gu, '-')
         .trim();
     const range = body.match(/^(\d+)(?:\s*-\s*#?\s*(\d+))?$/u);
     if (range) return { list: false, floors: [Number(range[1]), Number(range[2] ?? range[1])] };
@@ -97,19 +113,15 @@ function eventSummary(value, path, startFloor, endFloor) {
     return suffix ? `${prose} ${canonicalMarker}` : `${prefix}${canonicalMarker}`;
 }
 
-function resolveCauses(value, path, selfId, eventIds, newIds) {
-    const refs = names(optionalArray(value, path), path);
-    const resolved = refs.map((ref, i) => {
+function resolveCauses(value, selfId, eventIds, newIds) {
+    const resolved = new Set();
+    for (const ref of stringList(value)) {
         const position = ref.match(/^new-([1-9]\d*)$/);
         const id = position ? newIds[Number(position[1]) - 1]
             : /^evt-\d+$/.test(ref) && eventIds.has(ref) ? ref : undefined;
-        if (!id) invalid(`${path}[${i}]`, `引用 ${ref} 不存在；须指向已有事件或本批事件`);
-        if (id === selfId) invalid(`${path}[${i}]`, '事件不能引用自身为前因');
-        return id;
-    });
-    const unique = [...new Set(resolved)];
-    if (unique.length > MAX_DIRECT_CAUSES) invalid(path, `直接前因最多为 ${MAX_DIRECT_CAUSES} 个`);
-    return unique;
+        if (id && id !== selfId) resolved.add(id);
+    }
+    return [...resolved];
 }
 
 function prepareArc(update, path) {
@@ -117,10 +129,11 @@ function prepareArc(update, path) {
     const name = text(update.name, `${path}.name`);
     const trajectory = text(update.trajectory, `${path}.trajectory`);
     const progress = parseModelArcProgress(update.progress);
-    if (progress === null) invalid(`${path}.progress`, '须为有效数值或百分数');
+    const newMoment = optionalText(update.newMoment);
     return {
-        name, trajectory, progress,
-        ...(update.newMoment === undefined ? {} : { newMoment: text(update.newMoment, `${path}.newMoment`, true) }),
+        name, trajectory,
+        ...(progress === null ? {} : { progress }),
+        ...(newMoment ? { newMoment } : {}),
     };
 }
 
@@ -134,20 +147,40 @@ function prepareFact(update, path, ids) {
     const id = ids.get(factKey({ s, p: predicate })) || ids.get(factKey({ s, p }));
     const target = id ? { id, s, p } : { s, p };
     if (update.retracted !== undefined && typeof update.retracted !== 'boolean') {
-        invalid(`${path}.retracted`, '须为布尔值');
+        invalid(`${path}.retracted`, '撤回事实时填布尔值 true，更新时省略');
     }
     if (update.retracted === true) return { ...target, retracted: true };
-    const o = text(update.o, `${path}.o`);
-    if (typeof update.isState !== 'boolean') invalid(`${path}.isState`, '须为布尔值');
-    const fact = { ...target, o, isState: update.isState };
-    if (isRelationFact(fact) && update.trend != null) {
-        const trend = text(update.trend, `${path}.trend`, true);
-        if (trend) {
-            if (!RELATION_TRENDS.includes(trend)) invalid(`${path}.trend`, '须为规定的关系趋势');
-            fact.trend = trend;
-        }
+    const fact = { ...target, o: text(update.o, `${path}.o`) };
+    // mergeFacts owns existing classifications. A new fact needs an explicit choice.
+    const state = typeof update.isState === 'string' ? update.isState.trim() : update.isState;
+    if (state === true || state === 'true') fact.isState = true;
+    else if (state === false || state === 'false') fact.isState = false;
+    else if (!id) invalid(`${path}.isState`, '新增事实须用 true 或 false 标明是否为核心事实');
+    if (isRelationFact(fact) && update.trend !== undefined) {
+        // Omission keeps the saved label. An explicit invalid label clears it.
+        const trend = optionalText(update.trend);
+        fact.trend = RELATION_TRENDS.includes(trend) ? trend : null;
     }
     return fact;
+}
+
+function prepareKeywords(value) {
+    // Keywords replace the entire set. A partial set would silently remove old ones.
+    if (!Array.isArray(value)) return [];
+    const keywords = [];
+    for (const keyword of value) {
+        const label = optionalText(keyword?.text);
+        if (!label) return [];
+        const weight = optionalText(keyword.weight);
+        keywords.push({ text: label, weight: KEYWORD_WEIGHTS.includes(weight) ? weight : DEFAULT_KEYWORD_WEIGHT });
+    }
+    return keywords;
+}
+
+function titleFromSummary(summary) {
+    const prose = stripEventSourceMarkers(summary);
+    const first = prose.split(/[。！？!?\n]/u, 1)[0] || prose;
+    return Array.from(first).slice(0, 24).join('').trim();
 }
 
 /** Validate and project one generated batch before any merge or persistence. */
@@ -157,7 +190,7 @@ export function prepareSummaryResult(parsed, { existingEvents = [], existingFact
     const nextId = highestRecordNumber('events', existingEvents) + 1;
     if (rawEvents.length && (!Number.isSafeInteger(nextId)
         || rawEvents.length - 1 > Number.MAX_SAFE_INTEGER - nextId)) {
-        invalid('events', '事件编号超出安全整数范围');
+        throw new RangeError('事件编号超出安全整数范围');
     }
     const newIds = rawEvents.map((_, i) => `evt-${nextId + i}`);
     // Bind against the complete batch before any event is merged or saved.
@@ -165,37 +198,25 @@ export function prepareSummaryResult(parsed, { existingEvents = [], existingFact
     const events = rawEvents.map((event, i) => {
         const path = `events[${i}]`;
         object(event, path);
-        const memoryRole = event.memoryRole === undefined ? '' : text(event.memoryRole, `${path}.memoryRole`, true);
-        if (memoryRole && !EVENT_MEMORY_ROLES.includes(memoryRole)) invalid(`${path}.memoryRole`, '须为规定的记忆类型');
+        const summary = eventSummary(event.summary, `${path}.summary`, startFloor, endFloor);
+        const timeLabel = Number.isFinite(event.timeLabel) ? String(event.timeLabel) : optionalText(event.timeLabel);
         return {
             id: newIds[i],
-            title: text(event.title, `${path}.title`),
-            summary: eventSummary(event.summary, `${path}.summary`, startFloor, endFloor),
-            ...(event.timeLabel === undefined ? {} : { timeLabel: text(event.timeLabel, `${path}.timeLabel`, true) }),
-            participants: names(optionalArray(event.participants, `${path}.participants`), `${path}.participants`),
-            memoryRole,
-            causedBy: resolveCauses(event.causedBy, `${path}.causedBy`, newIds[i], eventIds, newIds),
+            title: optionalText(event.title) || titleFromSummary(summary),
+            summary,
+            ...(timeLabel ? { timeLabel } : {}),
+            participants: stringList(event.participants),
+            memoryRole: normalizeEventMemoryRole(event.memoryRole),
+            causedBy: resolveCauses(event.causedBy, newIds[i], eventIds, newIds),
         };
     });
     const arcUpdates = optionalArray(parsed.arcUpdates, 'arcUpdates').map((update, i) => prepareArc(update, `arcUpdates[${i}]`));
     const factIds = new Map(existingFacts.map(fact => [factKey(fact), fact.id]));
     const factUpdates = optionalArray(parsed.factUpdates, 'factUpdates').map((update, i) => prepareFact(update, `factUpdates[${i}]`, factIds));
-    const keywords = optionalArray(parsed.keywords, 'keywords').map((keyword, i) => {
-        const path = `keywords[${i}]`;
-        object(keyword, path);
-        if (!['核心', '重要', '一般'].includes(keyword.weight)) invalid(`${path}.weight`, '须为核心、重要或一般');
-        return { text: text(keyword.text, `${path}.text`), weight: keyword.weight };
-    });
-    const newCharacters = names(optionalArray(parsed.newCharacters, 'newCharacters'), 'newCharacters');
-    const aliasUpdates = optionalArray(parsed.characterAliasUpdates, 'characterAliasUpdates').map((update, i) => {
-        const path = `characterAliasUpdates[${i}]`;
-        object(update, path);
-        const from = names(update.from, `${path}.from`);
-        if (!from.length) invalid(`${path}.from`, '须包含旧称呼');
-        return { to: text(update.to, `${path}.to`), from, evidence: text(update.evidence, `${path}.evidence`) };
-    });
     return {
-        events, arcUpdates, factUpdates, keywords, newCharacters,
-        characterAliasUpdates: sanitizeCharacterAliasUpdates(aliasUpdates),
+        events, arcUpdates, factUpdates,
+        keywords: prepareKeywords(parsed.keywords),
+        newCharacters: stringList(parsed.newCharacters),
+        characterAliasUpdates: sanitizeCharacterAliasUpdates(parsed.characterAliasUpdates),
     };
 }

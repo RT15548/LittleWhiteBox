@@ -46,7 +46,15 @@ function formatFactsForLLM(facts) {
     };
 }
 
-function buildSummaryMessages(existingSummary, existingFacts, newHistoryText, historyRange, existingEventCount) {
+function summaryRequest(feedback, historyRange) {
+    if (!feedback) return DEFAULT_SUMMARY_USER_GENERATE_PROMPT;
+    const problem = feedback.code === 'empty' ? 'The previous reply was empty.'
+        : feedback.code === 'parse' ? 'The previous reply could not be read as a JSON object.'
+            : `Correct ${feedback.path} (array indexes start at 0): ${feedback.reason}.`;
+    return `${problem}\nRegenerate the entire batch for ${historyRange} from the supplied dialogue. Return one complete JSON object including the events array.`;
+}
+
+function buildSummaryMessages({ existingSummary, existingFacts, newHistoryText, historyRange, existingEventCount = 0, retryFeedback }) {
     const summarySystemPrompt = DEFAULT_SUMMARY_SYSTEM_PROMPT;
     const assistantDocPrompt = getSummaryAssistantDocPrompt();
     const assistantAskSummaryPrompt = DEFAULT_SUMMARY_ASSISTANT_ASK_SUMMARY_PROMPT;
@@ -55,7 +63,6 @@ function buildSummaryMessages(existingSummary, existingFacts, newHistoryText, hi
     const userJsonFormatPrompt = DEFAULT_SUMMARY_USER_JSON_FORMAT_PROMPT;
     const assistantCheckPrompt = DEFAULT_SUMMARY_ASSISTANT_CHECK_PROMPT;
     const userConfirmPrompt = DEFAULT_SUMMARY_USER_CONFIRM_PROMPT;
-    const userGeneratePrompt = DEFAULT_SUMMARY_USER_GENERATE_PROMPT;
     const { text: factsText, predicates } = formatFactsForLLM(existingFacts);
 
     const predicatesHint = predicates.length > 0
@@ -83,7 +90,7 @@ function buildSummaryMessages(existingSummary, existingFacts, newHistoryText, hi
         { role: 'user', content: metaProtocolStartPrompt + '\n' + jsonFormat },
         { role: 'assistant', content: checkContent },
         { role: 'user', content: userConfirmPrompt },
-        { role: 'user', content: userGeneratePrompt }
+        { role: 'user', content: summaryRequest(retryFeedback, historyRange) }
     ];
 
     return {
@@ -156,13 +163,11 @@ export function parseSummaryJson(raw) {
 // 主生成函数
 // ═══════════════════════════════════════════════════════════════════════════
 
-export async function generateSummary({
-    existingSummary, existingFacts, newHistoryText, historyRange, existingEventCount = 0,
-    signal = null,
-}) {
+export async function generateSummary(input) {
+    const { newHistoryText, signal = null } = input;
     if (signal?.aborted) throw createSummaryGenerationCancelledError();
     if (!newHistoryText?.trim()) throw new Error('新对话内容为空');
-    const promptData = buildSummaryMessages(existingSummary, existingFacts, newHistoryText, historyRange, existingEventCount);
+    const promptData = buildSummaryMessages(input);
     try {
         const result = await generateFeatureText('summary', {
             messages: [...promptData.topMessages, ...promptData.bottomMessages],

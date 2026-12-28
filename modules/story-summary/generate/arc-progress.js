@@ -4,10 +4,9 @@ export const ARC_PROGRESS_MAX = 100;
 export function parseModelArcProgress(value) {
     let number = value;
     if (typeof value === 'string') {
-        // Model/API compatibility: decimal text may carry a percent suffix.
-        // Retain while accepting model-generated responses; stored progress is canonical.
-        const match = value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*%?$/u);
-        if (!match) return null;
+        // Only accept an explicit score on the model's scale, never a number in prose.
+        const match = value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:[%％分]|\/\s*(\d+))?$/u);
+        if (!match || (match[2] && Number(match[2]) !== ARC_PROGRESS_MAX)) return null;
         number = Number(match[1]);
     }
     if (typeof number !== 'number' || !Number.isFinite(number)) return null;

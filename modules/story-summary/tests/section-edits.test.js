@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { applySummarySectionEdit } from '../data/section-edits.js';
 import { EVENT_MEMORY_ROLES, projectEditedSummaryEvents } from '../data/events.js';
+import { DEFAULT_KEYWORD_WEIGHT } from '../data/keywords.js';
 import { createIdentifier } from '../../../shared/common/identifier.js';
 import { parseHTML } from 'linkedom';
 import { uiEntry } from './helpers/story-summary-entry.js';
@@ -73,7 +74,7 @@ test('an editor default does not become an unintended change', () => {
     const messages = [], summaryData = { keywords: [{ text: 'A' }] };
     const ui = uiEntry(['openEditor', 'closeEditor', 'readEditorData', 'saveEditor', 'preserveAddedAt'], {
         sectionEditor: null, createIdentifier, setEditorSaving() {}, structuredClone, summaryData, archiveView: { closeDialogs() {} },
-        SECTION_META: { keywords: { title: '', hint: '' } }, $: id => document.getElementById(id),
+        SECTION_META: { keywords: { title: '', hint: '' } }, DEFAULT_KEYWORD_WEIGHT, $: id => document.getElementById(id),
         postMsg: (type, data) => messages.push(structuredClone({ type, ...data })), renderKeywords() {},
     });
     ui.openEditor('keywords');

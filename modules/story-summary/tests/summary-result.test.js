@@ -25,7 +25,7 @@ test('code assigns sequential IDs and resolves existing and batch references wit
     assert.equal(prepare({ events: [event()] }, { ...context, existingEvents: [] }).events[0].id, 'evt-1');
     const lastAvailable = { ...context, existingEvents: [{ id: `evt-${Number.MAX_SAFE_INTEGER - 1}` }] };
     assert.equal(prepare({ events: [event()] }, lastAvailable).events[0].id, `evt-${Number.MAX_SAFE_INTEGER}`);
-    assert.throws(() => prepare({ events: [event(), event()] }, lastAvailable), /事件编号/);
+    assert.throws(() => prepare({ events: [event(), event()] }, lastAvailable), RangeError);
 });
 
 test('batch permanent IDs and local positions bind the same causes before persistence', () => {
@@ -49,17 +49,18 @@ test('batch permanent IDs and local positions bind the same causes before persis
     assert.deepEqual(context.existingEvents, [{ id: 'evt-12' }, { id: 'evt-7' }]);
 });
 
-test('dangling, malformed and self causal references reject the batch', () => {
-    for (const ref of ['evt-99', 'evt-15', 'evt-8', 'evt-13', 'evt-013', 'new-0', 'new-3', 'new-1', 'new-1.5', 'evt-7x', 7, '']) {
-        const batch = { events: [event({ id: 'evt-99', causedBy: [ref] }), event()] };
+// Bad individual links must not lose the event or its real causes. Cost: lost
+// narrative links or a second paid request for an otherwise usable batch.
+test('dangling, malformed and self references are skipped individually', () => {
+    for (const ref of ['evt-99', 'evt-15', 'evt-8', 'evt-13', 'evt-013', 'new-0', 'new-3', 'new-1', 'new-1.5', 'evt-7x', 7, '', null, { id: 'evt-12' }]) {
+        const batch = { events: [event({ id: 'evt-99', causedBy: ['evt-7', ref, 'new-2'] }), event()] };
         const before = structuredClone(batch);
-        assert.throws(() => prepare(batch), /events\[0\]\.causedBy/, String(ref));
+        assert.deepEqual(prepare(batch).events[0].causedBy, ['evt-7', 'evt-14']);
         assert.deepEqual(batch, before);
     }
-    assert.throws(() => prepare({ events: [event({ causedBy: 'evt-7' })] }), /causedBy/);
 });
 
-test('three distinct direct causes survive binding and deduplication; four reject without mutation', () => {
+test('all distinct direct causes survive binding and deduplication', () => {
     for (const refs of [
         ['evt-7', 'evt-12', 'new-2'],
         ['evt-7', 'evt-12', 'evt-14'],
@@ -72,7 +73,7 @@ test('three distinct direct causes survive binding and deduplication; four rejec
     }
     const batch = { events: [event({ causedBy: ['evt-7', 'evt-12', 'new-2', 'new-3'] }), event(), event()] };
     const before = structuredClone(batch);
-    assert.throws(() => prepare(batch), /events\[0\]\.causedBy/);
+    assert.deepEqual(prepare(batch).events[0].causedBy, ['evt-7', 'evt-12', 'evt-14', 'evt-15']);
     assert.deepEqual(batch, before);
 });
 
@@ -89,13 +90,15 @@ test('generated floor markers must map exactly to the supplied source, never cla
     }
 });
 
-test('equivalent fullwidth source marker punctuation is canonicalized without changing prose', () => {
+// A floor range with an unambiguous separator must still retrieve the same
+// dialogue. Cost: wrong history attached to a memory, or a wasted retry.
+test('equivalent source notation is canonicalized without changing prose', () => {
     for (const marker of ['（#21-22）', '（＃２１－２２）', '( #21 - 22 )', '(#21–22)', '(#21—22)',
-        '(#21−22)', '(#21-#22)', '（ ＃２１ － ＃２２ ）']) {
+        '(#21−22)', '(#21-#22)', '（ ＃２１ － ＃２２ ）', '(#21至#22)', '（＃２１ 到 ２２）', '(#21~#22)', '(#21～22)']) {
         const result = prepare({ events: [event({ summary: `正文，保留全角标点，${marker}` })] });
         assert.equal(result.events[0].summary, '正文，保留全角标点，(#21-22)');
     }
-    const prose = '角色说“字幕（压得凸起）”，房间（21），年龄(22)，然后离开';
+    const prose = '角色说“字幕（压得凸起）”，从房间（21）到房间(22)，等至次日';
     const result = prepare({ events: [event({ summary: `${prose} （#21）` })] });
     assert.equal(result.events[0].summary, `${prose} (#21)`);
 });
@@ -147,7 +150,7 @@ test('explicit source lists become a bounded runtime envelope without changing m
 test('source-list normalization rejects every out-of-batch member and ambiguous marker', () => {
     for (const marker of ['(#21、#26、#25)', '(#21、#0、#25)', '(#20、#25)',
         '(#21、#9007199254740992)', '(#21、#23.5)', '(#21、#-23)', '(#21、#23附近)',
-        '(#21、)', '(#21-23、#25)', '(#21至#25)',
+        '(#21、)', '(#21-23、#25)', '(#25至#21)', '(#21到#26)', '(#21~23至25)',
         '(#21) (#23、#25)', '(#21、#23) (#25)', '(#21、#23) (#24、#25)']) {
         const batch = { events: [event(), event({ summary: `正文 ${marker}` })] };
         const before = structuredClone(batch);
@@ -157,29 +160,74 @@ test('source-list normalization rejects every out-of-batch member and ambiguous 
     assert.throws(() => prepare({ events: [event({ summary: '(#21、#25)' })] }), { code: 'source_body_empty' });
 });
 
-test('omitted update collections and empty events are legitimate; populated collections must be well formed', () => {
-    assert.deepEqual(prepare({ events: [] }), {
+// Never advance the saved range past a broken event, fact or arc. Cost: hidden
+// dialogue with no usable memory. Null optional collections carry no updates.
+test('events must be explicit and core updates must have records', () => {
+    const empty = {
         events: [], arcUpdates: [], factUpdates: [], keywords: [], newCharacters: [], characterAliasUpdates: [],
-    });
-    for (const field of ['events', 'arcUpdates', 'factUpdates', 'keywords', 'newCharacters', 'characterAliasUpdates']) {
-        for (const value of [null, {}, '[]', [null]]) {
-            assert.throws(() => prepare({ events: [], [field]: value }), error => error.message.startsWith(field));
-        }
+    };
+    assert.deepEqual(prepare({ events: [] }), empty);
+    assert.throws(() => prepare({}), { path: 'events' });
+    assert.throws(() => prepare({ events: null }), { path: 'events' });
+    for (const field of Object.keys(empty)) {
+        if (field !== 'events') assert.deepEqual(prepare({ events: [], [field]: null }), empty);
     }
-    for (const fields of [{ title: '' }, { summary: {} }, { participants: [''] }, { memoryRole: 'unknown' }, { timeLabel: 2 }]) {
-        assert.throws(() => prepare({ events: [event(fields)] }), /events\[0\]/);
+    for (const field of ['events', 'arcUpdates', 'factUpdates']) {
+        for (const value of [{}, '[]']) assert.throws(() => prepare({ events: [], [field]: value }), { path: field });
+        assert.throws(() => prepare({ events: [], [field]: [null] }), { path: `${field}[0]` });
+    }
+    for (const summary of [undefined, '', null, {}]) {
+        assert.throws(() => prepare({ events: [event(), event({ summary })] }), { path: 'events[1].summary' });
     }
 });
 
-test('arc updates retain required content and reject non-numeric progress without mutating the batch', () => {
+// A single name or cause means one item. Bad hints must not invent a person,
+// overwrite global labels or force a second paid request for usable events.
+test('single names and causes bind like lists, malformed optional fields are ignored', () => {
+    const single = { events: [
+        event({ participants: ' 小红 ', causedBy: ' evt-7 ' }),
+        event({ participants: '小蓝', causedBy: 'new-1' }),
+    ], newCharacters: ' 小蓝 ' };
+    assert.deepEqual(prepare(single), prepare({ events: [
+        event({ participants: ['小红'], causedBy: ['evt-7'] }),
+        event({ participants: ['小蓝'], causedBy: ['new-1'] }),
+    ], newCharacters: ['小蓝'] }));
+    const baseline = prepare({ events: [event()] });
+    for (const invalid of [false, 7, ' ', '[]', '{}', { name: '小蓝' }]) {
+        assert.deepEqual(prepare({ events: [event({ participants: invalid, causedBy: invalid })],
+            newCharacters: invalid, keywords: invalid, characterAliasUpdates: invalid }), baseline);
+    }
+    assert.deepEqual(prepare({ events: [], newCharacters: '["小红","小蓝"]' }).newCharacters, ['小红', '小蓝']);
+    assert.deepEqual(prepare({ events: [event()], keywords: { text: '钥匙', weight: '核心' } }), baseline);
+});
+
+// Optional labels must not block storage or invent identities. Cost: duplicate
+// requests, unreadable event titles or a spurious participant in the archive.
+test('event defaults use the prose and only valid names and roles', () => {
+    const batch = { events: [
+        { summary: '（#21至#22）小红归还了钥匙。', participants: [' 小红 ', null, ' ', { name: '小蓝' }], memoryRole: '纪念日', timeLabel: 2 },
+        event({ title: '  ', participants: null, causedBy: null, memoryRole: ' 具体经历 ', timeLabel: {} }),
+    ], newCharacters: [' 小红 ', '', false, { name: '小蓝' }] };
+    const before = structuredClone(batch);
+    const { events, newCharacters } = prepare(batch);
+    assert.deepEqual(events[0], { id: 'evt-13', title: '小红归还了钥匙', summary: '小红归还了钥匙。 (#21-22)',
+        participants: ['小红'], memoryRole: '', timeLabel: '2', causedBy: [] });
+    assert.deepEqual(events[1], { ...event(), id: 'evt-14', title: events[0].title, participants: [], memoryRole: '具体经历', causedBy: [] });
+    assert.deepEqual(newCharacters, ['小红']);
+    assert.deepEqual(batch, before);
+});
+
+test('arc updates require the character and trajectory but omit unusable scores and moments', () => {
     const arc = { name: '小红', trajectory: '开始建立信任', progress: 70, newMoment: '归还了钥匙' };
-    for (const fields of [{ trajectory: undefined }, { trajectory: '' }, { name: '' }, { progress: undefined },
-        ...[null, NaN, Infinity, -Infinity, true, [], {}, '', ' ', '%', '75%%', '75/100', '75分', 'abc75', '75abc', '0x10']
-            .map(progress => ({ progress })), { newMoment: {} }]) {
+    for (const fields of [{ trajectory: undefined }, { trajectory: '' }, { name: '' }]) {
         const batch = { events: [event()], arcUpdates: [{ ...arc, ...fields }] };
         const before = structuredClone(batch);
         assert.throws(() => prepare(batch), { code: 'invalid_summary_field', path: `arcUpdates[0].${Object.keys(fields)[0]}` });
         assert.deepEqual(batch, before);
+    }
+    for (const progress of [undefined, null, NaN, Infinity, -Infinity, true, [], {}, '', ' ', '%', '75%%', '75/90', 'abc75', '75abc', '0x10']) {
+        const batch = { events: [], arcUpdates: [{ ...arc, progress, newMoment: {} }] };
+        assert.deepEqual(prepare(batch).arcUpdates, [{ name: arc.name, trajectory: arc.trajectory }]);
     }
 });
 
@@ -188,6 +236,7 @@ test('model arc scores accept percentages, truncate decimals and clamp before ra
     for (const [progress, expected] of [
         [0, 0], [1, 0.01], [0.75, 0], [75, 0.75], [75.99, 0.75], [100, 1], [150, 1], [-1, 0], [-0.9, 0],
         ['75', 0.75], ['75%', 0.75], [' 75.99 % ', 0.75], ['150%', 1], ['-2.8%', 0], ['.9%', 0], ['+29.9', 0.29],
+        ['75％', 0.75], ['75 分', 0.75], ['75/100', 0.75], [' 75 / 100 ', 0.75],
     ]) {
         const batch = { events: [event()], arcUpdates: [{ ...arc, progress }] };
         const before = structuredClone(batch);
@@ -201,23 +250,22 @@ test('model arc scores accept percentages, truncate decimals and clamp before ra
     }
 });
 
-test('missing relationship trend preserves fact content without inventing a label', () => {
-    for (const p of ['对小蓝的看法', '对小蓝的态度', '与小蓝的关系']) {
+// Missing and invalid labels have different effects on a saved relationship.
+// Confusing them can attach an old attitude to the opposite description.
+test('only an explicit invalid relationship trend requests clearing the label', () => {
+    for (const p of ['对小蓝的看法', '对小蓝的态度']) {
         const fact = { s: '小红', p, o: '愿意共同承担责任', isState: true };
-        for (const trend of [undefined, null, '', '  ']) {
+        assert.deepEqual(prepare({ events: [], factUpdates: [fact] }).factUpdates, [fact]);
+        for (const trend of [null, '', '  ', '亲近', '投契', '未知倾向', 0, false, {}]) {
             const batch = { events: [event()], factUpdates: [{ ...fact, trend }] };
             const before = structuredClone(batch);
-            assert.deepEqual(prepare(batch).factUpdates, [fact]);
+            assert.deepEqual(prepare(batch).factUpdates, [{ ...fact, trend: null }]);
             assert.deepEqual(batch, before);
         }
+        assert.deepEqual(prepare({ events: [], factUpdates: [{ ...fact, trend: ' 亲密 ' }] }).factUpdates, [{ ...fact, trend: '亲密' }]);
     }
-    const fact = { s: '小红', p: '对小蓝的看法', o: '愿意共同承担责任', isState: true };
-    assert.deepEqual(prepare({ events: [], factUpdates: [{ ...fact, trend: ' 亲密 ' }] }).factUpdates, [{ ...fact, trend: '亲密' }]);
-    for (const trend of ['未知倾向', 0, false, {}]) {
-        assert.throws(() => prepare({ events: [], factUpdates: [{ ...fact, trend }] }), {
-            code: 'invalid_summary_field', path: 'factUpdates[0].trend',
-        });
-    }
+    const other = { s: '小红', p: '与小蓝的关系', o: '同事', isState: true };
+    assert.deepEqual(prepare({ events: [], factUpdates: [{ ...other, trend: '亲近' }] }).factUpdates, [other]);
 });
 
 test('fact, character, keyword and alias updates project only valid update data', () => {
@@ -239,9 +287,43 @@ test('fact, character, keyword and alias updates project only valid update data'
     assert.deepEqual(result.characterAliasUpdates, [alias]);
     assert.deepEqual(result.newCharacters, ['李玄清']);
     assert.deepEqual(result.keywords, [{ text: '钥匙', weight: '核心' }]);
-    for (const fact of [{ s: {}, p: '位置', o: '家' }, { s: '小红', p: '位置' },
-        { s: '小红', p: '位置', o: '家', isState: 'false' }, { s: '小红', p: '位置', retracted: 'true' }]) {
-        assert.throws(() => prepare({ events: [], factUpdates: [fact] }), /factUpdates\[0\]/);
+    const mixed = prepare({ events: [], characterAliasUpdates: [
+        null, { ...alias, from: [] }, { ...alias, evidence: ' ' }, { ...alias, evidence: {} },
+        { ...alias, to: 1 }, { ...alias, from: ['', 4, {}, ' 道长 '] },
+    ] });
+    assert.deepEqual(mixed.characterAliasUpdates, [alias]);
+    assert.deepEqual(prepare({ events: [], characterAliasUpdates: [{ ...alias, from: '道长' }] }).characterAliasUpdates, [alias]);
+});
+
+test('unknown keyword weights fall back, but a partial replacement must not erase the previous set', () => {
+    const keywords = [{ text: '钥匙', weight: ' 核心 ' }, { text: '承诺', weight: '中等' }, { text: '信任' }];
+    assert.deepEqual(prepare({ events: [], keywords }).keywords, [
+        { text: '钥匙', weight: '核心' }, { text: '承诺', weight: '一般' }, { text: '信任', weight: '一般' },
+    ]);
+    for (const broken of [null, { text: ' ' }, { text: {} }]) {
+        assert.deepEqual(prepare({ events: [], keywords: [...keywords, broken] }).keywords, []);
     }
-    assert.throws(() => prepare({ events: [], characterAliasUpdates: [{ ...alias, from: [] }] }), /characterAliasUpdates/);
+});
+
+// Existing classifications belong to the saved fact. Guessing a new one can
+// evict durable facts, and treating text as a deletion can erase a record.
+test('only explicit classifications create facts and only a boolean true withdraws one', () => {
+    const fact = { s: '小红', p: '位置', o: '家' };
+    for (const [input, expected] of [['false', false], ['true', true], [true, true], [false, false]]) {
+        assert.deepEqual(prepare({ events: [], factUpdates: [{ ...fact, isState: input }] }).factUpdates,
+            [{ ...fact, isState: expected }]);
+    }
+    const saved = { ...context, existingFacts: [{ ...fact, id: 'f-1', _isState: true }] };
+    for (const isState of [undefined, null, 1, 'unknown', {}]) {
+        const batch = { events: [], factUpdates: [{ ...fact, isState }] };
+        assert.throws(() => prepare(batch), { path: 'factUpdates[0].isState' });
+        assert.deepEqual(prepare(batch, saved).factUpdates, [{ ...fact, id: 'f-1' }]);
+    }
+    for (const fields of [{ s: {} }, { p: '' }, { o: undefined }, { o: ' ' },
+        { retracted: 'true' }, { retracted: 'false' }, { retracted: 1 }, { retracted: null }]) {
+        const batch = { events: [event()], factUpdates: [{ ...fact, isState: true, ...fields }] };
+        assert.throws(() => prepare(batch, saved), { path: `factUpdates[0].${Object.keys(fields)[0]}` });
+    }
+    const withdrawal = { s: fact.s, p: fact.p, retracted: true };
+    assert.deepEqual(prepare({ events: [], factUpdates: [withdrawal] }, saved).factUpdates, [{ ...withdrawal, id: 'f-1' }]);
 });

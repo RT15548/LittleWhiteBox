@@ -1271,6 +1271,179 @@ function summaryExecutionHarness(overrides = {}) {
     return { ...ui, messages, errors, toasts, summaryDiagnostics, isRunning: () => running };
 }
 
+// Acceptance: a usable story with nonstandard labels saves once, survives
+// reload and can be maintained and undone. Cost: duplicate charges or lost memory.
+test('bad labels clear stale trends and single names and causes survive one save', async () => {
+    const relationship = { id: 'f-6', s: '夏实', p: '对旅人的看法', o: '愿意同行', _isState: true, trend: '亲密', since: 23 };
+    const unchanged = { id: 'f-7', s: '夏实', p: '对药君的看法', o: '值得信任', _isState: true, trend: '投缘', since: 23 };
+    host.fixture.json.facts.push(relationship, unchanged);
+    host.fixture.json.arcs.push({ name: '夏实', trajectory: '决定同行', progress: 0.6, moments: [] },
+        { name: '旅人', trajectory: '学着独行', progress: 0.4, moments: [] });
+    host.fixture.json.keywords.push({ text: '旅途', weight: '核心' });
+    const before = await importFixture();
+    host.context.chat.push({ mes: '要一起走吗？', is_user: true }, { mes: '夏实把地图还给旅人，决定断绝往来，独自去找向导。', is_user: false });
+    let calls = 0;
+    host.generate = async () => {
+        calls++;
+        return JSON.stringify({
+            events: [
+                { summary: '夏实把地图还给旅人。 (#25至#26)', memoryRole: '友情', participants: ['夏实', null, '旅人'],
+                    causedBy: ['evt-4', 'evt-99', 'new-1'] },
+                { summary: '夏实去找向导。 (#26)', participants: ' 向导 ', causedBy: 'new-1' },
+            ],
+            newCharacters: ' 向导 ',
+            factUpdates: [
+                { s: relationship.s, p: relationship.p, o: '拒绝往来', trend: '决裂' },
+                { s: unchanged.s, p: unchanged.p, o: '依旧信任药君' },
+                { s: '旅人', p: '对夏实的看法', o: '不愿分开', isState: 'false', trend: {} },
+            ],
+            arcUpdates: [{ name: '夏实', trajectory: '决定独行', progress: '有进展' },
+                { name: '旅人', trajectory: '失去同伴', progress: 0 }],
+            characterAliasUpdates: [{ to: '夏实', from: ['旅人'] }],
+            keywords: [{ text: '同行', weight: '重要' }, null],
+        });
+    };
+    const run = summaryExecutionHarness();
+    await run.autoRunSummaryWithRetry(25, { trigger: { delayFloors: 0 } });
+    assert.equal(calls, 1);
+    assert.equal(disk().storySummary.lastSummarizedMesId, 25);
+    assert.equal(run.messages.some(message => message.type === 'SUMMARY_ERROR'), false);
+    host.metadata = structuredClone(host.files.get(host.context.chatId));
+    mod.reload();
+    const { json } = mod.getSummaryStore();
+    assert.deepEqual(json, disk().storySummary.json);
+    const [event, next] = json.events.slice(-2);
+    assert.equal(event.summary, '夏实把地图还给旅人。 (#25-26)');
+    assert.deepEqual(event.participants, ['夏实', '旅人']);
+    assert.deepEqual(event.causedBy, ['evt-4']);
+    assert.equal(event.memoryRole, '');
+    assert.deepEqual(next.participants, ['向导']);
+    assert.deepEqual(next.causedBy, [event.id]);
+    assert.ok(json.characters.main.some(person => person.name === '向导'));
+    const current = json.facts.find(fact => fact.id === relationship.id);
+    assert.equal(current.o, '拒绝往来');
+    assert.equal(current._isState, true);
+    assert.equal(current.trend, undefined);
+    const retained = json.facts.find(fact => fact.id === unchanged.id);
+    assert.equal(retained.o, '依旧信任药君');
+    assert.equal(retained.trend, unchanged.trend);
+    const added = json.facts.find(fact => fact.p === '对夏实的看法');
+    assert.equal(added._isState, false);
+    assert.equal(added.trend, undefined);
+    assert.deepEqual(json.arcs.map(arc => [arc.trajectory, arc.progress]), [['决定独行', 0.6], ['失去同伴', 0]]);
+    assert.deepEqual(json.keywords, before.keywords);
+    assert.deepEqual(json.characterAliases, before.characterAliases);
+    for (const card of [event, next]) mod.validateRecord('events', card, 25);
+    for (const fact of [current, retained, added]) mod.validateRecord('facts', fact, 25);
+    for (const arc of json.arcs) mod.validateRecord('arcs', arc, 25);
+    assert.equal((await mod.rollbackSummaryOnce(host.context.chatId)).success, true);
+    assert.deepEqual(disk().storySummary.json, before);
+});
+
+// When several names become one person, the last update or withdrawal on
+// any merged ID must win. Cost: progress advances with stale or lost facts.
+for (const withdrawLast of [false, true]) {
+    test(`a fact follows the final alias merge through reload and undo (withdraw last: ${withdrawLast})`, async () => {
+        const p = '现居城市';
+        host.fixture.json.facts.push(
+            { id: 'f-6', s: '小舟', p, o: '成都', since: 15 },
+            { id: 'f-7', s: '林舟', p, o: '北京', since: 23, _isState: true },
+        );
+        const before = await importFixture();
+        host.context.chat.push({ mes: '你是小舟？', is_user: true }, { mes: '旅人承认自己是林舟，小名小舟。', is_user: false });
+        const move = { s: '旅人', p, o: '苏州' };
+        const withdraw = { s: '小舟', p, retracted: true };
+        host.generate = async () => JSON.stringify({
+            events: [],
+            characterAliasUpdates: [{ from: ['旅人', '小舟'], to: '林舟', evidence: '#26 林舟确认身份' }],
+            factUpdates: withdrawLast ? [move, withdraw] : [withdraw, move],
+        });
+        const result = await mod.runSummaryGeneration(25, { trigger: { delayFloors: 0 } });
+        assert.equal(result.committed, true);
+        host.metadata = structuredClone(host.files.get(host.context.chatId));
+        mod.reload();
+        const store = mod.getSummaryStore();
+        assert.equal(store.lastSummarizedMesId, 25);
+        const addresses = store.json.facts.filter(fact => fact.p === p);
+        assert.deepEqual(addresses.map(fact => [fact.id, fact.s, fact.o, fact._isState]),
+            withdrawLast ? [] : [['f-7', '林舟', '苏州', true]]);
+        assert.equal((await mod.rollbackSummaryOnce(host.context.chatId)).success, true);
+        assert.deepEqual(disk().storySummary.json.facts, before.facts);
+    });
+}
+
+// A real deletion is not an alias merge. A stale model update must never
+// overwrite a replacement fact just because it has the old name and predicate.
+test('alias resolution cannot redirect a deleted fact to a new row with the same labels', async () => {
+    const before = await importFixture();
+    const old = before.facts.find(fact => fact.id === 'f-3');
+    const replacement = { s: old.s, p: old.p, o: '广州' };
+    const errors = [], panel = manualPanelEntry(errors);
+    host.context.chat.push({ mes: '你是谁？', is_user: true }, { mes: '旅人自称林舟。', is_user: false });
+    host.generate = async () => {
+        await editSection(panel, 'facts', [replacement], [old]);
+        return JSON.stringify({ events: [], factUpdates: [{ s: old.s, p: old.p, o: '苏州' }],
+            characterAliasUpdates: [{ from: ['旅人'], to: '林舟', evidence: '#26 旅人自报姓名' }] });
+    };
+    const result = await mod.runSummaryGeneration(25, { trigger: { delayFloors: 0 } });
+    assert.deepEqual(errors, []);
+    assert.equal(result.committed, true);
+    const addresses = disk().storySummary.json.facts.filter(fact => fact.p === old.p);
+    assert.equal(addresses.length, 1);
+    assert.notEqual(addresses[0].id, old.id);
+    assert.equal(addresses[0].s, '林舟');
+    assert.equal(addresses[0].o, replacement.o);
+});
+
+// Acceptance: a failed batch stays pending until the retry corrects the exact
+// field. Cost: skipped dialogue or leaking a previous answer into another call.
+test('only the retry of the same batch receives the rejected field, never the raw reply', async () => {
+    const before = await importFixture();
+    host.context.chat.push({ mes: '走吗？', is_user: true }, { mes: '夏实点头，两人出发。', is_user: false });
+    const requests = [];
+    host.generate = async request => {
+        requests.push({ feedback: request.retryFeedback, saved: disk().storySummary });
+        if (requests.length === 3) return JSON.stringify({ events: [] });
+        return JSON.stringify({ events: [
+            { title: '提议出发', summary: '旅人提议出发。 (#25)' },
+            { title: '点头', summary: '夏实点头。 (#26)' },
+            { title: '同行', summary: requests.length === 1 ? 'reply-only private content (#27)' : '两人出发。 (#26)' },
+        ] });
+    };
+    const run = summaryExecutionHarness(), config = { trigger: { delayFloors: 0 } };
+    await run.autoRunSummaryWithRetry(25, config);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].feedback, undefined);
+    assert.deepEqual(requests[1].saved.json, before);
+    assert.equal(requests[1].saved.lastSummarizedMesId, 23);
+    const { feedback } = requests[1];
+    assert.equal(feedback.path, 'events[2].summary');
+    assert.ok(feedback.reason);
+    assert.equal(JSON.stringify(feedback).includes('reply-only'), false);
+    assert.equal(disk().storySummary.json.events.length, before.events.length + 3);
+    assert.equal(disk().storySummary.lastSummarizedMesId, 25);
+    host.context.chat.push({ mes: '然后呢？', is_user: true }, { mes: '继续走。', is_user: false });
+    await run.autoRunSummaryWithRetry(27, config);
+    assert.equal(requests.length, 3);
+    assert.equal(requests[2].feedback, undefined);
+});
+
+test('editing a floor between attempts drops the correction even when the range is unchanged', async () => {
+    await importFixture();
+    host.context.chat.push({ mes: '出发吗？', is_user: true }, { mes: '继续等。', is_user: false });
+    const requests = [];
+    host.generate = async request => {
+        requests.push(request);
+        return requests.length === 1 ? '{}' : JSON.stringify({ events: [{ summary: '两人启程。 (#26)' }] });
+    };
+    const run = summaryExecutionHarness({ sleep: async () => { host.context.chat.at(-1).mes = '两人启程。'; } });
+    await run.autoRunSummaryWithRetry(25, { trigger: { delayFloors: 0 } });
+    assert.equal(requests.length, 2);
+    assert.notEqual(requests[1].newHistoryText, requests[0].newHistoryText);
+    assert.equal(requests[1].retryFeedback, undefined);
+    assert.equal(disk().storySummary.lastSummarizedMesId, 25);
+});
+
 for (const failure of ['request', 'empty', 'parse', 'structure']) {
     test(`1000 floors with 980 summarized: ${failure} failure preserves memory and permits manual retry`, async () => {
         host.context.chat = Array.from({ length: 1000 }, (_, i) => ({ mes: `floor ${i + 1}`, is_user: i % 2 === 0 }));
@@ -1288,6 +1461,11 @@ for (const failure of ['request', 'empty', 'parse', 'structure']) {
         const config = { trigger: { delayFloors: 0 } };
         await run.autoRunSummaryWithRetry(999, config);
         assert.equal(requests.length, 3);
+        assert.equal(requests[0].retryFeedback, undefined);
+        for (const request of requests.slice(1)) {
+            if (failure === 'request') assert.equal(request.retryFeedback, undefined);
+            else assert.equal(request.retryFeedback.code, failure);
+        }
         assert.equal(run.isRunning(), false);
         assert.equal(run.messages.at(-2).isGenerating, false);
         assert.equal(run.messages.at(-1).type, 'CHAT_SUMMARY_STATE');
@@ -1317,6 +1495,7 @@ for (const failure of ['request', 'empty', 'parse', 'structure']) {
         };
         await run.handleManualGenerate(999, config);
         assert.equal(requests.length, 5);
+        assert.ok(requests.slice(3).every(request => request.retryFeedback === undefined));
         assert.equal(mod.getPublishedSummaryStore().lastSummarizedMesId, pending.endMesId);
         assert.equal(run.isRunning(), false);
         const attempts = run.summaryDiagnostics.read(getChatIdentity(host.context)).attempts;

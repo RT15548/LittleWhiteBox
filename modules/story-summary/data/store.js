@@ -370,7 +370,8 @@ export function mergeFacts(existingFacts, updates, floor, store) {
         if (u.id && existing?.id !== u.id) continue;
 
         if (u.retracted === true) {
-            map.delete(key);
+            // A later update through another alias can still target this same ID.
+            if (existing) map.set(key, { ...existing, retracted: true });
             continue;
         }
 
@@ -385,7 +386,7 @@ export function mergeFacts(existingFacts, updates, floor, store) {
             _isState: existing?._isState ?? !!u.isState,
         };
 
-        const trend = u.trend ?? existing?.trend;
+        const trend = u.trend === undefined ? existing?.trend : u.trend;
         if (isRelationFact(newFact) && trend) {
             newFact.trend = trend;
         }
@@ -399,8 +400,9 @@ export function mergeFacts(existingFacts, updates, floor, store) {
         map.set(key, newFact);
     }
 
+    const active = [...map.values()].filter(f => !f.retracted);
     const factsBySubject = new Map();
-    for (const f of map.values()) {
+    for (const f of active) {
         if (f._isState) continue;
         const arr = factsBySubject.get(f.s) || [];
         arr.push(f);
@@ -417,7 +419,7 @@ export function mergeFacts(existingFacts, updates, floor, store) {
         }
     }
 
-    return Array.from(map.values()).filter(f => !toRemove.has(factKey(f)));
+    return active.filter(f => !toRemove.has(factKey(f)));
 }
 
 
@@ -497,8 +499,8 @@ export function mergeNewData(oldJson, parsed, endMesId, options = {}) {
     const beforeJson = structuredClone(oldJson || {});
     const merged = structuredClone(oldJson || {});
     // Resolve this batch's names once, using any identity corrections it carries.
-    const { aliasChanged } = applyCharacterAliasUpdates(merged, parsed?.characterAliasUpdates || [], endMesId);
-    const incoming = canonicalizeIncrementalSummaryData(parsed || {}, merged.characterAliases || []);
+    const { aliasChanged, mergedFactIds } = applyCharacterAliasUpdates(merged, parsed?.characterAliasUpdates || [], endMesId);
+    const incoming = canonicalizeIncrementalSummaryData(parsed || {}, merged.characterAliases || [], mergedFactIds);
 
     // 初始化大总结的各部分
     merged.keywords ||= [];
@@ -544,7 +546,7 @@ export function mergeNewData(oldJson, parsed, endMesId, options = {}) {
         if (!name) return;
         const key = normalizeCharacterNameKey(name);
         const existing = arcMap.get(key);
-        const progress = normalizeArcProgress(update.progress);
+        const progress = normalizeArcProgress(update.progress ?? existing?.progress ?? 0);
         if (existing) {
             existing.trajectory = update.trajectory;
             existing.progress = progress;

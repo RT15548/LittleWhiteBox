@@ -26,7 +26,7 @@ import { memoryPolicy } from '../data/memory-policy.js';
 import { getSummarySourceEnd } from './source-boundary.js';
 import { normalizeSummaryDelayFloors } from '../data/summary-delay.js';
 import { getSummarySourceStart } from '../data/summary-opening.js';
-import { prepareSummaryResult } from './summary-result.js';
+import { prepareSummaryResult, SummaryFieldError } from './summary-result.js';
 import { rebaseGeneratedEvents } from './rebase-events.js';
 import { formatModelArcProgress } from './arc-progress.js';
 import { notifySummaryCommitted } from '../maintenance/notification.js';
@@ -125,9 +125,23 @@ function staleSourceResult(onStatus) {
     return { success: false, stale: true };
 }
 
+// Only rejected model output can guide the next attempt. Keep the source for
+// comparison inside this run; only the field requirement reaches the prompt.
+function responseFailure(slice, code, onError, cause) {
+    const error = code === 'structure'
+        ? Object.assign(new Error(SUMMARY_FEEDBACK_COPY.summaryResultInvalid, { cause }), { code })
+        : code;
+    const message = summaryFailureReason(error);
+    xbLog.error(MODULE_ID, message, error);
+    onError?.(message);
+    if (code === 'structure' && !(cause instanceof SummaryFieldError)) return { success: false, error };
+    const feedback = cause ? { code, path: cause.path, reason: cause.reason } : { code };
+    return { success: false, error, retry: { text: slice.text, range: slice.range, feedback } };
+}
+
 export async function runSummaryGeneration(mesId, config, callbacks = {}, runtime = {}) {
     const { onStatus, onError, onComplete, onProgress } = callbacks;
-    const { signal = null, targetChatId = getContext()?.chatId || null } = runtime;
+    const { signal = null, targetChatId = getContext()?.chatId || null, retry } = runtime;
     const targetIdentity = getChatIdentity(getContext());
 
     if (isSummaryRunInactive(signal, targetChatId, targetIdentity)) {
@@ -171,6 +185,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
             newHistoryText: slice.text,
             historyRange: slice.range,
             existingEventCount,
+            retryFeedback: retry?.range === slice.range && retry.text === slice.text ? retry.feedback : undefined,
             signal,
         });
         if (isSummaryRunInactive(signal, targetChatId, targetIdentity)) {
@@ -207,19 +222,11 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
     }
 
     onProgress?.({ stage: 'response' });
-    if (!raw?.trim()) {
-        xbLog.error(MODULE_ID, 'AI返回为空');
-        onError?.(summaryFailureReason('empty'));
-        return { success: false, error: "empty" };
-    }
+    if (!raw?.trim()) return responseFailure(slice, 'empty', onError);
 
     onProgress?.({ stage: 'parse' });
     const decoded = parseSummaryJson(raw);
-    if (!decoded) {
-        xbLog.error(MODULE_ID, 'JSON解析失败');
-        onError?.(summaryFailureReason('parse'));
-        return { success: false, error: "parse" };
-    }
+    if (!decoded) return responseFailure(slice, 'parse', onError);
 
     onProgress?.({ stage: 'structure' });
     let parsed;
@@ -231,11 +238,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
             endFloor: slice.endMesId + 1,
         });
     } catch (error) {
-        const failure = Object.assign(new Error(SUMMARY_FEEDBACK_COPY.summaryResultInvalid, { cause: error }), { code: 'structure' });
-        const message = summaryFailureReason(failure);
-        xbLog.error(MODULE_ID, message, error);
-        onError?.(message);
-        return { success: false, error: failure };
+        return responseFailure(slice, 'structure', onError, error);
     }
 
     onProgress?.({ stage: 'merge' });

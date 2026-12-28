@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { createTestModuleUrl } from './helpers/bundle-module.js';
 import { buildSummaryAssistantDocPrompt, resolveSummaryStyle } from '../data/generation-rules.js';
+import { prepareSummaryResult } from '../generate/summary-result.js';
 import { getMemoryChatPrompt, getMemoryMaintenancePrompt } from '../maintenance/prompt.js';
 import { runMemoryAgent } from '../maintenance/runner.js';
 import { createMemorySession } from '../maintenance/session.js';
@@ -29,7 +30,7 @@ const shims = {
 };
 const bundle = await build({
     stdin: { resolveDir: root, contents: `export * from './modules/story-summary/data/config.js';
-        export { generateSummary } from './modules/story-summary/generate/llm.js';` },
+        export { generateSummary, parseSummaryJson } from './modules/story-summary/generate/llm.js';` },
     bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
     plugins: [{ name: 'summary-style-host-boundaries', setup(api) {
         api.onResolve({ filter: /extensions\.js$/ }, () => ({ path: 'extensions', namespace: 'stub' }));
@@ -43,6 +44,48 @@ const bundle = await build({
 // eslint-disable-next-line no-unsanitized/method -- Imports only our locally bundled test module.
 const config = await import(await createTestModuleUrl(bundle.outputFiles[0].text));
 const input = { existingSummary: 'Existing episode', existingFacts: [], newHistoryText: '#2 New dialogue', historyRange: '2-2', existingEventCount: 1 };
+
+// Acceptance: the example in a real request must pass the production parser
+// with every label intact. Cost: teaching the model unusable output.
+test('the supplied JSON example is a valid update with real single-value labels', async () => {
+    config.applySummaryPanelConfigSnapshot({});
+    await config.generateSummary(input);
+    const examples = state.requests.at(-1).messages.flatMap(({ content }) =>
+        [...content.matchAll(/```json\s*([\s\S]*?)```/gu)].map(match => match[1]));
+    assert.equal(examples.length, 1);
+    const example = config.parseSummaryJson(examples[0]);
+    const result = prepareSummaryResult(example, { startFloor: 21, endFloor: 22 });
+    assert.ok(result.events[0].memoryRole);
+    assert.ok(result.factUpdates.some(fact => fact.trend));
+    assert.deepEqual(result.factUpdates, example.factUpdates);
+    assert.deepEqual(result.keywords, example.keywords);
+    assert.deepEqual(result.characterAliasUpdates, example.characterAliasUpdates);
+    assert.equal(result.arcUpdates[0].progress, example.arcUpdates[0].progress / 100);
+});
+
+// Acceptance: the correction reaches only the retry's last request message.
+// Cost: repeating the same failed response or contaminating future summaries.
+test('a retry supplies the field requirement and batch without changing the prompt preset', async () => {
+    config.applySummaryPanelConfigSnapshot({});
+    const send = async retryFeedback => {
+        await config.generateSummary({ ...input, retryFeedback });
+        return state.requests.at(-1).messages;
+    };
+    const baseline = await send();
+    const field = { code: 'structure', path: 'events[2].summary', reason: 'field-requirement' };
+    const last = [];
+    for (const feedback of [{ code: 'empty' }, { code: 'parse' }, field]) {
+        const retry = await send(feedback);
+        assert.deepEqual(retry.slice(0, -1), baseline.slice(0, -1));
+        const message = retry.at(-1);
+        assert.equal(message.role, 'user');
+        assert.ok(message.content.includes(input.historyRange));
+        last.push(message.content);
+    }
+    assert.equal(new Set(last).size, 3);
+    assert.ok(last.at(-1).includes(field.path) && last.at(-1).includes(field.reason));
+    assert.deepEqual(await send(), baseline);
+});
 
 test('save, reload, new generation and reset use current style without changing the protocol', async () => {
     config.applySummaryPanelConfigSnapshot({});

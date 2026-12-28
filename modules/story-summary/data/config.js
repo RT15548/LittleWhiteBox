@@ -4,8 +4,9 @@ import { EXT_ID } from "../../../core/constants.js";
 import { xbLog } from "../../../core/debug-core.js";
 import { CommonSettingStorage } from "../../../core/server-storage.js";
 import { SUMMARY_CONFIG_LOCAL_STORAGE_KEY, writeSummaryConfigLocalCache } from './config-local-cache.js';
-import { CHARACTER_ALIAS_OUTPUT_TEMPLATE } from './character-aliases.js';
-import { EVENT_MEMORY_ROLES } from "./events.js";
+import { EVENT_MEMORY_ROLE } from './events.js';
+import { RELATION_TRENDS, relationPredicate } from './fact-predicates.js';
+import { KEYWORD_WEIGHTS } from './keywords.js';
 import { DEFAULT_SUMMARY_DELAY_FLOORS, normalizeSummaryDelayFloors } from './summary-delay.js';
 import { normalizeRecallTimeoutSec, normalizeRerankTimeoutSec, normalizeQueryEmbeddingTimeoutSec } from './recall-settings.js';
 import { DEFAULT_MEMORY_MAINTENANCE_ENABLED } from '../maintenance/settings.js';
@@ -126,11 +127,12 @@ events is an array, including [] when this batch has no new events. Other update
 
 ## Event References
 The application assigns permanent event IDs in events array order when saving.
-causedBy contains up to two direct causes, or [] when none is clear.
+For causedBy, prefer the one or two clearest direct causes. Use [] when none is clear.
 Existing events use the exact evt-N IDs shown in the existing summary.
 Within this response, new-N refers to the Nth item in events, counted from 1. For example, new-1 refers to the first item.
 Each reference points to a different event, never the event containing it.
 Each summary ends with one source marker (#X-Y), or (#X) for one floor. X and Y are floor numbers from the supplied new dialogue, with X <= Y.
+Use main names for participants. List only characters first introduced in this dialogue in newCharacters.
 
 ## Mindful Approach
 生成前，对照新对话和已有总结，确认：
@@ -143,7 +145,7 @@ Each summary ends with one source marker (#X-Y), or (#X) for one floor. X and Y 
 keywords 用于面板展示，也会作为已有总结提供给下一次生成总结的模型。
 综合已有总结和新对话，给出 3～8 个标签，每个 2～5 字，表达贯穿剧情的主题、冲突、关系或核心设定。
 有调整时输出完整一组标签，它会替换旧的一组，所以不是只补新词。没有调整时省略 keywords。
-weight 表示标签在整个剧情中的分量，填“核心”“重要”或“一般”。
+For weight, choose one label by importance to the whole story, highest first: ${KEYWORD_WEIGHTS.join(' / ')}.
 
 ## events.title：事件标题
 标题会和时间一起显示在卡片正文前，并随记忆提供给后续角色扮演。
@@ -153,37 +155,40 @@ ${SUMMARY_ALIAS_RULES}
 
 ${SUMMARY_FACT_UPDATE_RULES}
 
-## Output Format
+## Output example
+This fictional example illustrates the format. Use the supplied dialogue for all story details and floor numbers.
 \`\`\`json
 {
   "mindful_prelude": {
-    "user_insight": "本轮主要新增了哪些情节、关系或事实，哪些细节值得进入可召回摘要",
-    "dedup_analysis": "已有X个事件，本次识别Y个新事件",
-    "fact_changes": "识别到的事实变化概述"
+    "user_insight": "许棠说出了笔名，并把手稿交给沈遥。",
+    "dedup_analysis": "此前只记过写稿，这次新增托付手稿的经过。",
+    "fact_changes": "确认许棠的笔名和她对沈遥的信任。"
   },
   "keywords": [
-    {"text": "剧情标签", "weight": "核心|重要|一般"}
+    {"text": "匿名写作", "weight": "${KEYWORD_WEIGHTS[0]}"},
+    {"text": "知己", "weight": "${KEYWORD_WEIGHTS[1]}"},
+    {"text": "手稿", "weight": "${KEYWORD_WEIGHTS[2]}"}
   ],
   "events": [
     {
-      "title": "事件标题",
-      "timeLabel": "事件发生时间，写法见 Event Summary Style",
-      "summary": "事件回忆卡片，写法见 Event Summary Style；来源楼层标记见 Event References",
-      "participants": ["参与角色名，不要使用人称代词或别名，只用正式人名"],
-      "memoryRole": "${EVENT_MEMORY_ROLES.join('|')}",
+      "title": "许棠透露笔名",
+      "timeLabel": "6月12日",
+      "summary": "6月12日，许棠向沈遥坦白“南枝是我的笔名”，说“就你最懂我”，把新书手稿交给她保管。 (#21-22)",
+      "participants": ["许棠", "沈遥"],
+      "memoryRole": "${EVENT_MEMORY_ROLE.revelation}",
       "causedBy": []
     }
   ],
-  "newCharacters": ["仅本次首次出现的角色名"],
+  "newCharacters": ["沈遥"],
   "arcUpdates": [
-    {"name": "角色名，不要使用人称代词或别名，只用正式人名", "trajectory": "当前阶段描述(15字内)", "progress": 75, "newMoment": "本次新增的关键时刻"}
+    {"name": "许棠", "trajectory": "开始向人透露写作身份", "progress": 75, "newMoment": "向沈遥说出笔名"}
   ],
   "factUpdates": [
-    {"s": "主体", "p": "谓词", "o": "当前值", "isState": true},
-    {"s": "要删除的主体", "p": "要删除的谓词", "retracted": true}
+    {"s": "许棠", "p": "笔名", "o": "南枝", "isState": true},
+    {"s": "许棠", "p": "${relationPredicate('沈遥')}", "o": "觉得沈遥最懂自己，愿意把手稿托付给她", "isState": true, "trend": "${RELATION_TRENDS[4]}"}
   ],
   "characterAliasUpdates": [
-    {"to": "${CHARACTER_ALIAS_OUTPUT_TEMPLATE.to}", "from": ["${CHARACTER_ALIAS_OUTPUT_TEMPLATE.from}"], "evidence": "${CHARACTER_ALIAS_OUTPUT_TEMPLATE.evidence}"}
+    {"to": "许棠", "from": ["南枝"], "evidence": "许棠亲口说南枝是自己的笔名"}
   ]
 }
 \`\`\`

@@ -1,4 +1,5 @@
 import { RELATION_TRENDS, FACTS_LIMIT_PER_SUBJECT } from './fact-predicates.js';
+import { EVENT_MEMORY_ROLE } from './events.js';
 import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
 
 // Generation embeds these passages verbatim. Maintenance selects the content
@@ -41,11 +42,11 @@ const summaryStyleBlock = summaryStyle => `[Event Summary Style]\n${resolveSumma
 // 二、总结数据规则：分类、字段含义与增量更新协议。
 export const SUMMARY_MEMORY_ROLE_RULES = `[Memory Role]
 memoryRole describes what an event leaves for later context. Choose one role based on its main evidenced result:
-- 状态变化: A status is established, changed or ended: identity, relationship, residence, ownership or ongoing circumstances.
-- 约定承诺: A plan, promise, rule or responsibility is agreed, fulfilled or cancelled. An intention alone is not a completed state change.
-- 信息揭示: Someone learns an identity, secret, reason or truth. Preserve who learned it in the summary.
-- 偏好习惯: An explicitly stated preference, aversion or taboo, or a recurring behavior supported by the available history. A single action alone does not establish a habit.
-- 具体经历: A recognizable interaction or experience, including daily life, conflict, comfort or adventure, whose main contribution is the episode itself.
+- ${EVENT_MEMORY_ROLE.change}: A status is established, changed or ended: identity, relationship, residence, ownership or ongoing circumstances.
+- ${EVENT_MEMORY_ROLE.commitment}: A plan, promise, rule or responsibility is agreed, fulfilled or cancelled. An intention alone is not a completed state change.
+- ${EVENT_MEMORY_ROLE.revelation}: Someone learns an identity, secret, reason or truth. Preserve who learned it in the summary.
+- ${EVENT_MEMORY_ROLE.preference}: An explicitly stated preference, aversion or taboo, or a recurring behavior supported by the available history. A single action alone does not establish a habit.
+- ${EVENT_MEMORY_ROLE.experience}: A recognizable interaction or experience, including daily life, conflict, comfort or adventure, whose main contribution is the episode itself.
 These roles are different uses of memory, not importance levels. Choose the main result; keep other relevant details in the summary. Continuous actions and reactions about the same occurrence stay together rather than being split to fill roles.`;
 
 export const SUMMARY_ARC_RULES = `[Arc Progress Tracking]
@@ -70,16 +71,16 @@ const FACT_CONTENT_RULES = `### 事实记录什么
 
 ### 关系事实
 - p 写作“对X的看法”，X 是对方的主名；o 写主体对这个人的具体看法和缘由。
-- trend 用一个词概括这份看法，只代表主体一方的态度，对方可能看法不同。以“${RELATION_TRENDS[3]}”为中点，向左越来越疏远、敌对，向右越来越投契、亲近：
-  ${RELATION_TRENDS.slice(0, 4).join(' ← ')} → ${RELATION_TRENDS.slice(4).join(' → ')}`;
+- trend describes the subject's attitude toward the other person. Choose one exact label, from most distant to closest: ${RELATION_TRENDS.join(' → ')}.
+- When the evidence supports the description in o but no specific label, omit trend.`;
 
 export const SUMMARY_FACT_UPDATE_RULES = `## factUpdates 规则
 ${FACT_CONTENT_RULES}
 
 ### 本次输出什么
 - factUpdates 只包含新对话中新出现或有变化的事实；没有变化时省略。
-- 新建或更新写 {s, p, o, isState, trend?}，isState 填布尔值。核心与普通的分类在首次记录时决定，之后更新同一 s+p 时沿用原分类。
-- 删除写 {s, p, retracted: true}。`;
+- Write s, p and the full current o. For a new fact, set isState to true or false. Updates to the same s+p retain the original classification.
+- To withdraw a fact, supply its s and p with retracted: true.`;
 
 const ALIAS_PURPOSE_RULE = '- 同一个角色在剧情里可能有多种写法：称号、昵称、缩写、其他语言的名字或译名。别名把这些写法指向同一个主名。';
 const ALIAS_EVIDENCE_RULE = '可以作为依据的有：明确揭示的身份、稳定使用的称号或昵称、只可能指这个人的缩写、同一名字在其他语言里的写法或译名。';
@@ -90,7 +91,6 @@ ${ALIAS_PURPOSE_RULE}
 - 当前对话和已有总结能确认两种名称是同一角色时输出。${ALIAS_EVIDENCE_RULE}
 ${ALIAS_IDENTITY_RULE}
 - to 是已有总结中稳定使用的主名，from 是其他写法，evidence 简短说明依据。
-- 例: {"to":"五条悟","from":["悟","Gojo Satoru"],"evidence":"当前中文称呼“悟”与既有日文名五条悟均指同一角色"}
 - 保存时，系统会把角色列表、事件参与者、事实的主体和关系对象、弧光的角色名统一改成主名；卡片正文和引语里的称呼保持原样。这里只给出映射。`;
 
 export function buildSummaryAssistantDocPrompt(summaryStyle) {

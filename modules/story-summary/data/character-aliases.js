@@ -36,18 +36,11 @@ function cleanEvidence(evidence) {
     return String(evidence || '').trim().slice(0, 120);
 }
 
-// The model-output format and its defensive parser share these template
-// values. A model occasionally echoes an example field verbatim; those words
-// describe the schema and must never become identity vocabulary.
-export const CHARACTER_ALIAS_OUTPUT_TEMPLATE = Object.freeze({
-    to: '既有总结中稳定使用的主名',
-    from: '称号/昵称/唯一缩写/不同语言或译名',
-    evidence: '简短的确认依据',
-});
-
+// Ignore echoed placeholders while saved user prompts can contain the old templates.
 const ALIAS_PLACEHOLDER_SNIPPETS = [
-    ...Object.values(CHARACTER_ALIAS_OUTPUT_TEMPLATE),
-    // Saved user prompts can still contain the former built-in template.
+    '既有总结中稳定使用的主名',
+    '称号/昵称/唯一缩写/不同语言或译名',
+    '简短的确认依据',
     '统一主名',
     '旧称呼',
     '当前批次里的短证据',
@@ -114,13 +107,14 @@ export function sanitizeCharacterAliasUpdates(updates) {
 
     const out = [];
     for (const item of updates) {
-        if (!isPlainObject(item)) continue;
+        if (!isPlainObject(item) || typeof item.to !== 'string' || typeof item.evidence !== 'string') continue;
         const to = cleanName(item.to);
         const evidence = cleanEvidence(item.evidence);
         if (isAliasPlaceholder(to) || isAliasPlaceholder(evidence)) continue;
         const fromList = Array.isArray(item.from) ? item.from : [item.from];
         const from = dedupeByKey(
             fromList
+                .filter(name => typeof name === 'string')
                 .map(cleanName)
                 .filter(Boolean)
                 .filter(name => !isAliasPlaceholder(name))
@@ -179,7 +173,7 @@ export function mergeCharacterAliasEdges(existingAliases, updates, floor) {
     };
 }
 
-export function canonicalizeIncrementalSummaryData(parsed, aliases) {
+export function canonicalizeIncrementalSummaryData(parsed, aliases, mergedFactIds) {
     if (!parsed || !normalizeCharacterAliases(aliases).length) return parsed;
 
     const resolver = buildAliasResolver(aliases);
@@ -205,6 +199,7 @@ export function canonicalizeIncrementalSummaryData(parsed, aliases) {
 
     for (const update of (parsed.factUpdates || [])) {
         if (!isPlainObject(update)) continue;
+        if (update.id) update.id = mergedFactIds?.get(update.id) ?? update.id;
         update.s = resolver.resolveName(update.s);
         update.p = canonicalizeRelationPredicate(update.p, resolver);
     }
@@ -394,10 +389,10 @@ function factLatestAt(fact) {
 
 function mergeFactsByCanonicalKey(facts, resolver) {
     const byKey = new Map();
-    const order = [];
+    const absorbed = [];
 
     for (const fact of facts || []) {
-        if (!isPlainObject(fact)) continue;
+        if (!isPlainObject(fact) || fact.retracted) continue;
         const s = resolver.resolveName(fact.s);
         const p = canonicalizeRelationPredicate(fact.p, resolver);
         if (!s || !p) continue;
@@ -407,13 +402,12 @@ function mergeFactsByCanonicalKey(facts, resolver) {
         const existing = byKey.get(key);
         if (!existing) {
             byKey.set(key, next);
-            order.push(key);
             continue;
         }
 
         const winner = factLatestAt(next) >= factLatestAt(existing) ? next : existing;
+        absorbed.push([winner === next ? existing.id : next.id, key]);
         byKey.set(key, {
-            ...existing,
             ...winner,
             s,
             p,
@@ -421,7 +415,9 @@ function mergeFactsByCanonicalKey(facts, resolver) {
         });
     }
 
-    return order.map(key => byKey.get(key));
+    // Several aliases can converge. Bind only IDs absorbed here, to the final survivor.
+    const mergedFactIds = new Map(absorbed.map(([id, key]) => [id, byKey.get(key).id]));
+    return { facts: [...byKey.values()], mergedFactIds };
 }
 
 function applyCanonicalization(json, resolver) {
@@ -453,13 +449,13 @@ function applyCanonicalization(json, resolver) {
     }
 
     const oldFacts = json.facts || [];
-    const newFacts = mergeFactsByCanonicalKey(json.facts || [], resolver);
+    const { facts: newFacts, mergedFactIds } = mergeFactsByCanonicalKey(oldFacts, resolver);
     if (!sameJson(oldFacts, newFacts)) {
         json.facts = newFacts;
         changed = true;
     }
 
-    return { changed };
+    return { changed, mergedFactIds };
 }
 
 export function applyCharacterAliasUpdates(json, updates, floor) {
@@ -474,11 +470,12 @@ export function applyCharacterAliasUpdates(json, updates, floor) {
 
     json.characterAliases = aliases;
     const resolver = buildAliasResolver(aliases);
-    applyCanonicalization(json, resolver);
+    const { mergedFactIds } = applyCanonicalization(json, resolver);
 
     return {
         json,
         aliasChanged: true,
+        mergedFactIds,
     };
 }
 

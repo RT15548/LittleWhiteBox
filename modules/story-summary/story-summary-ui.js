@@ -22,6 +22,7 @@ import { EVENT_MEMORY_ROLES } from './data/events.js';
 import { DEFAULT_SUMMARY_DELAY_FLOORS, normalizeSummaryDelayFloors } from './data/summary-delay.js';
 import { DEFAULT_RECALL_TIMEOUT_SEC, DEFAULT_RERANK_TIMEOUT_SEC, DEFAULT_QUERY_EMBEDDING_TIMEOUT_SEC, MAX_RECALL_TIMEOUT_SEC, normalizeRecallTimeoutSec, normalizeRerankTimeoutSec, normalizeQueryEmbeddingTimeoutSec } from './data/recall-settings.js';
 import { RELATION_TRENDS } from './data/fact-predicates.js';
+import { KEYWORD_WEIGHTS, DEFAULT_KEYWORD_WEIGHT } from './data/keywords.js';
 import { createMemoryMaintenancePage } from './maintenance/ui.js';
 import { MEMORY_COPY } from './maintenance/copy.js';
 import { MEMORY_CHAT_MESSAGES } from './maintenance/chat-contract.js';
@@ -297,7 +298,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     }
 
     const SECTION_META = {
-        keywords: { title: '编辑关键词', hint: '每行一个关键词，格式：关键词|权重（核心/重要/一般）' },
+        keywords: { title: '编辑关键词', hint: `每行一个关键词，格式：关键词|权重（${KEYWORD_WEIGHTS.join('/')}）` },
         events: { title: '编辑事件时间线', hint: '编辑时，每个事件要素都应完整' },
         characters: { title: '编辑人物关系', hint: '编辑时，每个要素都应完整' },
         aliases: { title: '编辑别名映射', hint: '别名与角色主名必须不同；确认依据可留空' }
@@ -2110,7 +2111,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         ta.classList.remove('hidden');
 
         if (section === 'keywords') {
-            ta.value = summaryData.keywords.map(k => `${k.text}|${k.weight || '一般'}`).join('\n');
+            ta.value = summaryData.keywords.map(k => `${k.text}|${k.weight || DEFAULT_KEYWORD_WEIGHT}`).join('\n');
         } else {
             ta.classList.add('hidden');
             es.classList.remove('hidden');
@@ -2143,7 +2144,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
             const oldMap = new Map(currentEditBaseline.map(k => [k.text, k]));
             parsed = ta.value.trim().split('\n').filter(l => l.trim()).map(line => {
                 const [text, weight] = line.split('|').map(s => s.trim());
-                return preserveAddedAt({ text: text || '', weight: weight || '一般' }, oldMap.get(text));
+                return preserveAddedAt({ text: text || '', weight: weight || DEFAULT_KEYWORD_WEIGHT }, oldMap.get(text));
             });
         } else if (section === 'events') {
             const oldMap = new Map(currentEditBaseline.map(e => [e.id, e]));
