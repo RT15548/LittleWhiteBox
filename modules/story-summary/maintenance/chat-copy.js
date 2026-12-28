@@ -71,11 +71,11 @@ export const MEMORY_CHAT_COPY = Object.freeze({
 活动的范围限定在一段连续剧情内。不同时间分别开展的捕捞、采集和狩猎，各自是独立的活动，不归纳为「荒岛求生」这类长期主题。
 整理目标是将全部卡片减少到整理前总数的三分之一以内。充分归并能够共同构成一项完整活动的相邻卡片。如果剧情本身包含大量独立活动，可以保留超过目标数量的卡片。`),
     ],
-    lifetime: '关闭窗口不丢对话；切换或重新加载聊天后清空。已保存的记忆修改不受影响。',
+    lifetime: '关闭窗口不丢对话；切换聊天或刷新网页后清空。已保存的记忆修改不受影响。',
     loading: '正在读取当前状态…', unavailable: '当前聊天尚未就绪。', latest: '回到最新 ↓',
     older: '更早的对话', newer: '较新的对话', historyPage: (from, to, total) => `${from}–${to} / ${total} 轮`,
     busy: '助手正在处理上一条消息，请等待完成或先停止。',
-    queue: '等待当前自动维护结束', waiting: '等待上一轮停止', takeover: '停止自动维护，立即处理此消息',
+    queue: '自动维护结束后将处理这条消息', waiting: '等待上一轮结束',
     automatic: '自动维护正在运行', automaticQueued: '自动维护等待中',
     phases: MEMORY_COPY.actions,
     statuses: { queued: '等待处理', running: '正在处理', completed: '已回复', failed: '本轮未完成', cancelled: '已停止', unconfirmed: '保存结果尚未确认', ...MEMORY_RESULT_COPY },

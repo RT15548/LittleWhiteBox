@@ -5,7 +5,7 @@ import { CARD_ROOT } from '../../card-workspace/paths.js';
 import { workspaceImageReferences } from '../shared/workspace-state.js';
 import { BACKUP_COPY as C } from './copy.js';
 import { BACKUP_MAX_BYTES } from './limits.js';
-import { validPlanSteps } from '../shared/plan-contract.js';
+import { planIssue, validPlanSteps } from '../shared/plan-contract.js';
 
 const FORMAT = 'littlewhitebox-assistant-backup';
 const VERSION = 1;
@@ -37,10 +37,15 @@ function validate(data) {
         if (checkpoint.plan !== undefined) {
             const plan = checkpoint.plan;
             requireValid(record(plan) && validPlanSteps(plan.steps) && plan.steps.length > 0
+                && (plan.goal === undefined || !planIssue(plan))
                 && (plan.throughUser === undefined || plan.throughUser === true)
                 && (plan.inHistory === undefined || plan.inHistory === true));
         }
         if (checkpoint.turnStart?.planSteps !== undefined) requireValid(validPlanSteps(checkpoint.turnStart.planSteps));
+        if (checkpoint.turnStart?.plan !== undefined) {
+            const prior = checkpoint.turnStart.plan;
+            requireValid(record(prior) && (prior.goal === undefined ? validPlanSteps(prior.steps) : !planIssue(prior)));
+        }
     }
     const ids = new Set();
     for (const p of data.plans) {

@@ -1,9 +1,9 @@
 import { EVENT_MEMORY_ROLES, normalizeEventStringArray } from '../data/events.js';
 import { calcAtomQuality } from '../vector/llm/atom-quality.js';
-import { RELATION_TRENDS, factKey } from '../data/fact-predicates.js';
+import { RELATION_TRENDS, factKeyConflicts } from '../data/fact-predicates.js';
 import { normalizeCharacterAliases, collectAliasGraphIssues } from '../data/character-aliases.js';
 import { MemoryMaintenanceError, requireMemory } from './errors.js';
-import { compareCards, eventSourceRange } from './records.js';
+import { compareCards, eventSourceRange, maintenanceContent, restoreRecord } from './records.js';
 
 export const MEMORY_COLLECTIONS = Object.freeze(['events', 'facts', 'characters', 'arcs', 'keywords', 'characterAliases', 'anchors']);
 // Maintenance withdraws a fact by deleting it; retraction is a generation protocol.
@@ -25,6 +25,9 @@ export function sameMemory(a, b) {
     if (Array.isArray(a)) return a.length === b.length && a.every((item, index) => sameMemory(item, b[index]));
     const keys = Object.keys(a);
     return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameMemory(a[key], b[key]));
+}
+export function sameRecord(collection, a, b) {
+    return a === b || sameMemory(maintenanceContent(collection, a), maintenanceContent(collection, b));
 }
 const text = value => typeof value === 'string' && !!value.trim();
 const texts = value => Array.isArray(value) && value.every(text);
@@ -57,22 +60,6 @@ export function* iterateMemoryRecords(memory, collections = MEMORY_COLLECTIONS) 
     for (const collection of collections) for (const value of memoryItems(memory, collection)) {
         if (collection === 'facts' && value?.retracted === true) continue;
         yield { collection, key: memoryKey(collection, value), value };
-    }
-}
-
-export function memoryRecords(memory) {
-    return Array.from(iterateMemoryRecords(memory), record => ({ ...record, value: structuredClone(record.value) }));
-}
-
-/** Update only observed or confirmed records; unrelated baselines stay untouched. */
-export function replaceMemoryRecords(memory, records) {
-    for (const { collection, key, value } of records) {
-        const items = memoryItems(memory, collection);
-        const index = items.findIndex(item => memoryKey(collection, item) === key);
-        if (value == null) { if (index >= 0) items.splice(index, 1); }
-        else if (index >= 0) items[index] = structuredClone(value);
-        else items.push(structuredClone(value));
-        setItems(memory, collection, items);
     }
 }
 
@@ -137,6 +124,8 @@ function collectReferenceErrors(previous, events) {
         const reject = expected => {
             const error = new MemoryMaintenanceError('invalid_reference', '', `events[${index}].causedBy`);
             error.expected = { key: event.id, ...expected };
+            error.affected = [event.id, ...(expected.cycle || []), ...(expected.missing ? [expected.missing] : [])]
+                .map(key => ({ collection: 'events', key }));
             errors.push(error);
         };
         // Deleting a target can break even an unchanged list of causes.
@@ -263,24 +252,17 @@ function applyMemoryEdit(memory, command, cutoff) {
 // Facts have a persistent ID for undo, and a business key used by generation.
 // Check the final list so correcting ownership and removing a duplicate can be
 // one atomic request, in either order.
-function collectFactKeyErrors(memory, commands) {
-    const byKey = new Map();
-    const errors = [];
-    for (const fact of memory.json.facts || []) {
-        if (fact.retracted) continue;
-        const key = factKey(fact), previous = byKey.get(key);
-        if (previous) {
-            const index = commands.map(command => command.collection === 'facts'
-                && [previous.id, fact.id].includes(command.key)).lastIndexOf(true);
-            const patch = commands[index]?.patch || {};
-            const field = Object.hasOwn(patch, 's') ? 'patch.s' : Object.hasOwn(patch, 'p') ? 'patch.p' : 'patch';
-            const error = new MemoryMaintenanceError('fact_conflict', JSON.stringify({ keys: [previous.id, fact.id], s: fact.s, p: fact.p }), field);
-            if (index >= 0) error.entry = `edits[${index}]`;
-            errors.push(error);
-        }
-        byKey.set(key, fact);
-    }
-    return errors;
+function collectFactKeyErrors(before, after, commands) {
+    return factKeyConflicts(before, after).map(([previous, fact]) => {
+        const index = commands.map(command => command.collection === 'facts'
+            && [previous.id, fact.id].includes(command.key)).lastIndexOf(true);
+        const patch = commands[index]?.patch || {};
+        const field = Object.hasOwn(patch, 's') ? 'patch.s' : Object.hasOwn(patch, 'p') ? 'patch.p' : 'patch';
+        const error = new MemoryMaintenanceError('fact_conflict', JSON.stringify({ keys: [previous.id, fact.id], s: fact.s, p: fact.p }), field);
+        error.affected = [previous, fact].map(item => ({ collection: 'facts', key: item.id }));
+        if (index >= 0) error.entry = `edits[${index}]`;
+        return error;
+    });
 }
 
 export function editMemoryBatch(memory, commands, cutoff) {
@@ -295,6 +277,7 @@ export function editMemoryBatch(memory, commands, cutoff) {
         } catch (error) {
             if (error instanceof MemoryMaintenanceError) {
                 error.entry = `edits[${index}]`;
+                error.affected = [command];
                 error.field ||= error.code === 'source_boundary' || error.code === 'source_marker_missing' ? 'patch.summary'
                     : error.code === 'invalid_reference' ? 'patch.causedBy' : error.code === 'record_missing' ? 'key' : 'patch';
             }
@@ -311,10 +294,13 @@ export function editMemoryBatch(memory, commands, cutoff) {
         for (const issue of collectAliasGraphIssues(draft.json.characterAliases || [])) {
             const error = new MemoryMaintenanceError('invalid_alias', '', `characterAliases[${issue.index}]`);
             error.expected = issue;
+            error.affected = (issue.names || [issue.from]).map(key => ({ collection: 'characterAliases', key }));
             errors.push(error);
         }
     }
-    if (commands.some(command => command.collection === 'facts')) errors.push(...collectFactKeyErrors(draft, commands));
+    if (commands.some(command => command.collection === 'facts')) {
+        errors.push(...collectFactKeyErrors(memory.json.facts || [], draft.json.facts || [], commands));
+    }
     if (errors.length) throw MemoryMaintenanceError.batch(errors);
     return { memory: draft, results };
 }
@@ -345,15 +331,15 @@ export function restoreMaintenance(memory, receipts) {
             for (const change of activeMaintenanceChanges([operation])) {
                 const items = memoryItems(draft, change.collection);
                 const found = items.find(item => memoryKey(change.collection, item) === change.key) ?? null;
-                requireMemory(sameMemory(found, change.after), 'conflict');
+                requireMemory(sameRecord(change.collection, found, change.after), 'conflict');
                 if (!groups.has(change.collection)) groups.set(change.collection, []);
-                groups.get(change.collection).push(change);
+                groups.get(change.collection).push({ ...change, found });
             }
             for (const [collection, changes] of groups) {
                 const keys = new Set(changes.map(change => change.key));
                 const restored = memoryItems(draft, collection).filter(item => !keys.has(memoryKey(collection, item)));
                 for (const change of changes.filter(change => change.before !== null).sort((a, b) => a.index - b.index)) {
-                    restored.splice(change.index, 0, structuredClone(change.before));
+                    restored.splice(change.index, 0, restoreRecord(collection, change.before, change.found));
                 }
                 setItems(draft, collection, restored);
             }

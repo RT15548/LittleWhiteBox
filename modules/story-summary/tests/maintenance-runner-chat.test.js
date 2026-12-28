@@ -16,6 +16,7 @@ import { summaryResult, summarySource } from '../../agent-core/tests/helpers/sum
 const config = { provider: 'openai', model: 'offline-test', maxTokens: 1000 };
 const countTokens = async () => ({ tokens: 100, source: 'test-counter' });
 const call = (id, name, args) => ({ id, name, arguments: JSON.stringify(args) });
+const complete = (from = 1, to = 24) => call(`done-${from}-${to}`, 'CompleteMaintenance', { from, to });
 const edit = (id = 'write', key = 'f-1') => call(id, 'EditMemory', { edits: [
     { kind: 'edit', collection: 'facts', key, patch: { o: '尚未查证' } },
 ] });
@@ -30,7 +31,7 @@ function harness() {
         return next;
     } };
     const finish = async payload => { finishes.push(payload); return commitMemorySession(payload.session, payload, ports); };
-    return { current, session: createMemorySession(current), commits, finishes,
+    return { current, session: createMemorySession(current), ports, commits, finishes,
         options: { config, countTokens, readCurrent: async () => current, onFinish: finish } };
 }
 function assertPaired(messages) {
@@ -88,6 +89,9 @@ test('chat graph action awaits confirmation and is unavailable to automatic main
             adapter: { chat: async request => {
                 assert.equal(request.tools.some(t => t.function.name === name), mode === 'chat');
                 assert.equal(request.tools.some(t => t.function.name === 'EditMemory'), hasBoundary);
+                if (mode === 'auto' && !requested) {
+                    requested = true; return { toolCalls: [complete()] };
+                }
                 if (mode === 'chat' && !requested) {
                     requested = true; return { toolCalls: [call('graph', name, { names: ['守卫'], visible: false })] };
                 }
@@ -230,10 +234,191 @@ test('automatic entry is independent even if manual history and a question are s
         adapter: { chat: async request => { requests.push({ ...request, messages: structuredClone(request.messages) }); return { text: 'No completion was declared.' }; } },
     });
     assert.equal(result.mode, 'auto');
-    assert.equal(result.status, 'partial');
+    assert.equal(result.status, 'failed');
+    assert.equal(result.code, 'maintenance_stalled');
+    assert.equal(requests.length, 3);
+    assert.deepEqual(result.ranges.completed, []);
+    assert.equal(h.current.store.summaryHistory[0].maintenance.at(-1).outcome.code, result.code);
     assert.equal(JSON.parse(requests[0].messages[0].content).memory !== undefined, true);
     assert.equal(requests[0].messages.length, 1);
     assert.equal(h.finishes.length, 1);
+});
+
+// An early answer cannot lose the assignment or replay edits (cost: lost work
+// and extra model calls). Both delivery protocols must stay in one run.
+test('automatic maintenance resumes the same draft across text and tool endings', async () => {
+    const h = harness(), frames = [], replies = [];
+    let attempt = 0;
+    const finish = id => call(id, 'deliver_response', { body: id });
+    const result = await runMemoryAgent(h.session, { ...h.options, config: { ...config, provider: 'openai-compatible' },
+        onProgress: frame => frames.push(frame), onStream: frame => replies.push(frame.text),
+        adapter: { supportsSessionToolLoop: true, chat: async request => {
+            assert.equal(h.commits.length, 0);
+            if (++attempt === 1) return { toolCalls: [edit()] };
+            if (attempt === 2) return { text: 'early' };
+            if (attempt === 3) {
+                assert.equal(request.toolResponses, undefined);
+                assert.equal(request.messages.at(-1).memoryResponseRepair, true);
+                return { toolCalls: [finish('early-tool'), complete(1, 7)] };
+            }
+            const rejected = request.toolResponses.find(item => item.id === 'early-tool');
+            assert.equal(rejected.response.code, 'maintenance_incomplete');
+            assert.equal(h.session.stagedCount, 1);
+            assert.deepEqual(h.session.task({ includeStaged: true }).pending, [{ from: 8, to: 24 }]);
+            return { toolCalls: [complete(8, 24), finish('accepted')] };
+        } },
+    });
+    assert.equal(attempt, 4);
+    assert.equal(result.status, 'completed');
+    assert.deepEqual(replies, ['accepted']);
+    assert.equal(h.commits.length, 1);
+    assert.equal(result.saved, 1);
+    assert.deepEqual(result.ranges.pending, []);
+    assert.ok(frames.every(frame => frame.runId === result.runId));
+    assert.ok(frames.some(frame => frame.registered?.[0]?.to === 7));
+    assertPaired(result.messages);
+});
+
+test('duplicate and rejected declarations cannot extend the paid reminder budget', async () => {
+    const h = harness();
+    let attempt = 0;
+    const result = await runMemoryAgent(h.session, { ...h.options, config: { ...config, provider: 'openai-compatible' },
+        adapter: { chat: async () => {
+            attempt++;
+            return { toolCalls: [call('stage-' + attempt, 'CompleteMaintenance', { from: 1, to: attempt === 2 ? 25 : 8 }),
+                call('reply-' + attempt, 'deliver_response', { body: 'early' })] };
+        } },
+    });
+    assert.equal(result.code, 'maintenance_stalled');
+    assert.equal(attempt, 3);
+    assert.equal(h.commits.length, 1);
+    assert.deepEqual(result.ranges.pending, [{ from: 9, to: 24 }]);
+    assertPaired(result.messages);
+});
+
+for (const turns of [2, 6]) test(`a player edit adds no request or save (budget: ${turns})`, async () => {
+    const h = harness();
+    let requests = 0;
+    const result = await runMemoryAgent(h.session, { ...h.options, limits: { turns },
+        adapter: { chat: async () => {
+            requests++;
+            if (requests === 1) return { toolCalls: [edit('keep', 'f-2'), call('card', 'EditMemory', { edits: [
+                { kind: 'edit', collection: 'events', key: 'evt-4', patch: { title: '旧提案' } },
+            ] }), complete()] };
+            if (requests === 2) {
+                h.current.json.events[3] = { ...h.current.json.events[3], title: '玩家改的标题' };
+                return { text: 'done' };
+            }
+            throw Object.assign(new Error('offline'), { status: 401 });
+        } },
+    });
+    assert.equal(requests, 2);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.saved, 2);
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.current.json.events[3].title, '旧提案');
+    assert.equal(h.current.json.facts[1].o, '尚未查证');
+    assert.deepEqual(result.ranges.pending, []);
+});
+
+// A late extraction is not a reason to pay for a reminder or to record a
+// failed review. It must remain visible to the next assignment.
+test('new anchors do not cause extra model turns or lost gaps', async () => {
+    const h = harness();
+    let requests = 0;
+    const result = await runMemoryAgent(h.session, { ...h.options,
+        adapter: { chat: async () => {
+            if (++requests === 1) {
+                h.current.atoms.push({ ...h.current.atoms[0], floor: 9, atomId: 'later' });
+                return { toolCalls: [edit(), complete()] };
+            }
+            return { text: 'done' };
+        } },
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(requests, 2);
+    assert.equal(h.commits.length, 1);
+    assert.equal(result.saved, 1);
+    assert.deepEqual(createMemorySession(h.current).task().pending, [{ from: 10, to: 10 }]);
+});
+
+test('a replaced reply reopens only the source floor used by the automatic review', async () => {
+    const h = harness();
+    let attempt = 0;
+    const result = await runMemoryAgent(h.session, { ...h.options,
+        adapter: { chat: async request => {
+            attempt++;
+            if (attempt === 1) return { toolCalls: [call('reference', 'ReadSource', { floor: 2 })] };
+            if (attempt === 2) return { toolCalls: [complete()] };
+            if (attempt === 3) {
+                h.current.chat[1].mes = '另一条回复';
+                h.current.chat[3].mes = '未读取的楼层';
+                return { text: 'early' };
+            }
+            if (attempt === 4) {
+                assert.deepEqual(h.session.task({ includeStaged: true }).pending, [{ from: 2, to: 2 }]);
+                return { toolCalls: [call('refresh', 'ReadSource', { floor: 2 })] };
+            }
+            if (attempt === 5) {
+                assert.equal(JSON.parse(request.messages.at(-1).content).items[0].text, h.current.chat[1].mes);
+                return { toolCalls: [complete(2, 2)] };
+            }
+            return { text: 'done' };
+        } },
+    });
+    assert.equal(result.status, 'completed');
+    assert.equal(attempt, 6);
+    assert.equal(h.commits.length, 1);
+    assert.deepEqual(result.ranges.pending, []);
+});
+
+// A changed reply must not publish an obsolete proposal or erase an unrelated
+// card, including changes first detected during the last write validation.
+for (const when of ['tool', 'validation', 'last-call']) test(`changed evidence before ${when} retains only independent work until reread`, async () => {
+    const h = harness(), original = h.current.json.facts[0].o, seen = [];
+    const commit = h.ports.commit;
+    h.ports.commit = async (next, previous, impact, validate) => {
+        if (when !== 'tool') h.current.chat[1].mes = '新版说明';
+        validate();
+        return commit(next, previous, impact, validate);
+    };
+    let turn = 0;
+    const result = await runMemoryAgent(h.session, { ...h.options, limits: { turns: when === 'last-call' ? 3 : 7 },
+        onCall: ({ tools }) => seen.push(...tools),
+        adapter: { chat: async request => {
+            turn++;
+            if (turn === 1) return { toolCalls: [call('old', 'ReadSource', { floor: 2 })] };
+            if (turn === 2) return { toolCalls: [edit(), call('card', 'EditMemory', { edits: [
+                { kind: 'edit', collection: 'events', key: 'evt-3', patch: { title: '船票争执' } },
+            ] }), complete()] };
+            if (turn === 3 && when !== 'tool') return { text: 'done' };
+            if (turn === (when === 'tool' ? 3 : 4)) {
+                h.current.chat[1].mes = '新版说明';
+                return { toolCalls: [call('new', 'ReadSource', { floor: 2 }), complete(2, 2)] };
+            }
+            if (turn === (when === 'tool' ? 4 : 5)) {
+                assert.equal(JSON.parse(request.messages.at(-2).content).items[0].text, '新版说明');
+                assert.deepEqual(h.session.task({ includeStaged: true }).pending, [{ from: 2, to: 2 }]);
+                assert.equal(h.session.stagedCount, 1);
+                return { toolCalls: [call('correct', 'EditMemory', { edits: [
+                    { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: '复查后的原因' } },
+                ] }), complete(2, 2)] };
+            }
+            return { text: 'done' };
+        } },
+    });
+    assert.equal(h.commits.length, 1);
+    assert.equal(h.current.json.events[2].title, '船票争执');
+    if (when === 'last-call') {
+        assert.equal(h.current.json.facts[0].o, original);
+        assert.deepEqual(result.ranges.pending, [{ from: 2, to: 2 }]);
+        assert.equal(result.code, 'source_updated');
+    } else {
+        assert.equal(seen.find(item => item.name === 'CompleteMaintenance' && item.response.code)?.response.code, 'source_updated');
+        assert.equal(result.status, 'completed');
+        assert.equal(h.current.json.facts[0].o, '复查后的原因');
+        assert.deepEqual(result.ranges.pending, []);
+    }
 });
 
 for (const invalid of [
@@ -568,7 +753,7 @@ for (const mode of ['auto', 'chat']) test(`save recovery expires after confirmat
             requests.push({ ...request, messages: structuredClone(request.messages), tools: [...request.tools] });
             assert.ok(countedPrompts.includes(request.systemPrompt));
             const attempt = requests.length;
-            if (attempt === 1) return { toolCalls: [edit()] };
+            if (attempt === 1) return { toolCalls: [edit(), ...(mode === 'auto' ? [complete()] : [])] };
             if (attempt === 2 || attempt === 3) return { toolCalls: [call(`read-${attempt}`, 'ReadMemory', { collection: 'facts', key: 'f-1' })] };
             if (attempt === 5) {
                 assert.equal(JSON.parse(request.systemPrompt.split('\n').at(-1)).saveState.state, 'unknown');

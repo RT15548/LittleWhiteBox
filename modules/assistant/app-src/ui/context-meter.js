@@ -24,25 +24,30 @@ export function contextMeterMarkup() {
     </details>`;
 }
 
+function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+}
+
 export function renderContextMeter(root, state, { summaryTriggerTokens }) {
     const meter = root.querySelector('#xb-assistant-context-meter');
     const { budgetTokens, usedTokens, source } = state.contextStats;
     const percent = budgetTokens > 0 ? Math.min(100, Math.max(0, usedTokens / budgetTokens * 100)) : 100;
-    meter.style.setProperty('--context-fill', `${percent}`);
+    if (meter.style.getPropertyValue('--context-fill') !== String(percent)) meter.style.setProperty('--context-fill', String(percent));
     meter.classList.toggle('is-warning', usedTokens >= budgetTokens || (summaryTriggerTokens !== null && usedTokens > summaryTriggerTokens));
     const usage = C.contextUsage(formatTokenCount(usedTokens), formatTokenCount(budgetTokens), source !== 'reported');
-    meter.setAttribute('aria-label', `${C.context}：${usage}`);
-    root.querySelector('#xb-assistant-context-total').textContent = usage;
+    const label = `${C.context}：${usage}`;
+    if (meter.getAttribute('aria-label') !== label) meter.setAttribute('aria-label', label);
+    setText(root.querySelector('#xb-assistant-context-total'), usage);
     const table = root.querySelector('.xb-assistant-model-usage');
     const cache = formatCacheUsage(state.modelUsage?.total);
-    table.hidden = !cache;
+    if (table.hidden !== !cache) table.hidden = !cache;
     if (cache) {
         const cells = table.tBodies[0].rows[0].cells;
-        cells[1].textContent = cache.counts;
-        cells[2].textContent = cache.rate;
+        setText(cells[1], cache.counts);
+        setText(cells[2], cache.rate);
     }
-    root.querySelector('#xb-assistant-context-policy').textContent = summaryTriggerTokens === null
-        ? C.autoCompactionOff : C.contextPolicy(formatTokenCount(summaryTriggerTokens));
+    setText(root.querySelector('#xb-assistant-context-policy'), summaryTriggerTokens === null
+        ? C.autoCompactionOff : C.contextPolicy(formatTokenCount(summaryTriggerTokens)));
 }
 
 export function bindContextMeter(root) {

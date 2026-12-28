@@ -5,7 +5,7 @@ export const WEB_PROVIDERS = Object.freeze([
     { id: 'exa', label: 'Exa', baseUrl: 'https://api.exa.ai' },
 ]);
 export const DEFAULT_WEB_PROVIDER = 'tavily';
-export const WEB_SETTINGS_COPY = Object.freeze({ provider: '联网渠道（全局）', key: 'API Key', show: '显示',
+export const WEB_SETTINGS_COPY = Object.freeze({ title: '联网服务', provider: '联网渠道（全局）', key: 'API Key',
     exaBackend: `Exa 官方接口需安装并启用 ${SERVER_PLUGIN_ID}。` });
 
 export function normalizeWebProvider(value) {

@@ -158,7 +158,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
     onStatus?.(`正在总结 ${slice.range}（${slice.count}楼新内容）...`);
 
     const existingSummary = formatExistingSummaryForAI(store);
-    const existingFacts = getFacts();
+    const existingFacts = structuredClone(getFacts(store));
     const existingEvents = (store?.json?.events || []).map(({ id }) => ({ id }));
     const existingEventCount = existingEvents.length;
     const initialReceipts = new Set((store?.summaryHistory || []).flatMap(batch => batch.maintenance || []).map(receipt => receipt.id));
@@ -225,7 +225,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
     let parsed;
     try {
         parsed = prepareSummaryResult(decoded, {
-            existingEvents,
+            existingEvents, existingFacts,
             // Source markers are one-based; endMesId is zero-based.
             startFloor: slice.endMesId - slice.count + 2,
             endFloor: slice.endMesId + 1,
@@ -239,23 +239,23 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
     }
 
     onProgress?.({ stage: 'merge' });
-    const previous = readSummaryMemory();
-    const maintenance = (previous.storySummary.summaryHistory || []).flatMap(batch => batch.maintenance || [])
-        .filter(receipt => !initialReceipts.has(receipt.id)).flatMap(receipt => receipt.operations);
-    parsed.events = rebaseGeneratedEvents(parsed.events, previous.storySummary.json?.events || [], maintenance);
-    // Append to the latest published memory. Incoming facts/arcs take precedence;
-    // untouched maintenance edits and their receipts remain in the same snapshot.
-    const mergeResult = mergeNewData(previous.storySummary.json || {}, parsed, slice.endMesId, { returnMeta: true });
-    const merged = mergeResult.json;
-    const next = structuredClone(previous);
-    next.storySummary.lastSummarizedMesId = slice.endMesId;
-    next.storySummary.json = merged;
-    delete next.storySummary.pendingImportBoundary;
-    next.storySummary.updatedAt = Date.now();
-    addSummarySnapshot(next.storySummary, lastSummarized, slice.endMesId, mergeResult.undo, memoryPolicy(filterRules));
-
-    onProgress?.({ stage: 'saving' });
+    let mergeResult;
     try {
+        const previous = readSummaryMemory();
+        const maintenance = (previous.storySummary.summaryHistory || []).flatMap(batch => batch.maintenance || [])
+            .filter(receipt => !initialReceipts.has(receipt.id)).flatMap(receipt => receipt.operations);
+        const next = structuredClone(previous);
+        const draft = next.storySummary;
+        // Allocate IDs, resolve links and build the inverse against one published base.
+        parsed.events = rebaseGeneratedEvents(parsed.events, draft.json?.events || [], maintenance, draft);
+        mergeResult = mergeNewData(draft.json || {}, parsed, slice.endMesId, { returnMeta: true, store: draft });
+        draft.lastSummarizedMesId = slice.endMesId;
+        draft.json = mergeResult.json;
+        delete draft.pendingImportBoundary;
+        draft.updatedAt = Date.now();
+        addSummarySnapshot(draft, lastSummarized, slice.endMesId, mergeResult.undo, memoryPolicy(filterRules));
+
+        onProgress?.({ stage: 'saving' });
         await commitSummaryMemory(targetChatId, next, { previous, validate: () => {
             const latest = buildIncrementalSlice(slice.endMesId, lastSummarized, maxPerRun, delayFloors, filterRules, slice.sourceFloors);
             if (isSummaryRunInactive(signal, targetChatId, targetIdentity) || latest.endMesId !== slice.endMesId || latest.text !== slice.text) {
@@ -263,7 +263,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
             }
         } });
     } catch (error) {
-        xbLog.error(MODULE_ID, '总结持久化失败', error);
+        xbLog.error(MODULE_ID, '总结合并或保存失败', error);
         onError?.(memorySaveError(error));
         return { success: false, error };
     }
@@ -278,6 +278,7 @@ export async function runSummaryGeneration(mesId, config, callbacks = {}, runtim
         xbLog.info(MODULE_ID, `Facts 更新: ${parsed.factUpdates.length} 条`);
     }
 
+    const merged = mergeResult.json;
     const newEventIds = (parsed.events || []).map(e => e.id);
     const result = {
         success: true,

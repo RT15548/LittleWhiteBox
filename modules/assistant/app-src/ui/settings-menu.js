@@ -7,13 +7,13 @@ export function bindSettingsMenu(root) {
     const entry = root.querySelector('#xb-assistant-settings-entry');
     const menu = entry.querySelector('#xb-assistant-settings-menu');
     const trigger = entry.querySelector('#xb-assistant-settings-toggle');
-    const home = menu.querySelector('[data-settings-home]');
-    const close = home.querySelector('#xb-assistant-settings-close');
+    const home = menu.querySelectorAll('[data-settings-home]');
+    const close = menu.querySelector('#xb-assistant-settings-close');
     const pages = [];
     let active;
     function show(page) {
         active = page;
-        home.hidden = !!page;
+        for (const element of home) element.hidden = !!page;
         for (const item of pages) {
             const current = item === page;
             item.entry.hidden = !!page && !current;

@@ -148,7 +148,6 @@ export function mergeCharacterAliasEdges(existingAliases, updates, floor) {
     }
 
     const accepted = [];
-    const conflicts = [];
     const currentAliases = () => order.map(key => byFrom.get(key)).filter(Boolean);
     for (const update of sanitizeCharacterAliasUpdates(updates)) {
         for (const rawFrom of update.from) {
@@ -160,18 +159,7 @@ export function mergeCharacterAliasEdges(existingAliases, updates, floor) {
             if (!fromKey || !toKey || fromKey === toKey) continue;
 
             const existing = byFrom.get(fromKey);
-            if (existing) {
-                const existingToKey = resolver.resolveKey(existing.to);
-                if (existingToKey === toKey) continue;
-                conflicts.push({
-                    from,
-                    existingTo: resolver.resolveName(existing.to) || existing.to,
-                    rejectedTo: to,
-                    evidence: update.evidence,
-                    _addedAt: floor,
-                });
-                continue;
-            }
+            if (existing && resolver.resolveKey(existing.to) === toKey && existing.evidence === update.evidence) continue;
 
             const next = {
                 from,
@@ -188,7 +176,6 @@ export function mergeCharacterAliasEdges(existingAliases, updates, floor) {
     return {
         aliases: order.map(key => byFrom.get(key)).filter(Boolean),
         accepted,
-        conflicts,
     };
 }
 

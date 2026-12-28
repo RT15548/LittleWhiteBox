@@ -1,99 +1,133 @@
 import { ACTIVITY_COPY as C } from './activity-copy.js';
+import { updateChromeIcon } from './chrome-icons.js';
+import { createActivityDisclosure } from './activity-disclosure.js';
+import { historicalPlan } from './task-plan-strip.js';
+import { recordedPlan } from '../state/task-plan.js';
+
+const ICONS = {
+    queued: 'circle', preparing: 'renew', running: 'renew', approval: 'shield',
+    succeeded: 'check', failed: 'warning', partial: 'warning', skipped: 'skipped',
+    stopped: 'stop', 'not-executed': 'skipped', unconfirmed: 'unknown',
+};
 
 export function createToolProcess({ project, renderText, renderThoughts }) {
     const node = document.createElement('section');
     node.className = 'xb-assistant-process';
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.className = 'xb-assistant-process-toggle';
-    const body = document.createElement('div');
-    body.className = 'xb-assistant-process-body';
-    node.append(toggle, body);
-    let opened = null, live = false, source = [], mounted = new Map();
+    const { icon, label, body, panel, expanded } = createActivityDisclosure(node, 'process', open => {
+        if (open) refresh();
+        else if (!panel.getAnimations?.().length) releaseRows();
+    });
+    updateChromeIcon(icon, 'history');
+    const actions = document.createElement('div');
+    actions.className = 'xb-assistant-operation-actions';
+    actions.hidden = true;
+    node.append(actions);
+    const buttons = new Map();
+    let source = [], mounted = new Map();
+
+    function releaseRows() {
+        if (expanded()) return;
+        body.replaceChildren();
+        mounted.clear();
+    }
+    panel.addEventListener('transitionend', releaseRows);
+    panel.addEventListener('transitioncancel', releaseRows);
+
+    function updateActions(next) {
+        for (const [id, button] of buttons) {
+            if (next.has(id)) continue;
+            button.remove();
+            buttons.delete(id);
+        }
+        for (const [id, action] of next) {
+            let button = buttons.get(id);
+            if (!button) {
+                button = document.createElement('button');
+                button.type = 'button';
+                button.onclick = () => { void action.run(); };
+                actions.append(button);
+                buttons.set(id, button);
+            }
+            if (button.textContent !== action.label) button.textContent = action.label;
+            if (button.disabled !== !!action.disabled) button.disabled = !!action.disabled;
+        }
+        if (actions.hidden !== !next.size) actions.hidden = !next.size;
+    }
+
+    function createRow(row) {
+        const element = document.createElement('div');
+        if (row.type === 'text') {
+            element.className = 'xb-assistant-process-text xb-assistant-markdown';
+            return { element };
+        }
+        element.className = 'xb-assistant-operation';
+        const dot = document.createElement('span');
+        const title = document.createElement('div');
+        const status = document.createElement('span');
+        const note = document.createElement('small');
+        dot.className = 'xb-assistant-operation-dot';
+        title.className = 'xb-assistant-operation-label';
+        status.className = 'xb-assistant-operation-status';
+        note.className = 'xb-assistant-operation-note';
+        element.append(dot, title, status, note);
+        return { element, dot, title, status, note };
+    }
 
     function updateRows(rows) {
         const next = new Map();
-        rows.forEach((row, index) => {
+        for (const row of rows) {
             const thoughts = row.type === 'thoughts' ? renderThoughts(row.message) : null;
             const key = thoughts ?? row.key;
-            let view = mounted.get(key);
-            if (!view) {
-                const element = thoughts ?? document.createElement('div');
-                view = { element };
-                if (row.type === 'text') {
-                    element.className = 'xb-assistant-process-text xb-assistant-markdown';
-                } else if (row.type === 'tool') {
-                    element.className = 'xb-assistant-operation';
-                    const dot = document.createElement('i'), label = document.createElement('span');
-                    const note = document.createElement('small');
-                    const actions = document.createElement('div');
-                    actions.className = 'xb-assistant-operation-actions';
-                    dot.className = 'xb-assistant-operation-dot';
-                    dot.setAttribute('role', 'img');
-                    label.className = 'xb-assistant-operation-label';
-                    note.className = 'xb-assistant-operation-note';
-                    element.append(dot, label, note, actions);
-                    view = { element, dot, label, note, actions, buttons: new Map() };
+            const view = mounted.get(key) ?? (thoughts ? { element: thoughts } : createRow(row));
+            if (row.type === 'text' && (view.text !== row.text || view.streaming !== !!row.key.streaming)) {
+                // A growing preamble should not reparse Markdown or replace a selected text node.
+                if (!row.key.streaming) view.element.replaceChildren(renderText(row.text));
+                else if (view.streaming && row.text.startsWith(view.text)) {
+                    view.element.firstChild.appendData(row.text.slice(view.text.length));
+                } else view.element.textContent = row.text;
+                view.text = row.text;
+                view.streaming = !!row.key.streaming;
+            } else if (row.type === 'tool' && (!view.received || view.saved !== row.receipt?.content)) {
+                view.received = !!row.receipt;
+                view.saved = row.receipt?.content;
+                if (!mounted.has(key) && mounted.size) view.element.classList.add('is-new');
+                const plan = recordedPlan(row.key, row.receipt);
+                if (plan) {
+                    view.title.replaceChildren(historicalPlan(document, plan, row.label));
+                } else if (view.title.textContent !== row.label) {
+                    view.title.textContent = row.label;
                 }
-            }
-            if (row.type === 'text') {
-                if (view.text !== row.text) {
-                    view.element.replaceChildren(renderText(row.text));
-                    view.text = row.text;
-                }
-            } else if (row.type === 'tool') {
-                if (view.label.textContent !== row.label) view.label.textContent = row.label;
                 if (view.element.dataset.status !== row.status) {
                     view.element.dataset.status = row.status;
-                    view.dot.setAttribute('aria-label', C.statuses[row.status]);
-                    view.dot.title = C.statuses[row.status];
+                    updateChromeIcon(view.dot, ICONS[row.status]);
+                    view.status.textContent = C.statuses[row.status];
                 }
                 if (view.note.textContent !== row.note) view.note.textContent = row.note;
-                view.note.hidden = !row.note;
-                const buttons = new Map();
-                for (const action of row.actions || []) {
-                    const button = view.buttons.get(action.id) || document.createElement('button');
-                    button.type = 'button';
-                    button.textContent = action.label;
-                    button.disabled = !!action.disabled;
-                    button.onclick = () => { void action.run(); };
-                    if (view.actions.children[buttons.size] !== button) view.actions.insertBefore(button, view.actions.children[buttons.size] || null);
-                    buttons.set(action.id, button);
-                }
-                for (const [id, button] of view.buttons) if (!buttons.has(id)) button.remove();
-                view.buttons = buttons;
-                view.actions.hidden = !buttons.size;
+                if (view.note.hidden !== !row.note) view.note.hidden = !row.note;
             }
-            if (body.children[index] !== view.element) body.insertBefore(view.element, body.children[index] || null);
+            const at = body.children[next.size];
+            if (at !== view.element) body.insertBefore(view.element, at || null);
             next.set(key, view);
-        });
-        for (const [key, view] of mounted) if (!next.has(key)) view.element.remove();
+        }
+        for (const [key, view] of mounted) {
+            if (!next.has(key) && view.element.parentNode === body) view.element.remove();
+        }
         mounted = next;
     }
 
     function refresh() {
-        const { rows, counts } = project(source);
-        const parts = [C.process(counts.total)];
-        if (counts.failed) parts.push(C.failures(counts.failed));
-        if (counts.unresolved) parts.push(C.unresolved(counts.unresolved));
-        if (counts.total && counts.succeeded === counts.total) parts.push(C.allSucceeded);
-        toggle.textContent = parts.join(' · ');
-        toggle.hidden = live;
-        node.hidden = !rows.length;
-        const expanded = live || (opened ?? rows.some(row => row.attention || row.actions?.length));
-        toggle.setAttribute('aria-expanded', String(expanded));
-        node.classList.toggle('is-running', live);
-        body.hidden = !expanded;
-        if (expanded) updateRows(rows);
-        else { body.replaceChildren(); mounted.clear(); }
+        const show = expanded();
+        const { rows, counts, actions: next } = project(source, show);
+        const text = C.process(counts.rounds);
+        if (label.textContent !== text) label.textContent = text;
+        if (node.hidden !== !counts.rounds) node.hidden = !counts.rounds;
+        updateActions(next);
+        if (show) updateRows(rows);
     }
 
-    toggle.addEventListener('click', () => { opened = toggle.getAttribute('aria-expanded') !== 'true'; refresh(); });
     return {
         node,
-        update(messages, running) {
-            if (live !== running) opened = null;
-            live = running;
+        update(messages) {
             source = messages;
             refresh();
         },

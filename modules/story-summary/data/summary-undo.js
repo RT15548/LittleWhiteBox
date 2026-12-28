@@ -1,4 +1,5 @@
-import { restoreMaintenance, sameMemory as sameJson } from '../maintenance/domain.js';
+import { restoreMaintenance, sameMemory as sameJson, sameRecord } from '../maintenance/domain.js';
+import { restoreRecord } from '../maintenance/records.js';
 
 const UNDO_VERSION = 1;
 
@@ -225,18 +226,18 @@ function indexByKey(items, getKey) {
     return map;
 }
 
-function changesMatch(items, changes, getKey) {
+function changesMatch(items, changes, getKey, collection) {
     const current = indexByKey(items, getKey);
     if (!current) return false;
     return changes.every((change) => {
         const found = current.get(change.key);
         return change.generated === null
             ? !found
-            : !!found && sameJson(found.item, change.generated);
+            : !!found && sameRecord(collection, found.item, change.generated);
     });
 }
 
-function restoreChanges(items, changes, getKey) {
+function restoreChanges(items, changes, getKey, collection) {
     const restored = clone(items);
     const deletedByBatch = [];
 
@@ -247,7 +248,7 @@ function restoreChanges(items, changes, getKey) {
         } else if (change.previous === null) {
             restored.splice(index, 1);
         } else {
-            restored[index] = clone(change.previous);
+            restored[index] = restoreRecord(collection, change.previous, restored[index]);
         }
     }
 
@@ -280,9 +281,9 @@ export function applySummaryUndo(json = {}, rawUndo) {
         ['previousFacts', 'generatedFacts', 'facts'],
     ];
     for (const [, generatedField, collection] of snapshots) {
-        if (Object.hasOwn(undo, generatedField) && !sameJson(current[collection], undo[generatedField])) {
-            return null;
-        }
+        if (!Object.hasOwn(undo, generatedField)) continue;
+        const items = current[collection], expected = undo[generatedField];
+        if (items.length !== expected.length || !items.every((item, index) => sameRecord(collection, item, expected[index]))) return null;
     }
 
     const changeSets = [
@@ -292,7 +293,7 @@ export function applySummaryUndo(json = {}, rawUndo) {
         ['factChanges', 'facts', factKey],
     ];
     for (const [field, collection, getKey] of changeSets) {
-        if (undo[field] && !changesMatch(current[collection], undo[field], getKey)) return null;
+        if (undo[field] && !changesMatch(current[collection], undo[field], getKey, collection)) return null;
     }
 
     const restored = clone(json);
@@ -300,11 +301,14 @@ export function applySummaryUndo(json = {}, rawUndo) {
     for (const [previousField, generatedField, collection] of snapshots) {
         if (!Object.hasOwn(undo, generatedField)) continue;
         if (collection === 'mainCharacters') restored.characters.main = clone(undo[previousField]);
-        else restored[collection] = clone(undo[previousField]);
+        else if (collection === 'events') {
+            const byId = new Map(current.events.map(event => [event.id, event]));
+            restored.events = undo[previousField].map(event => restoreRecord(collection, event, byId.get(event.id)));
+        } else restored[collection] = clone(undo[previousField]);
     }
     for (const [field, collection, getKey] of changeSets) {
         if (!undo[field]) continue;
-        const next = restoreChanges(current[collection], undo[field], getKey);
+        const next = restoreChanges(current[collection], undo[field], getKey, collection);
         if (collection === 'mainCharacters') restored.characters.main = next;
         else restored[collection] = next;
     }

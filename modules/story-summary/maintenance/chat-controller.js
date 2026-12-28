@@ -113,10 +113,10 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
         const receiveAnswer = text => { if (typeof text === 'string' && text.trim()) turn.answer = text; };
         const task = { chatId: chatId(), identity: binding };
         notify(true);
-        const work = async (_task, signal, phase) => {
+        const work = async (activeTask, signal, phase) => {
             if (!current()) return { status: 'cancelled', code: 'cancelled' };
             turn.status = 'running'; turn.revision++; notify(true);
-            return execute(task, { mode: 'chat', signal, question: turn.question, history: inputHistory, shortcut,
+            return execute(activeTask, { mode: 'chat', signal, question: turn.question, history: inputHistory, shortcut,
                 phase: (value, progress) => {
                     phase(value, progress);
                     if (!current()) return;
@@ -193,7 +193,6 @@ export function createMemoryChatController({ identity, chatId, scheduler, execut
             notify();
         },
         stop(request) { assertBinding(request); scheduler.cancelInteraction(); },
-        takeover(request) { assertBinding(request); scheduler.takeover(); },
         async clear(request) {
             assertBinding(request);
             const epoch = generation;

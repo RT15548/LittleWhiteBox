@@ -78,6 +78,42 @@ function maintenancePage(t) {
         message: root.querySelector('.memory-index-message'), repair: root.querySelector('[data-action="repair-retrieval"]') };
 }
 
+test('history keeps checked floors visible and groups all no-progress attempts without dropping their details', t => {
+    const h = maintenancePage(t);
+    const items = ['partial', 'failed', 'cancelled', 'completed'].map((status, i) => ({
+        id: String(i), runId: String(i), createdAt: i + 1, cutoff: 24, operations: [],
+        completed: i === 3 ? [{ from: 1, to: 6 }] : [],
+        counts: {}, coverage: { supplied: [], missingAnchors: [] }, summary: '', outcome: { status },
+    }));
+    h.page.render({ chatId: 'chat-a', state: { status: 'failed', code: 'maintenance_stalled', canResume: true },
+        ranges: { cutoff: 24, completed: items[3].completed, pending: [{ from: 7, to: 24 }] },
+        items, total: items.length, runIds: items.map(item => item.id) });
+    const folded = h.root.querySelector('.memory-inactive');
+    assert.equal(folded.open, false);
+    assert.equal(folded.querySelectorAll('[data-receipt-id]').length, 3);
+    assert.equal(h.root.querySelector('.memory-results [data-receipt-id]').dataset.receiptId, '3');
+    folded.open = true;
+    h.page.setChat('chat-b');
+    assert.equal(folded.hidden, true);
+    assert.equal(h.root.querySelectorAll('[data-receipt-id]').length, 0);
+    assert.deepEqual(h.sent, []);
+});
+
+// A retry is a paid request, never an effect of opening or refreshing the page.
+test('the maintenance action targets only the displayed chat and disables immediately', t => {
+    const h = maintenancePage(t);
+    const resume = h.root.querySelector('[data-action="resume-maintenance"]');
+    h.page.render({ chatId: 'chat-a', state: { status: 'failed', code: 'maintenance_stalled', canResume: true },
+        ranges: { cutoff: 24, completed: [], pending: [{ from: 1, to: 24 }] }, items: [] });
+    assert.deepEqual(h.sent, []);
+    assert.equal(resume.hidden, false);
+    resume.click();
+    assert.equal(resume.disabled, true);
+    assert.deepEqual(h.sent, [{ type: 'MEMORY_MAINTENANCE_RESUME', payload: { chatId: 'chat-a' } }]);
+    h.page.setChat('chat-b');
+    assert.equal(resume.hidden, true);
+});
+
 test('saved memory retrieval failures show known counts and safe reasons alongside an explicit whole-chat retry', t => {
     const h = maintenancePage(t);
     const failure = { reason: 'credentials', httpStatus: 401, message: 'fixture-private-key-and-endpoint' };
@@ -184,20 +220,17 @@ test('late draft echoes cannot replace newer typing or a post-send draft', () =>
     assert.equal(h.input.value, '下一条');
 });
 
-test('automatic work permits sending; queued manual work exposes takeover and manual stop', () => {
+test('automatic work permits sending and the queued question can only stop itself', () => {
     const h = harness();
     h.render({ automatic: { status: 'running' }, busy: false });
     h.type('继续');
     assert.equal(h.action('send').disabled, false);
     h.action('send').click();
     h.render({ turns: [turn({ status: 'queued' })], busy: true, activeId: 't-1' });
-    assert.equal(h.action('takeover').hidden, false);
-    h.action('takeover').click();
-    assert.deepEqual(h.sent.at(-1), { type: routes.takeover, payload: { identity: 'owner-a' } });
+    assert.equal(h.action('takeover'), null);
     h.action('stop').click();
     assert.deepEqual(h.sent.at(-1), { type: routes.stop, payload: { identity: 'owner-a' } });
     h.render({ automatic: { status: 'idle' } });
-    assert.equal(h.action('takeover').hidden, true);
     assert.equal(h.action('stop').disabled, false);
 });
 

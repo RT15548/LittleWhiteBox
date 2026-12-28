@@ -10,6 +10,11 @@ export const EVENT_MEMORY_ROLES = Object.freeze([
 
 const EVENT_FIELDS = ['id', 'title', 'timeLabel', 'summary', 'participants', 'causedBy', '_addedAt', DREAM_EVENT_SOURCE_KEY];
 
+/** Read the event prose without its source-floor markers. */
+export function stripEventSourceMarkers(summary) {
+    return summary.replace(/\s*\(#\d+(?:-\d+)?\)/gu, '').trim();
+}
+
 /** Canonical participants/cause lists at both write and stored-data boundaries. */
 export function normalizeEventStringArray(value) {
     if (!Array.isArray(value)) {

@@ -1,7 +1,8 @@
-import { memoryRecords, memoryKey, sameMemory } from './domain.js';
+import { memoryKey, sameMemory, sameRecord } from './domain.js';
 import { summaryBatchChanges } from '../data/summary-undo.js';
 
 export const overlaps = (a, b) => a.from <= b.to && b.from <= a.to;
+export const rangeSize = ranges => ranges.reduce((total, range) => total + range.to - range.from + 1, 0);
 export function unionRanges(ranges) {
     const result = [];
     for (const range of [...ranges].sort((a, b) => a.from - b.from || a.to - b.to)) {
@@ -58,7 +59,7 @@ export function memoryOwnership(history, cutoff) {
             const previous = new Map(before.map(value => [memoryKey(change.collection, value), value]));
             for (const value of after) {
                 const key = memoryKey(change.collection, value);
-                if (!sameMemory(value, previous.get(key))) updated.set(`${change.collection}:${key}`, batch);
+                if (!sameRecord(change.collection, value, previous.get(key))) updated.set(`${change.collection}:${key}`, batch);
             }
         }
     }
@@ -82,38 +83,26 @@ export function invalidateReceiptCompletion(receipt, ranges) {
 }
 
 /** Receipt-owned retirement; never a second progress store. */
-export function invalidateCompletionRanges(history, ranges) {
-    for (const batch of history) for (const receipt of batch.maintenance || []) {
-        const next = invalidateReceiptCompletion(receipt, ranges);
-        if (next !== receipt) receipt.invalidated = next.invalidated;
-    }
-}
-
-/** Called only on the unified draft, before persistence. Agent writes retain their own completion. */
-export function invalidateChangedMaintenance(previous, next, { maintenanceWrite = false } = {}) {
-    if (maintenanceWrite) return;
-    const history = next.storySummary.summaryHistory || [], oldHistory = previous.storySummary.summaryHistory || [];
-    const oldEnd = previous.storySummary.lastSummarizedMesId ?? -1, end = next.storySummary.lastSummarizedMesId ?? -1;
+// Progress follows reviewed floors. Editing their memories does not change
+// the original dialogue. Source retirement and late extraction add new work.
+export function invalidateChangedMaintenance(previous, next) {
+    const history = next.storySummary.summaryHistory || [];
     if (!history.some(batch => batch.maintenance?.some(receipt => receipt.completion))) return;
-    // A retained recall warning is not a new source change on every later save.
-    const invalidFrom = next.storySummary.sourceInvalidFromFloor;
-    if (invalidFrom != null && invalidFrom < (previous.storySummary.sourceInvalidFromFloor ?? Infinity)) invalidateCompletionRanges(history, [
-        { from: invalidFrom + 1, to: end + 1 },
-    ]);
-    if (end < oldEnd) return;
-    const before = memoryRecords({ json: previous.storySummary.json || {}, atoms: previous.stateAtoms });
-    const after = memoryRecords({ json: next.storySummary.json || {}, atoms: next.stateAtoms });
-    const old = new Map(before.map(record => [`${record.collection}:${record.key}`, record]));
-    const current = new Map(after.map(record => [`${record.collection}:${record.key}`, record]));
-    const oldOwner = memoryOwnership(oldHistory, oldEnd), owner = memoryOwnership(history, end);
-    const appended = history.filter(batch => batch.kind === 'batch' && batch.endMesId > oldEnd);
     const affected = [];
-    for (const key of new Set([...old.keys(), ...current.keys()])) {
-        const a = old.get(key), b = current.get(key);
-        if (sameMemory(a?.value, b?.value)) continue;
-        // A new generation owns its changes, including removals, at its new boundary.
-        if ((b || a).collection !== 'anchors' && appended.length) affected.push(...appended.map(batchRange));
-        else affected.push(b ? owner(b).range : oldOwner(a).range);
+    const invalidFrom = next.storySummary.sourceInvalidFromFloor;
+    const end = next.storySummary.lastSummarizedMesId ?? -1;
+    if (invalidFrom != null && invalidFrom < (previous.storySummary.sourceInvalidFromFloor ?? Infinity)) {
+        affected.push({ from: invalidFrom + 1, to: end + 1 });
     }
-    invalidateCompletionRanges(history, affected);
+    if (next.stateAtoms !== previous.stateAtoms && end >= (previous.storySummary.lastSummarizedMesId ?? -1)) {
+        const known = new Set(previous.stateAtoms.map(atom => atom.atomId));
+        for (const atom of next.stateAtoms) {
+            if (atom.floor <= end && !known.has(atom.atomId)) affected.push({ from: atom.floor + 1, to: atom.floor + 1 });
+        }
+    }
+    if (!affected.length) return;
+    for (const batch of history) for (const receipt of batch.maintenance || []) {
+        const updated = invalidateReceiptCompletion(receipt, affected);
+        if (updated !== receipt) receipt.invalidated = updated.invalidated;
+    }
 }

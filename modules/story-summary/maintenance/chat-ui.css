@@ -31,7 +31,6 @@ body:has(.memory-chat-dialog[open]) { overflow: hidden; }
 .memory-chat-boundary { grid-area: boundary; display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 12px; padding: 7px 18px; border-bottom: 1px solid var(--bdr); font-size: 11px; color: var(--txt2); }
 .memory-chat-boundary .memory-ranges { flex: 1; min-width: min(100%, 230px); margin: 0; font-size: inherit; }
 .memory-chat-notice { grid-area: notice; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 18px; background: var(--bg2); border-bottom: 1px solid var(--bdr); font-size: 12px; }
-.memory-chat-takeover { padding: 5px 9px; min-height: 36px; color: var(--chat-accent) !important; background: transparent; border: 1px solid var(--bdr); border-radius: 7px; text-align: left; }
 .memory-chat-error { grid-area: error; padding: 8px 18px; margin: 0; font-size: 12px; max-height: 100px; overflow: auto; border-bottom: 1px solid var(--bdr); color: var(--chat-accent); white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-chat-transcript { grid-area: transcript; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; min-height: 0; padding: 20px; scrollbar-width: thin; }
 .memory-chat-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; gap: 9px; text-align: center; color: var(--txt2); padding: 24px 10px; }

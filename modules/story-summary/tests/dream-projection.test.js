@@ -77,6 +77,40 @@ test('stale sources disappear without borrowing new text, other valid sources su
     assert.deepEqual(index.history(2).members, []);
 });
 
+test('saved events show story text rather than source-floor markers in the dream', async () => {
+    const long = '她在渡口等到天亮，' + '河上的雾一阵又一阵地漫过木栈桥，'.repeat(8) + '还是没等到那艘船。';
+    const cases = [
+        { summary: `${long} (#43)`, expected: '她在渡口等到天亮' },
+        { summary: '她没拿走那封信。 (#120-123)', expected: '她没拿走那封信' },
+        { summary: '她把伞 (#23) 递给了旅人。 (#63)', expected: '递给了旅人' },
+        { summary: '(#43)', expected: '桥上的约定' },
+    ];
+    for (const { summary, expected } of cases) {
+        const card = { id: 'evt-1', title: '桥上的约定', summary };
+        const source = bindDreamEventSource(captureDreamEventSource(card), card, card);
+        const receipt = createDreamReceipt([{ kind: 'event', ...source }]);
+        const { chat, events } = structuredClone({ chat: [{ receipt }], events: [card] });
+        const index = await indexDream({ chat, events, read: msg => msg.receipt, chunkAt, isCurrent: current });
+        const rows = index.view(null, 0).rows;
+        assert.equal(rows.length, 1);
+        const [{ id, caption }] = rows;
+        for (const shown of [caption, index.detail(id, 0).text, index.history(0).members[0].caption]) {
+            assert.ok(shown.includes(expected), `Expected story text, got ${shown}`);
+            assert.doesNotMatch(shown, /\(#/u);
+        }
+        assert.deepEqual(events, [card]);
+    }
+});
+
+test('the dream preserves a number written in an original chat excerpt', async () => {
+    const message = { is_user: true, mes: '她把编号 (#43) 记在纸上。', extra: {} };
+    const source = captureDreamMessageSource(message, { index: 0, text: message.mes }, chunkAt).bind();
+    const chat = [message, { receipt: createDreamReceipt([{ kind: 'message', ...source }]) }];
+    const index = await indexDream({ chat, events: [], read: msg => msg.receipt, chunkAt, isCurrent: current });
+    const [{ id }] = index.view(null, 0).rows;
+    assert.equal(index.detail(id, 1).text, message.mes);
+});
+
 test('a native copy cannot own the original recall or impersonate a removed source after save and reload', async () => {
     const { old, B } = fixture();
     const receipt = createDreamReceipt([B]);

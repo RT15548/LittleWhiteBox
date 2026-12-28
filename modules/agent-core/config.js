@@ -44,6 +44,23 @@ export function normalizeService(source = {}) {
     };
 }
 
+// Verify only the fields that the user submitted. Changes in other features
+// (including the other web provider’s key) must not count for or against us.
+export function matchesConfigSave(saved, patch) {
+    if (patch.serviceEdit) {
+        const { id, service } = patch.serviceEdit;
+        const stored = saved.services.find(item => item.id === id);
+        return service === null ? !stored : !!stored
+            && JSON.stringify(normalizeService(stored)) === JSON.stringify(normalizeService(service));
+    }
+    if (patch.selection) {
+        const { scope, modelId } = patch.selection;
+        if (scope === 'main') return saved.mainModelId === modelId;
+        return modelId === null ? !Object.hasOwn(saved.selections, scope) : saved.selections[scope] === modelId;
+    }
+    return Object.entries(patch).every(([key, value]) => saved[key] === value);
+}
+
 export function normalizeAgentSettings(input = {}, options = {}) {
     const saved = upgradeAgentSettings(input);
     const { defaultWorkspaceFileName = '', normalizeWorkspaceName = value => String(value || '') } = options;

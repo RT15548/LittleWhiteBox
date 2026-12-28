@@ -1,5 +1,35 @@
 import { MEMORY_COPY as copy } from './copy.js';
 import { sameMemory } from './domain.js';
+import { agentErrorGuidance } from '../../agent-core/runtime/error-guidance.js';
+
+export function maintenanceReason({ status, error, code = error?.code }) {
+    if (status === 'cancelled') return copy.stops[code] || copy.states.cancelled;
+    if (status === 'partial') return copy.errors[code] || '';
+    if (status !== 'failed') return '';
+    const guidance = agentErrorGuidance(error);
+    if (guidance) return guidance;
+    if (code !== 'agent_failed' && copy.errors[code]) return copy.errors[code];
+    return error?.message || copy.errors.agent_failed;
+}
+
+export function receiptHeadline(receipt) {
+    const counts = new Map();
+    for (const { kind, collection, changes } of receipt.operations) {
+        if (changes.every(change => change.retired)) continue;
+        const key = `${kind}:${collection}`;
+        const item = counts.get(key) || { kind, collection, count: 0 };
+        item.count++;
+        counts.set(key, item);
+    }
+    const changes = [...counts.values()].map(item => copy.changeCount(item.kind, item.collection, item.count)).join(' · ');
+    const status = receipt.outcome?.status;
+    const reason = maintenanceReason(receipt.outcome || {});
+    const reviewed = receipt.completed?.length;
+    const details = reviewed ? copy.reviewed(copy.ranges(receipt.completed)) : copy.boundary(receipt.cutoff);
+    const outcome = status === 'partial' && !reviewed ? copy.noProgress : copy.states[status];
+    const title = changes || (status === 'completed' && reviewed ? copy.noChanges : reason || outcome);
+    return { title, details, reason, inactive: !counts.size && !reviewed, note: counts.size && status !== 'completed' ? reason || outcome : '' };
+}
 
 const displayFields = {
     events: ['title', 'timeLabel', 'summary', 'participants', 'causedBy', 'memoryRole'],

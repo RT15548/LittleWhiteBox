@@ -27,7 +27,6 @@ export function renderAppChrome(root, state, options = {}) {
         getWorkspaceSummary = () => ({ fileCount: 0, modifiedFileCount: 0 }),
         renderAttachmentGallery = () => {},
         renderWorkspace = () => {},
-        apiSummary,
         onRemoveDraftAttachment = () => {},
     } = options;
 
@@ -75,15 +74,17 @@ export function renderAppChrome(root, state, options = {}) {
     clearButton.disabled = state.isBusy || state.isPreparingRun || state.isClearingConversation
         || (!state.messages.length && !state.compactions?.length && !state.modelUsage);
 
-    renderApiSummary(root, apiSummary);
-
+    renderApiSummary(root, state);
 
     const pullButton = root.querySelector('#xb-assistant-pull-models');
     pullButton.disabled = state.isBusy;
 
     const toast = root.querySelector('#xb-assistant-toast');
-    toast.textContent = state.toast || '';
-    toast.classList.toggle('visible', !!state.toast);
+    const notice = state.configLoadError || state.toast;
+    const text = notice || state.configSave.progress || '';
+    if (toast.textContent !== text) toast.textContent = text;
+    toast.classList.toggle('visible', !!text);
+    toast.classList.toggle('is-saving', !notice && !!state.configSave.progress);
 
     applySidebarLayout(root, state);
     root.querySelector('#xb-assistant-sidebar-toggle').classList.toggle('has-changes', localSourceSummary.modifiedFileCount > 0);
@@ -144,10 +145,6 @@ export function renderAppChrome(root, state, options = {}) {
 
     renderWorkspace({ disabled: state.isBusy || state.isClosingAssistant });
     applyWorkspaceLayout(root, state);
-
-    const toggleKey = root.querySelector('#xb-assistant-toggle-key');
-    const apiKeyInput = root.querySelector('#xb-assistant-api-key');
-    toggleKey.textContent = apiKeyInput.type === 'password' ? '显示' : '隐藏';
 }
 
 export function applySidebarLayout(root, state) {

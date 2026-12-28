@@ -186,7 +186,7 @@ export class StorageFile {
         return this._enqueueWrite(() => this._replaceAndSave(candidate, silent));
     }
 
-    async updateAndSave(updater, { silent = true, signal } = {}) {
+    async updateAndSave(updater, { silent = true, signal, invalidateOnLostReceipt = false } = {}) {
         if (typeof updater !== 'function') {
             throw new TypeError('存储更新器必须是函数');
         }
@@ -199,11 +199,11 @@ export class StorageFile {
             const result = await updater(draft);
             throwIfSignalAborted(signal);
             const nextData = result === undefined ? draft : result;
-            return this._replaceAndSave(canonicalizeRecord(nextData), silent, signal);
+            return this._replaceAndSave(canonicalizeRecord(nextData), silent, signal, invalidateOnLostReceipt);
         });
     }
 
-    async _replaceAndSave(candidate, silent, signal) {
+    async _replaceAndSave(candidate, silent, signal, invalidateOnLostReceipt = false) {
         await this._loadInternal();
         throwIfSignalAborted(signal);
         const nextVersion = Math.max(this._dirtyVersion, this._savedVersion) + 1;
@@ -218,6 +218,12 @@ export class StorageFile {
             return true;
         } catch (err) {
             const saveError = this._normalizeSaveError(err);
+            // Invalidate inside the write queue, before the next updater can
+            // merge against a file that might already have changed on disk.
+            if (invalidateOnLostReceipt && (saveError?.code === 'STORAGE_UPLOAD_TIMEOUT' || err instanceof TypeError)) {
+                if (this._dirtyVersion === this._savedVersion) this._cache = null;
+                saveError.unconfirmed = true;
+            }
             console.error('[ServerStorage] 保存失败:', saveError);
             if (!silent) throw saveError;
             return false;
@@ -302,9 +308,10 @@ export class StorageFile {
     }
 
     _normalizeSaveError(error) {
-        return error?.name === 'AbortError'
-            ? new Error(`保存超时（>${STORAGE_UPLOAD_TIMEOUT_MS / 1000}秒）`)
-            : error;
+        if (error?.name !== 'AbortError') return error;
+        const timeout = new Error(`保存超时（>${STORAGE_UPLOAD_TIMEOUT_MS / 1000}秒）`);
+        timeout.code = 'STORAGE_UPLOAD_TIMEOUT';
+        return timeout;
     }
 
     async _uploadJson(json, signal) {

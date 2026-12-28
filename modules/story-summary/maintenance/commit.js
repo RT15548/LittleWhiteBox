@@ -1,7 +1,7 @@
 import { maintenanceImpact, sameMemory } from './domain.js';
 import { appendMaintenanceReceipt } from '../data/summary-history.js';
 import { updateMaintainedAnchorIndex } from '../data/anchor-invalidation.js';
-import { requireMemory } from './errors.js';
+import { MemoryMaintenanceError, requireMemory } from './errors.js';
 import { maintenanceRanges } from './ranges.js';
 import { projectMaintenanceResult } from './result.js';
 
@@ -25,13 +25,25 @@ export function publishedMaintenanceCommit(prepared, snapshot) {
 
 /** All task edits and completion receipts share one existing persistence transaction. */
 export async function commitMemorySession(session, result, ports, signal) {
+    for (;;) {
+        try { return await submitDraft(session, result, ports, signal); }
+        catch (error) {
+            // A source change during pre-write validation can shrink the draft.
+            if (error.uncertain || error.confirmed || result.canReview || error.code !== 'source_updated' || !error.review) throw error;
+        }
+    }
+}
+
+async function submitDraft(session, result, ports, signal) {
     requireMemory(session.hasPending, 'pending_edit');
     requireMemory(!signal?.aborted, 'cancelled');
     const current = ports.read();
-    requireMemory(current.chatId === session.chatId, 'conflict');
-    requireMemory(session.ownsHistory(current), 'conflict');
-    const memory = session.assertCurrent(current), edit = session.pending;
-    const operations = edit.operations, impact = maintenanceImpact(operations);
+    const edit = session.prepareSave(current, result.mode === 'auto');
+    const { memory, operations, review } = edit;
+    if (review?.floors.length && result.canReview) {
+        throw Object.assign(new MemoryMaintenanceError('source_updated'), { review });
+    }
+    const impact = maintenanceImpact(operations);
     const previous = projection(current);
     const boundary = current.store.lastSummarizedMesId;
     const store = { ...current.store, json: memory.json,
@@ -48,8 +60,11 @@ export async function commitMemorySession(session, result, ports, signal) {
         appendMaintenanceReceipt(store, receipt); receipts.push(receipt);
     }
     let outcome = edit.outcome;
-    if (outcome && result.mode !== 'chat' && outcome.status === 'completed'
-        && maintenanceRanges(store.summaryHistory, session.cutoff).pending.length) outcome = { ...outcome, status: 'partial' };
+    const ranges = maintenanceRanges(store.summaryHistory, session.cutoff);
+    if (outcome?.status === 'completed' && (edit.skipped || review && (review.remaining.length || review.floors.length))) {
+        const code = edit.skipped ? 'target_unavailable' : review.floors.length ? 'source_updated' : 'memory_changed';
+        outcome = { ...outcome, status: 'partial', code };
+    }
     if (operations.length || outcome || !receipts.length) {
         const receipt = create({ operations, ...(outcome ? { outcome } : {}) });
         appendMaintenanceReceipt(store, receipt); receipts.push(receipt);
@@ -59,13 +74,19 @@ export async function commitMemorySession(session, result, ports, signal) {
     const snapshot = { storySummary: store, stateAtoms: memory.atoms,
         l0Index: impact.floors.length ? { ...current.l0Index, byFloor: { ...current.l0Index.byFloor } } : current.l0Index };
     updateMaintainedAnchorIndex(snapshot, impact.floors);
-    const prepared = { receipt, receipts, impact, ranges: maintenanceRanges(store.summaryHistory, session.cutoff),
+    const prepared = { receipt, receipts, impact, ranges, deferredAnchors: edit.deferredAnchors,
         current: { ...current, store, json: store.json, atoms: snapshot.stateAtoms, l0Index: snapshot.l0Index } };
     try {
         const published = await ports.commit(snapshot, previous, impact, () => {
             requireMemory(!signal?.aborted, 'cancelled');
             const fresh = ports.read();
-            session.assertCurrent(fresh);
+            if (review && session.evidence.hasSources) {
+                const changed = session.recheckSources(fresh);
+                if (changed.floors.some(floor => !review.floors.includes(floor))) {
+                    throw Object.assign(new MemoryMaintenanceError('source_updated'), { review: changed });
+                }
+            }
+            session.assertBoundary(fresh);
             requireMemory(sameMemory(projection(fresh), previous), 'conflict');
         });
         return publishedMaintenanceCommit(prepared, published);

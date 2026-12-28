@@ -101,7 +101,9 @@ const toolGuidelines = (role) => [
     '',
     ...(role === 'delegate' ? [] : [
         '## Planning Work',
-        ` - 多步任务开工前，用 \`${PLAN_WRITE}\` 把高层目标拆成具体步骤。先计划再执行，避免“边想边做”。`,
+        ` - Start multi-step work with ${PLAN_WRITE}. Simple answers need no plan.`,
+        ' - For fixes, deliverables and requests with constraints, include observable success criteria in the first plan. Check the actual result against each one before delivery.',
+        ' - Reuse confirmed work and paid results. Resolve an uncertain outcome before considering another action.',
         '',
         '## When to delegate',
         ` - Use ${DELEGATE_RUN} for a self-contained investigation whose reading is much larger than its answer: tracing a mechanism across files, checking a long reference for one decision, or reviewing a finished draft against stated requirements.`,

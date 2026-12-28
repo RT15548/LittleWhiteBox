@@ -5,7 +5,9 @@ import { commitMemorySession } from '../maintenance/commit.js';
 import { editMemoryBatch, restoreMaintenance } from '../maintenance/domain.js';
 import { validateMaintenanceReceipt } from '../maintenance/history.js';
 import { createSummaryBaseline, createSummaryBatch } from '../data/summary-history.js';
-import { maintenanceFixture } from './fixtures/memory-maintenance.js';
+import { buildSummaryUndo, applySummaryUndo } from '../data/summary-undo.js';
+import { joinedEventPatch, maintenanceFixture } from './fixtures/memory-maintenance.js';
+import { captureDreamEventSource, bindDreamEventSource, DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
 
 function fixture() {
     const current = maintenanceFixture();
@@ -24,6 +26,63 @@ function fixture() {
 const edit = (key, o) => ({ kind: 'edit', collection: 'facts', key, patch: { o } });
 const readFact = (session, key, current) => session.runTool('ReadMemory', { collection: 'facts', key }, current).items[0].value;
 const save = h => commitMemorySession(h.session, { runId: 'staged-task', calls: [], mode: 'auto' }, h.ports);
+
+// A normal reply can attach a source while the assistant edits an event.
+// Both writes must survive the final save (cost: missing dream or lost edit).
+test('dream identity added after a staged edit survives without a story conflict', async () => {
+    const h = fixture();
+    h.session.initial();
+    h.session.runTool('EditMemory', { edits: [{ kind: 'edit', collection: 'events', key: 'evt-1', patch: { title: '项链误会' } }] });
+    h.session.runTool('CompleteMaintenance', { from: 1, to: 24 });
+    const event = h.current.json.events[0];
+    const { id } = bindDreamEventSource(captureDreamEventSource(event), event, event);
+    const saved = await save(h);
+    assert.equal(saved.current.json.events[0][DREAM_EVENT_SOURCE_KEY], id);
+    assert.equal(saved.current.json.events[0].title, '项链误会');
+    assert.deepEqual(saved.ranges.pending, []);
+    const projected = createMemorySession(h.current).runTool('ReadMemory', { collection: 'events', key: event.id });
+    assert.equal(Object.hasOwn(projected.items[0].value, DREAM_EVENT_SOURCE_KEY), false);
+});
+
+test('undo preserves a newer dream binding, but refuses to overwrite a player edit', async () => {
+    const h = fixture(), before = structuredClone(h.current.json);
+    h.session.runTool('EditMemory', { edits: [{ kind: 'edit', collection: 'events', key: 'evt-1', patch: { title: '项链误会' } }] });
+    const saved = await save(h);
+    const json = structuredClone(saved.current.json), event = json.events[0];
+    const undos = [buildSummaryUndo(before, json),
+        { version: 1, previousEvents: before.events, generatedEvents: structuredClone(json.events) }];
+    const { id } = bindDreamEventSource(captureDreamEventSource(event), event, event);
+    const restore = () => restoreMaintenance({ json, atoms: [] }, saved.receipts).json;
+    for (const restored of [restore(), ...undos.map(undo => applySummaryUndo(json, undo))]) {
+        assert.deepEqual(restored.events[0], { ...before.events[0], [DREAM_EVENT_SOURCE_KEY]: id });
+    }
+    event.title = '玩家改的标题';
+    assert.throws(restore, { code: 'conflict' });
+    for (const undo of undos) assert.equal(applySummaryUndo(json, undo), null);
+});
+
+// A successful review and work that arrived during it are independent. Mixing
+// them either charges for another model turn or marks unseen anchors as reviewed.
+for (const mode of ['auto', 'chat']) for (const timing of ['before', 'after']) test(`${mode}: an anchor arriving ${timing} declaration belongs to the next run`, async () => {
+    const h = fixture();
+    h.session.initial();
+    h.session.runTool('EditMemory', { edits: [edit('f-1', 'keep')] });
+    const append = () => { h.current.atoms = [...h.current.atoms, { ...h.current.atoms[0], floor: 9, atomId: 'later' }]; };
+    if (timing === 'before') append();
+    const result = h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current);
+    assert.deepEqual(result.task.pending, []);
+    if (timing === 'after') append();
+    h.session.conclude({ status: 'completed' });
+    const saved = await commitMemorySession(h.session, { runId: 'first', mode }, h.ports);
+    assert.equal(saved.current.json.facts[0].o, 'keep');
+    assert.equal(saved.current.atoms.at(-1).atomId, 'later');
+    assert.deepEqual(saved.ranges.pending, [{ from: 10, to: 10 }]);
+    assert.equal(saved.outcome.status, 'completed');
+    const next = createMemorySession(h.current);
+    assert.deepEqual(next.task().pending, saved.ranges.pending);
+    next.runTool('CompleteMaintenance', { from: 10, to: 10 }, h.current);
+    assert.deepEqual((await save({ ...h, session: next })).ranges.pending, []);
+});
 
 test('a task stages multiple edits and completions, reads its draft, then commits once with reversible receipts', async () => {
     const h = fixture(), before = structuredClone({ json: h.current.json, atoms: h.current.atoms });
@@ -51,6 +110,7 @@ test('a task stages multiple edits and completions, reads its draft, then commit
     assert.deepEqual(restoreMaintenance({ json: h.current.json, atoms: h.current.atoms }, saved.receipts), before);
     h.session.acknowledge(saved); h.session.acknowledge(saved);
     assert.equal(h.session.savedCount, 3);
+    assert.equal(h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current).status, 'unchanged');
     assert.equal(h.session.hasPending, false);
 });
 
@@ -77,24 +137,30 @@ test('the final commit rebases unrelated current changes and preserves later anc
     assert.equal(saved.current.atoms.at(-1).atomId, 'later-anchor');
 });
 
-for (const inPlace of [false, true]) test(`target conflict repair preserves independent edits after preceding no-ops (in-place: ${inPlace})`, async () => {
-    const h = fixture(); h.session.initial();
-    h.session.runTool('EditMemory', { edits: [edit('f-3', h.current.json.facts[2].o), edit('f-1', 'old proposal'), edit('f-2', 'keep')] }, h.current);
-    const facts = h.current.json.facts.map(fact => fact.id === 'f-1' ? { ...fact, o: 'external' } : fact);
-    if (inPlace) h.current.json.facts.splice(0, h.current.json.facts.length, ...facts);
-    else h.current.json = { ...h.current.json, facts };
-    h.current.store = { ...h.current.store, json: h.current.json };
-    await assert.rejects(save(h), { code: 'memory_updated' });
-    assert.equal(h.writes, 0);
-    assert.equal(readFact(h.session, 'f-1', h.current).o, 'external');
-    assert.throws(() => h.session.assertCurrent(h.current), { code: 'memory_updated' });
-    assert.equal(h.session.runTool('EditMemory', { edits: [edit('f-1', 'reviewed correction')] }, h.current).status, 'staged');
+for (const inPlace of [false, true]) test(`the saved patch wins on its field and keeps current siblings (in-place: ${inPlace})`, async () => {
+    const h = fixture(), { session, current } = h;
+    const target = { collection: 'events', key: 'evt-1' };
+    session.initial();
+    current.json.events[0].title = '玩家先改';
+    assert.equal(session.runTool('EditMemory', { edits: [
+        edit('f-3', current.json.facts[2].o), { kind: 'edit', ...target, patch: { title: '助手标题' } },
+    ] }, current).changed, 1);
+    const player = { ...current.json.events[0], title: '玩家又改', summary: '玩家新正文。(#17-20)' };
+    if (inPlace) Object.assign(current.json.events[0], player);
+    else current.store.json = current.json = { ...current.json, events: [player, ...current.json.events.slice(1)] };
+    const view = session.runTool('ReadMemory', target, current).items[0].value;
+    assert.equal(view.title, '助手标题');
+    assert.equal(view.summary, player.summary);
+    session.runTool('CompleteMaintenance', { from: 1, to: 24 }, current);
     const saved = await save(h);
-    assert.equal(saved.current.json.facts[0].o, 'reviewed correction');
-    assert.equal(saved.current.json.facts[1].o, 'keep');
+    assert.equal(h.writes, 1);
+    assert.deepEqual(current.json.events[0], { ...player, title: '助手标题' });
+    assert.deepEqual(saved.receipt.operations[0].changes[0].before, player);
+    assert.deepEqual(restoreMaintenance(current, saved.receipts).json.events[0], player);
+    assert.deepEqual(saved.ranges.pending, []);
 });
 
-test('conflict repair removes dependent rename edits but retains independent changes', async () => {
+test('a deleted target withdraws dependent rename edits but retains independent changes', async () => {
     const h = fixture();
     const original = typeof h.current.json.characters.main[0] === 'string' ? h.current.json.characters.main[0] : h.current.json.characters.main[0].name;
     h.session.runTool('ReadMemory', { collection: 'characters', key: original }, h.current);
@@ -102,10 +168,7 @@ test('conflict repair removes dependent rename edits but retains independent cha
     h.session.runTool('EditMemory', { edits: [{ kind: 'edit', collection: 'characters', key: 'draft-name', patch: { name: 'second-draft-name' } }] }, h.current);
     h.current.json = { ...h.current.json, characters: { ...h.current.json.characters, main: h.current.json.characters.main.slice(1) } };
     h.current.store = { ...h.current.store, json: h.current.json };
-    await assert.rejects(save(h), { code: 'memory_updated' });
-    assert.throws(() => h.session.runTool('ReadMemory', { collection: 'characters', key: original }, h.current), { code: 'record_missing' });
-    const removed = h.session.runTool('EditMemory', { edits: [{ kind: 'delete', collection: 'characters', key: original }] }, h.current);
-    assert.equal(removed.status, 'unchanged');
+    h.session.conclude({ status: 'completed' });
     const saved = await save(h);
     assert.equal(saved.current.json.facts[0].o, 'keep');
     assert.equal(saved.current.json.characters.main.some(value => ['draft-name', 'second-draft-name', original].includes(typeof value === 'string' ? value : value.name)), false);
@@ -206,17 +269,20 @@ test('deep valid event references do not overflow the JavaScript call stack', ()
     assert.equal(result.memory.json.facts[0].o, 'new');
 });
 
-test('completion conflict can be reread and explicitly completed without losing other staged ranges', async () => {
-    const h = fixture(); h.session.initial();
-    h.session.runTool('CompleteMaintenance', { from: 1, to: 12 });
-    h.session.runTool('CompleteMaintenance', { from: 13, to: 24 });
-    h.current.json = { ...h.current.json, facts: h.current.json.facts.map(fact => fact.id === 'f-1' ? { ...fact, o: 'external' } : fact) };
-    h.current.store = { ...h.current.store, json: h.current.json };
-    await assert.rejects(save(h), { code: 'memory_updated' });
-    assert.equal(readFact(h.session, 'f-1', h.current).o, 'external');
-    assert.equal(h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current).status, 'unchanged');
+test('repeated completion leaves intervening additions and player changes untouched', async () => {
+    const h = fixture(), { session, current } = h;
+    const range = { from: 1, to: 24 };
+    readFact(session, 'f-1', current);
+    session.runTool('CompleteMaintenance', range);
+    current.json.facts[0].o = 'player';
+    current.json.facts.push({ id: 'new-fact', s: 'new', p: 'location', o: 'new record' });
+    assert.equal(session.runTool('CompleteMaintenance', range, current).status, 'unchanged');
     const saved = await save(h);
-    assert.deepEqual(saved.ranges.completed, [{ from: 1, to: 24 }]);
+    assert.equal(current.json.facts[0].o, 'player');
+    assert.equal(current.json.facts.at(-1).o, 'new record');
+    assert.equal(saved.receipts.length, 1);
+    assert.deepEqual(saved.receipt.operations, []);
+    assert.deepEqual(saved.ranges.pending, []);
 });
 
 test('read-only calls stay clean and their returned values cannot mutate published data', () => {
@@ -247,28 +313,90 @@ for (const complete of [false, true]) test(`replaced history rejects final ${com
     assert.deepEqual(h.current.store.summaryHistory[0].maintenance, []);
 });
 
-test('completion detects a new record within its claimed range without copying its body at claim time', async () => {
-    const h = fixture();
-    h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current);
-    h.current.json = { ...h.current.json, facts: [...h.current.json.facts, { id: 'new-fact', s: 'new', p: 'location', o: 'new record' }] };
-    h.current.store = { ...h.current.store, json: h.current.json };
-    await assert.rejects(save(h), error => error.code === 'memory_updated' && error.records.some(record => record.key === 'new-fact'));
-    readFact(h.session, 'new-fact', h.current);
-    h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current);
+test('a repeated completion cannot absorb new work or overwrite regenerated anchors', async () => {
+    const h = fixture(), { current, session } = h;
+    const range = { from: 1, to: 24 };
+    const key = current.atoms[0].atomId;
+    const edit = session.runTool('EditMemory', { edits: [{ kind: 'edit', collection: 'anchors', key, patch: { semantic: 'old draft' } }] });
+    assert.equal(edit.status, 'staged');
+    session.runTool('CompleteMaintenance', range, current);
+    current.atoms = [{ ...current.atoms[0], semantic: 'new extraction' }, ...current.atoms.slice(1)];
+    current.l0Index.byFloor[1] = { ...current.l0Index.byFloor[1], updatedAt: 50 };
+    assert.equal(session.runTool('CompleteMaintenance', range, current).status, 'unchanged');
+    session.conclude({ status: 'completed' });
     const saved = await save(h);
-    assert.deepEqual(saved.ranges.pending, []);
+    assert.equal(saved.current.atoms[0].semantic, 'new extraction');
+    assert.equal(saved.outcome.status, 'completed');
+    assert.deepEqual(saved.ranges.pending, [{ from: 2, to: 2 }]);
 });
 
-test('editing a reread conflict also refreshes its staged completion witness', async () => {
+test('long reads use consecutive offsets and restart from the current version after a change', () => {
+    const { current, session } = fixture();
+    current.json.facts[0].o = '甲'.repeat(40000);
+    const read = args => session.runTool('ReadMemory', args, current);
+    const first = read({ collection: 'facts', key: 'f-1' });
+    assert.throws(() => read({ ...first.next, textOffset: first.next.textOffset + 1000 }), { code: 'invalid_arguments' });
+    current.json.facts[0].o = '乙'.repeat(40000);
+    let page = read(first.next);
+    assert.equal(page.restarted, true);
+    let text = page.items[0].excerpt;
+    while (page.next) { page = read(page.next); text += page.items[0].excerpt; }
+    assert.equal(JSON.parse(text).value.o, current.json.facts[0].o);
+});
+
+for (const floor of [22, 24]) test(`a change on floor ${floor} withdraws both sides of an event deletion`, async () => {
     const h = fixture();
-    h.session.runTool('EditMemory', { edits: [edit('f-1', 'draft')] }, h.current);
+    h.session.runTool('ReadSource', { floor }, h.current);
+    h.session.inputProvided();
+    const linked = [{ kind: 'delete', collection: 'events', key: 'evt-2' },
+        { kind: 'edit', collection: 'events', key: 'evt-4', patch: { causedBy: [] } }];
+    if (floor === 24) linked.reverse();
+    const independent = { kind: 'edit', collection: 'events', key: 'evt-3', patch: { title: '船票争执' } };
+    assert.equal(h.session.runTool('EditMemory', { edits: [...linked, independent] }, h.current).changed, 3);
     h.session.runTool('CompleteMaintenance', { from: 1, to: 24 }, h.current);
-    h.current.json = { ...h.current.json, facts: h.current.json.facts.map(fact => fact.id === 'f-1' ? { ...fact, o: 'external' } : fact) };
-    h.current.store = { ...h.current.store, json: h.current.json };
-    await assert.rejects(save(h), { code: 'memory_updated' });
-    readFact(h.session, 'f-1', h.current);
-    h.session.runTool('EditMemory', { edits: [edit('f-1', 'reviewed')] }, h.current);
+    h.current.chat[floor - 1].mes = '新版原文';
     const saved = await save(h);
-    assert.equal(saved.current.json.facts[0].o, 'reviewed');
-    assert.deepEqual(saved.ranges.pending, []);
+    assert.equal(saved.current.json.events[1].id, 'evt-2');
+    assert.deepEqual(saved.current.json.events[3].causedBy, ['evt-2']);
+    assert.equal(saved.current.json.events[2].title, '船票争执');
+    assert.deepEqual(saved.receipt.operations.map(op => op.key), ['evt-3']);
+    assert.deepEqual(saved.ranges.pending, [{ from: floor, to: floor }]);
+});
+
+test('a new summary referencing a merged event keeps both cards intact and the independent edit', async () => {
+    const h = fixture(), { session, current } = h;
+    const merge = { kind: 'merge', collection: 'events', key: 'evt-1', removeIds: ['evt-2'], patch: joinedEventPatch };
+    assert.equal(session.runTool('EditMemory', { edits: [merge, edit('f-2', 'keep')] }).changed, 2);
+    session.runTool('CompleteMaintenance', { from: 1, to: 24 });
+    session.conclude({ status: 'completed' });
+    const before = structuredClone(current.json);
+    current.json.events.push({ ...current.json.events[3], id: 'evt-5', summary: '次日出发。(#25-26)', _addedAt: 25 });
+    current.cutoff = current.store.lastSummarizedMesId = 25;
+    current.store.summaryHistory.push(createSummaryBatch(23, 25, buildSummaryUndo(before, current.json)));
+    const expected = structuredClone(current.json.events);
+    const saved = await save(h);
+    assert.deepEqual(current.json.events, expected);
+    assert.deepEqual(saved.receipt.operations.map(op => op.key), ['f-2']);
+    assert.equal(saved.outcome.code, 'target_unavailable');
+    assert.equal(h.writes, 1);
+});
+
+for (const removed of [false, true]) test(`a fact correction and duplicate deletion stay together (target removed: ${removed})`, async () => {
+    const h = fixture(), { session, current } = h;
+    const correction = { kind: 'edit', collection: 'facts', key: 'f-1', patch: { p: '物品', o: '暂时代管药箱' } };
+    const remove = { kind: 'delete', collection: 'facts', key: 'f-2' };
+    assert.equal(session.runTool('EditMemory', { edits: [correction, remove, edit('f-3', '北京')] }).changed, 3);
+    current.json.facts[1].o = '玩家补记';
+    if (removed) current.json.facts.shift();
+    const saved = await save(h);
+    assert.equal(current.json.facts.find(fact => fact.id === 'f-3').o, '北京');
+    if (removed) {
+        assert.equal(current.json.facts[0].id, 'f-2');
+        assert.equal(current.json.facts[0].o, '玩家补记');
+        assert.deepEqual(saved.receipt.operations.map(operation => operation.key), ['f-3']);
+        return;
+    }
+    assert.equal(current.json.facts[0].p, '物品');
+    assert.equal(current.json.facts.some(fact => fact.id === 'f-2'), false);
+    assert.equal(restoreMaintenance(current, saved.receipts).json.facts[1].o, '玩家补记');
 });

@@ -1,5 +1,6 @@
 import { MEMORY_COPY as copy } from './copy.js';
 import { element } from './ui-elements.js';
+import { rangeSize } from './ranges.js';
 
 /** A compact progress summary; exact ranges stay available without growing the page. */
 export function createMaintenanceRangeView({ showPending = true } = {}) {
@@ -17,14 +18,14 @@ export function createMaintenanceRangeView({ showPending = true } = {}) {
     details.append(summary, body);
     return {
         element: details,
-        update(ranges) {
+        update(ranges, compact = false) {
             const counts = rows.map(({ key, label, value }) => {
                 const items = ranges[key] || [];
                 const text = copy.ranges(items);
                 if (value.textContent !== text) value.textContent = text;
-                return copy.rangeCount(label, items.reduce((total, range) => total + range.to - range.from + 1, 0));
+                return items.length === 1 ? `${label} ${text}` : copy.rangeCount(label, rangeSize(items));
             });
-            summary.textContent = counts.join(' · ');
+            summary.textContent = compact ? copy.savedProgress : counts.join(' · ');
         },
     };
 }

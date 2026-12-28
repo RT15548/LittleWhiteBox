@@ -1,5 +1,5 @@
 import { createSummaryBaseline } from './summary-history.js';
-import { assignImportedFactIds } from './fact-identity.js';
+import { assignRecordIds } from './record-identity.js';
 import { MEMORY_DATA_COPY } from './memory-copy.js';
 import { DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
 
@@ -71,7 +71,8 @@ export function prepareImportedSummary(previous, json, boundary) {
     delete store.removedGraphPeople;
     store.json = structuredClone(json);
     for (const event of store.json.events || []) delete event[DREAM_EVENT_SOURCE_KEY];
-    store.json.facts = assignImportedFactIds(store.json.facts);
+    store.json.events = assignRecordIds('events', store.json.events || [], store);
+    store.json.facts = assignRecordIds('facts', store.json.facts || [], store);
     delete store.summaryInvalid;
     delete store.sourceInvalidFromFloor;
     delete store.sourceRollbackFromFloor;

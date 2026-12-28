@@ -62,6 +62,7 @@ test('a successful delivery is one Markdown reply after disabling and reopening;
         assert.equal(replies[0].querySelector('.xb-assistant-markdown strong').textContent, 'published');
         assert.ok(replies[0].querySelector('[data-message-action="copy"]'));
         assert.equal(chat.querySelectorAll('.xb-assistant-delivery-prelude').length, 1);
+        chat.querySelector('.xb-assistant-process-toggle').click();
         assert.equal(chat.querySelectorAll('.xb-assistant-process [data-status="failed"]').length, 1);
         assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 1);
         assert.ok(!chat.textContent.includes('reply_body_required'));
@@ -88,6 +89,7 @@ test('live delivery keeps real work visible and promotes only a successful submi
             { role: 'assistant', toolCalls: [submit] });
         state.isBusy = true;
         ui.renderMessages(chat);
+        chat.querySelector('.xb-assistant-process-toggle').click();
         assert.equal(chat.querySelectorAll('.xb-assistant-delivery-prelude').length, 1);
         assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 3);
         assert.ok(chat.querySelector('.xb-assistant-process [data-status="running"]'));

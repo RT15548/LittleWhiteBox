@@ -1,6 +1,7 @@
 import { DEFAULT_REQUIREMENTS, supportsResponseDelivery } from './protocol.js';
 import { DELIVERY_COPY } from './copy.js';
 import { SETTINGS_COPY as S } from '../../app-src/ui/settings-menu.js';
+import { chromeIcon } from '../../app-src/ui/chrome-icons.js';
 
 const COPY = {
     off: '已关闭', standard: '已开启', custom: '已开启 · 自定义要求',
@@ -17,7 +18,10 @@ export function deliveryPanelMarkup() {
             <span class="xb-assistant-api-summary-text"><strong>${DELIVERY_COPY.title}</strong><small data-delivery-status></small></span>
         </button>
         <section id="xb-assistant-delivery-popover" class="xb-assistant-settings-page" aria-labelledby="xb-assistant-delivery-title" hidden>
-            <header class="xb-assistant-api-popover-header"><strong id="xb-assistant-delivery-title">${DELIVERY_COPY.title}</strong><button data-delivery-close class="xb-assistant-text-button" type="button">${S.back}</button></header>
+            <header class="xb-assistant-api-popover-header">
+                <button data-delivery-close class="xb-assistant-chrome-button" type="button" aria-label="${S.back}">${chromeIcon('collapse')}</button>
+                <strong id="xb-assistant-delivery-title">${DELIVERY_COPY.title}</strong>
+            </header>
             <div class="xb-assistant-api-popover-body xb-assistant-delivery-form">
                 <label><input type="checkbox" data-delivery-enabled> 启用答复交付</label>
                 <p>实验性功能。你可以在这里为小白助手添加额外的工作要求，调整它最终给出的答复。</p>

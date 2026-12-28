@@ -148,25 +148,16 @@ test('alias update target can point to an existing alias and still stores the ca
     ]);
 });
 
-test('conflicting alias update does not rebind an existing alias source', () => {
+test('a new identity correction replaces the previous alias mapping and its evidence', () => {
     const result = mergeCharacterAliasEdges([
         { from: '道长', to: '李玄清', evidence: '#37 道长报出本名李玄清', _addedAt: 39 },
     ], [
-        { to: '王玄清', from: ['道长'], evidence: '#45 模型误把道长写成王玄清' },
+        { to: '王玄清', from: ['道长'], evidence: '#45 道长澄清自己姓王' },
     ], 45);
 
-    assert.deepEqual(result.accepted, []);
+    assert.deepEqual(result.accepted, result.aliases);
     assert.deepEqual(result.aliases, [
-        { from: '道长', to: '李玄清', evidence: '#37 道长报出本名李玄清', _addedAt: 39 },
-    ]);
-    assert.deepEqual(result.conflicts, [
-        {
-            from: '道长',
-            existingTo: '李玄清',
-            rejectedTo: '王玄清',
-            evidence: '#45 模型误把道长写成王玄清',
-            _addedAt: 45,
-        },
+        { from: '道长', to: '王玄清', evidence: '#45 道长澄清自己姓王', _addedAt: 45 },
     ]);
 });
 

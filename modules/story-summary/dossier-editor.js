@@ -1,5 +1,5 @@
 import { DOSSIER_COPY as C } from './dossier-copy.js';
-import { factKey, RELATION_TRENDS, parseRelationTarget, relationPredicate } from './data/fact-predicates.js';
+import { RELATION_TRENDS, parseRelationTarget, relationPredicate } from './data/fact-predicates.js';
 import { createIdentifier } from '../../shared/common/identifier.js';
 
 // A draft lives only in this dialog. Submit a one-record diff through the existing
@@ -58,7 +58,7 @@ export function createDossierEditor({ getData, postMsg, setHtml, h }) {
     function submit(remove = false) {
         if (!draft || pending) return;
         if (getData().chatIdentity !== draft.identity) { error(C.changedChat); return; }
-        const value = name => dialog.querySelector(`[name="${name}"]`)?.value.trim() || '';
+        const value = name => dialog.querySelector(`[name="${name}"]`)?.value?.trim() || '';
         let edited;
         if (!remove) {
             if (draft.section === 'arcs') {
@@ -68,13 +68,16 @@ export function createDossierEditor({ getData, postMsg, setHtml, h }) {
                     moments: value('moments').split('\n').map(text => text.trim()).filter(Boolean).map(text => previous.get(text) || { text }) };
             } else {
                 const s = draft.before?.s || draft.subject || value('s');
-                const p = draft.relation ? relationPredicate(value('p')) : value('p');
+                const target = value('p');
+                // Opening a relationship displays only the other person's name.
+                // Keep the original predicate unless that endpoint was edited.
+                const p = draft.relation
+                    ? (target === parseRelationTarget(draft.before?.p) ? draft.before.p : relationPredicate(target))
+                    : target;
                 const o = value('o');
-                if (!s || !value('p') || !o) { error(C.required); return; }
+                if (!s || !target || !o) { error(C.required); return; }
                 edited = { ...draft.before, s, p, o };
                 if (draft.relation) { if (value('trend')) edited.trend = value('trend'); else delete edited.trend; }
-                if ((!draft.before || factKey(edited) !== factKey(draft.before))
-                    && getData().facts.some(fact => !fact.retracted && factKey(fact) === factKey(edited))) { error(C.duplicate); return; }
             }
         }
         pending = `${editorId}:${++sequence}`;

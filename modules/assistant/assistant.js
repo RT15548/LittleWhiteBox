@@ -55,8 +55,8 @@ import {
     normalizeLookupScope,
 } from "./shared/lookup-scope.js";
 import {
-    normalizeAssistantSettings,
-} from "../agent-core/config.js";
+    normalizeAssistantSettings, READ_SAVED_CONFIG,
+} from './shared/config.js';
 import {
     loadSharedAgentSettings,
     onSharedAgentSettingsSaved,
@@ -229,31 +229,26 @@ async function persistAssistantSettings(patch, { silent = true } = {}) {
             normalizeWorkspaceName,
         },
     });
+    if (result.unconfirmed) settingsLoaded = false;
     if (result.ok && result.config) {
         settingsCache = result.config;
         settingsLoaded = true;
     }
-    return {
-        ok: result.ok,
-        settings: result.config,
-        error: result.error,
-    };
+    return result;
 }
 
 async function loadAssistantSettings(options = {}) {
-    if (options.force !== true && settingsLoaded && settingsCache) return settingsCache;
+    if (!options.verify && options.force !== true && settingsLoaded && settingsCache) return settingsCache;
 
     const loaded = await loadSharedAgentSettings({
         storage: AssistantStorage,
+        verify: options.verify,
         normalizeOptions: {
             defaultWorkspaceFileName: DEFAULT_WORKSPACE_FILE,
             normalizeWorkspaceName,
         },
     });
-    settingsCache = normalizeAssistantSettings(loaded || {}, {
-        defaultWorkspaceFileName: DEFAULT_WORKSPACE_FILE,
-        normalizeWorkspaceName,
-    });
+    settingsCache = loaded;
     settingsLoaded = true;
     return settingsCache;
 }
@@ -3472,10 +3467,22 @@ async function handleIframeMessage(event) {
             getAssistantHostWindow().minimize();
             break;
         }
+        case READ_SAVED_CONFIG: {
+            const requestId = payload.requestId;
+            try {
+                const config = await loadAssistantSettings({ verify: true });
+                postToIframe(iframe, { type: 'xb-assistant:host-result', payload: { requestId, ok: true, config } });
+            } catch (error) {
+                postToIframe(iframe, { type: 'xb-assistant:host-result', payload: { requestId, ok: false, error: error.message } });
+            }
+            break;
+        }
         case 'xb-assistant:save-config': {
-            const patch = payload && typeof payload === 'object' ? payload : {};
-            const requestId = String(patch.requestId || '');
+            const { requestId, ...patch } = payload ?? {};
             const result = await persistAssistantSettings(patch, { silent: false });
+            // An upload deadline gives no receipt. Leave the original request pending
+            // so the assistant checks storage instead of offering a second write.
+            if (result.unconfirmed) break;
             if (result.ok) {
                 postToIframe(iframe, {
                     type: CONFIG_SAVED,

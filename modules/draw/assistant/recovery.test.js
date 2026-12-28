@@ -41,9 +41,10 @@ test('a failed tool receipt offers a direct save action, survives another save f
     const view = createToolProcess({ project, renderText: text => document.createTextNode(text) });
     document.body.append(view.node);
     view.update(messages, true); view.update(messages, false);
-    assert.equal(view.node.querySelector('.xb-assistant-process-toggle').getAttribute('aria-expanded'), 'true', 'Recovery is visible after the run stops');
+    assert.equal(view.node.querySelector('.xb-assistant-process-toggle').getAttribute('aria-expanded'), 'false');
     const button = view.node.querySelector('.xb-assistant-operation-actions button');
     assert.ok(button);
+    assert.equal(button.closest('.xb-assistant-process-body'), null, 'Recovery remains accessible outside the collapsed history');
     button.click(); button.click();
     assert.equal(requests.length, 1, 'Concurrent clicks share the saving state');
     await tick();
@@ -56,6 +57,8 @@ test('a failed tool receipt offers a direct save action, survives another save f
     assert.equal(button.disabled, true);
     assert.equal(notices.length, 2);
     assert.deepEqual(messages, original, 'Manual saving does not rewrite model history');
+    view.node.querySelector('.xb-assistant-process-toggle').click();
+    assert.equal(view.node.querySelector('.xb-assistant-operation-actions button'), button);
     view.node.querySelector('.xb-assistant-process-toggle').click();
     assert.equal(view.node.querySelector('.xb-assistant-process-toggle').getAttribute('aria-expanded'), 'false');
 });

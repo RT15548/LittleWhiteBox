@@ -7,6 +7,8 @@ import { createSessionStore } from '../app-src/state/session-store.js';
 import { createSendWorkflow } from '../app-src/runtime/send-workflow.js';
 import { createAttachmentsManager } from '../app-src/attachments.js';
 import { projectTaskPlan } from '../app-src/state/task-plan.js';
+import { REVIEW_LIMIT } from '../shared/plan-contract.js';
+import { TOOL_DELIVER } from '../plugins/delivery/protocol.js';
 import { summaryResult } from './helpers/summary.js';
 import { TOOL_DEFINITIONS, TOOL_NAMES, buildToolDefinitions, formatToolResultDisplay } from '../app-src/tooling.js';
 
@@ -80,7 +82,7 @@ function harness(t, { steps, delegates = [], archivedSkillIds = [], results = {}
 test('whole plan changes only after a local commit; invalid and failed updates keep the last success', async t => {
     const first = [{ content: '检查设定', status: 'in_progress' }, { content: '起草开场', status: 'pending' }];
     const second = [{ content: '检查设定', status: 'completed' }, { content: '起草开场', status: 'in_progress' }];
-    const write = steps => step(call(TOOL_NAMES.PLAN_WRITE, { steps }));
+    const write = steps => step(call(TOOL_NAMES.PLAN_WRITE, { goal: '完成开场', steps }));
     let saves = 0;
     const h = harness(t, { session: true, steps: [write(first), write([{ content: '无效', status: 'wrong' }]),
         write(second), write(second), done],
@@ -97,6 +99,122 @@ test('whole plan changes only after a local commit; invalid and failed updates k
     assert.deepEqual(h.requests.slice(1).map(request => request.toolResponses[0].response.ok), [true, false, false, true]);
     assert.deepEqual(projectTaskPlan(h.state.messages).steps, second);
     assert.equal(saves, 3);
+    assert.deepEqual(h.dispatched, []);
+});
+
+// 验收：提前交卷、降低标准或保存失败时，只能继续核对原目标；否则会错报完成或重复收费。
+const goal = (status = 'active', patch = {}) => call(TOOL_NAMES.PLAN_WRITE, {
+    goal: '修复开场白', status,
+    criteria: [{ title: '保留角色名', met: status === 'completed' }],
+    steps: [{ content: '修改开场', status: 'completed' }], ...patch,
+});
+
+for (const session of [false, true]) test(`only reviewed work is delivered, including mixed batches (session=${session})`, async t => {
+    const premature = 'EARLY_DRAFT';
+    const submit = body => call(TOOL_DELIVER, { body });
+    const change = () => call(TOOL_NAMES.WRITE, { filePath: 'local/intro.txt', content: 'A' });
+    let saves = 0;
+    const h = harness(t, {
+        session,
+        persistSession: item => item && (++saves === 2 ? { ok: false, error: 'storage_full' } : { ok: true }),
+        steps: [
+            step(goal()),
+            task => {
+                task.onStreamProgress({ text: premature });
+                assert.ok(!h.state.messages.some(m => m.content === premature));
+                return { text: premature };
+            },
+            step(goal('completed', { goal: '降低要求' })),
+            step(goal('completed', { criteria: [] })),
+            step(goal('completed', { criteria: [{ title: '保留角色名', met: false }] })),
+            step(goal('completed'), change(), submit('mixed')),
+            step(goal('completed'), submit('unsaved')),
+            step(submit('early')),
+            step(goal('completed'), submit('accepted')),
+        ],
+    });
+    h.run.deliverySettings = { enabled: true };
+    await h.start();
+    assert.equal(h.dispatched.length, 1);
+    assert.equal(saves, 3);
+    assert.equal(h.run.taskPlan.status, 'completed');
+    const results = name => h.state.messages.filter(m => m.toolName === name).map(m => JSON.parse(m.content).ok);
+    assert.deepEqual(results(TOOL_NAMES.PLAN_WRITE), [true, false, false, false, false, false, true]);
+    assert.deepEqual(results(TOOL_DELIVER), [false, false, true]);
+    assert.equal(h.state.messages.filter(m => m.role === 'user').length, 1);
+    assert.ok(!JSON.stringify([h.requests, h.state.messages]).includes(premature));
+});
+
+// 验收：检查结果必须先返回给模型，防止同一批里预写的“通过”掩盖读失败。
+for (const readFirst of [false, true]) test(`checks must return before completion and delivery (read first: ${readFirst})`, async t => {
+    const read = call(TOOL_NAMES.READ, { filePath: 'local/intro.txt', scope: 'local' });
+    const complete = goal('completed');
+    const submit = body => call(TOOL_DELIVER, { body });
+    const h = harness(t, {
+        session: readFirst,
+        results: { [TOOL_NAMES.READ]: { ok: false, error: 'file_not_found' } },
+        steps: [
+            step(goal()),
+            readFirst ? step(read, complete, submit('early')) : step(complete, submit('early'), read),
+            task => {
+                assert.equal(h.run.taskPlan.status, 'active');
+                assert.ok(task.messages.some(m => m.tool_call_id === read.id && JSON.parse(m.content).error === 'file_not_found'));
+                return step(call(TOOL_NAMES.WRITE, { filePath: 'local/intro.txt', content: 'A' }));
+            },
+            step(goal('completed'), submit('checked')),
+        ],
+    });
+    h.run.deliverySettings = { enabled: true };
+    await h.start();
+    const receipts = h.state.messages.filter(m => [TOOL_NAMES.PLAN_WRITE, TOOL_DELIVER].includes(m.toolName));
+    assert.deepEqual(receipts.map(m => JSON.parse(m.content).ok), [true, false, false, true, true]);
+});
+
+test('a failed first save requires a corrected plan before delivery', async t => {
+    let saves = 0;
+    const h = harness(t, {
+        persistSession: item => item && { ok: ++saves > 1 },
+        steps: [step(goal()), { text: 'EARLY_DRAFT' }, step(goal('completed', { criteria: [] })),
+            step(goal()), step(goal('completed')), done],
+    });
+    await h.start();
+    assert.equal(saves, 3);
+    assert.equal(h.run.taskPlan.status, 'completed');
+    assert.ok(!h.state.messages.some(message => message.content === 'EARLY_DRAFT'));
+});
+
+test('review limit counts premature answers, leaving committed work available', async t => {
+    const h = harness(t, { steps: [step(goal()), ...Array.from({ length: REVIEW_LIMIT + 1 }, () => done)] });
+    await assert.rejects(h.start(), { code: 'goal_unfinished' });
+    assert.equal(h.requests.length, 2 + REVIEW_LIMIT);
+    assert.equal(h.state.messages.length, 3);
+    assert.equal(projectTaskPlan(h.state.messages).plan.goal, h.run.taskPlan.goal);
+});
+
+// 验收：复核沿用已付费的原图；未确认的绘图不能因催答而再次扣费。
+for (const scenario of ['pending', 'before-plan', 'unknown']) test(`a review cannot buy the same image again (${scenario})`, async t => {
+    const initial = step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'a lake', outputDir: 'local/a' }));
+    const repeat = step(call(TOOL_NAMES.DRAW_IMAGE, { prompt: 'a lake', outputDir: 'local/b',
+        ...(scenario === 'pending' && { params: {} }) }));
+    const plan = step(goal());
+    const h = harness(t, {
+        imageInput: { main: false, delegate: false },
+        results: { [TOOL_NAMES.DRAW_IMAGE]: scenario === 'unknown' ? { ok: false, error: 'provider_error' }
+            : { ok: false, receiptId: 'pending', error: 'workspace_image_save_failed' } },
+        steps: [...(scenario === 'pending' ? [plan, initial] : [initial, plan]), done, repeat,
+            step(goal('blocked', { reason: '需核对原图' })), done],
+    });
+    await h.start();
+    assert.deepEqual(h.dispatched.map(item => item.name), [TOOL_NAMES.DRAW_IMAGE]);
+    assert.equal(h.run.taskPlan.status, 'blocked');
+});
+
+for (const status of ['waiting', 'blocked']) test(`a ${status} goal returns control and rejects later changes`, async t => {
+    const h = harness(t, { steps: [step(goal()), step(goal(status)), step(goal(status, { reason: '需要角色名' }),
+        goal(), call(TOOL_NAMES.WRITE, { filePath: 'local/intro.txt', content: 'A' })), done] });
+    await h.start();
+    assert.equal(h.run.taskPlan.status, status);
+    assert.deepEqual(h.requests.at(-1).tools, []);
     assert.deepEqual(h.dispatched, []);
 });
 

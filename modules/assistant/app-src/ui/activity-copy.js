@@ -3,6 +3,11 @@ import { ASSISTANT_WINDOW_COPY } from '../../shared/window-layout.js';
 export const ACTIVITY_COPY = {
     callsInCode: paths => `代码涉及的调用：${paths.join(', ')}`,
     planUpdated: '更新任务计划',
+    goalUnfinished: '目标尚未确认达成，已停止自动复核。请查看计划和已有成果，再决定是否继续。',
+    reviewPending: '需要核对计划和已有结果。',
+    invalidPlan: '计划内容有误，已保留上次进度。',
+    planSaveFailed: '未能保存计划，已保留上次进度。',
+    ambiguousTools: '这批操作无法和结果一一对应，已停止执行，避免重复操作。',
     author: { user: '你', assistant: '小白助手' },
     statuses: {
         queued: '等待中',
@@ -27,10 +32,7 @@ export const ACTIVITY_COPY = {
     moreInLine: '这一行还有后续内容。',
     resultExpired: '这份结果已过期，请重新读取来源。',
     resultRangeInvalid: '读取位置无效，请使用结果提供的下一页位置。',
-    process: count => count ? `处理经过 · ${count} 项操作` : '处理经过',
-    failures: count => `${count} 项失败`,
-    unresolved: count => `${count} 项未完成或未确认`,
-    allSucceeded: '全部成功',
+    process: count => count ? `${count} 轮工具调用` : '处理经过',
     input: '消息',
     reconnect: '重连',
     runInterrupted: '本轮已中断',
@@ -76,9 +78,6 @@ export const ACTIVITY_COPY = {
     restoreFailed: '存档读取失败，已停止加载。请重新打开助手。',
     configLoadFailed: reason => `配置读取失败，请重新打开助手：${reason}`,
     sidebarToggle: collapsed => collapsed ? '打开文件目录' : '收起文件目录',
-    apiSettings: 'API 配置',
-    apiSummary: (preset, model) => `${preset} · ${model}`,
-    modelMissing: '未设置模型',
     closeAssistant: ASSISTANT_WINDOW_COPY.close,
     minimizeAssistant: ASSISTANT_WINDOW_COPY.minimize,
 };

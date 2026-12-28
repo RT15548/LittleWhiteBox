@@ -94,7 +94,7 @@ function hostHarness({ busy = false, queue = task => task() } = {}) {
         SUMMARY_TRANSFER_COPY, document: { getElementById() {} }, isTrustedMessage: () => true,
         guard: { isAnyRunning: () => busy }, getContext: () => context, getChatIdentity,
         VECTOR_WRITE_SCOPES: { IO: 'io' }, runVectorWriteTask: (_descriptor, task) => queue(task),
-        changeRecallData: (_id, task) => { replaced++; return task(); },
+        replaceSummaryData: (_id, task) => { replaced++; return task(); },
         importSummaryMemoryPackage: async () => ({ counts: { events: 1, facts: 1 } }),
         notifyStorySummaryChatState() {}, memorySaveError,
         postToFrame: data => { messages.push(data); finish(data); },

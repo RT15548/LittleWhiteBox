@@ -6,6 +6,5 @@ export const MEMORY_CHAT_MESSAGES = Object.freeze({
     regenerate: 'MEMORY_CHAT_REGENERATE',
     stop: 'MEMORY_CHAT_STOP',
     clear: 'MEMORY_CHAT_CLEAR',
-    takeover: 'MEMORY_CHAT_TAKEOVER',
     state: 'MEMORY_CHAT_STATE',
 });

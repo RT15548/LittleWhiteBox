@@ -8,7 +8,7 @@ import { createMemorySession } from './session.js';
 import { commitMemorySession, publishedMaintenanceCommit } from './commit.js';
 import { createSharedMemoryAgent, runMemoryAgent, memoryRunId } from './runner.js';
 import { repairMaintenanceIndexes } from './indexes.js';
-import { requireMemory } from './errors.js';
+import { requireMemory, retiredMaintenanceTarget } from './errors.js';
 import { memoryRunError } from './run-feedback.js';
 
 export function hasMaintenanceBoundary(current) {
@@ -23,7 +23,7 @@ export function canMaintainMemory(current, enabled, commitState) {
 
 /** The host task owns the draft and final save, independently of the iframe. */
 export async function executeMemoryTask(task, {
-    read, enabled, automaticEnabled, filterRules: currentFilterRules, summaryStyle, invalidateRecall, refreshSummary,
+    read, enabled, automaticEnabled, filterRules: currentFilterRules, summaryStyle, invalidateRecall, refreshSummary, waitForReload, isReloading, isReloadedStore,
     signal, phase = () => {}, mode = 'auto', question, history, shortcut, readMaintenance, graphWriter,
     onCall, onStream, onContext, onProgress, onUsage,
 }) {
@@ -33,11 +33,15 @@ export async function executeMemoryTask(task, {
         requireMemory(current.chatId === task.chatId && current.identity === identity, 'conflict');
         return current;
     };
-    let owner = null;
+    let owner = null, session = null;
     const readTask = (final = false) => {
-        if (!final) requireMemory(mode === 'chat' ? enabled() : automaticEnabled(), 'no_boundary');
+        requireMemory(!retiredMaintenanceTarget(signal), 'cancelled');
+        if (!final) requireMemory(enabled(), 'no_boundary');
         const current = assertIdentity();
-        requireMemory(!owner || current.store === owner, 'conflict');
+        if (owner && current.store !== owner) {
+            requireMemory(isReloadedStore?.(current.store) && session?.ownsHistory(current), 'conflict');
+            owner = current.store;
+        }
         requireMemory(!current.store?.summaryInvalid, 'invalid_history');
         requireMemory(current.json && typeof current.json === 'object', 'no_boundary');
         requireMemory(Number.isInteger(current.cutoff) && current.cutoff >= 0, 'no_boundary');
@@ -47,14 +51,22 @@ export async function executeMemoryTask(task, {
             && batches.at(-1)?.endMesId === current.cutoff, 'invalid_history');
         return current;
     };
-    const waitWritable = async (final = false) => {
-        do { await waitForMemoryCommit(signal); } while (getMemoryCommitState() === 'saving');
+    const waitForStableChat = async (recover = false) => {
+        do {
+            await waitForReload?.(signal);
+            requireMemory(!signal?.aborted, 'cancelled');
+            if (recover || getMemoryCommitState() === 'saving') await waitForMemoryCommit(signal, { recover });
+        } while (isReloading?.() || getMemoryCommitState() === 'saving');
+    };
+    const startAutomatic = async () => {
+        await waitForStableChat(true);
+        if (!automaticEnabled()) return null;
         assertMemoryWritable(task.chatId);
-        return readTask(final);
+        return readTask();
     };
     // Reads during recovery use confirmed memory, not the installed but unconfirmed save.
     const readCurrent = async () => {
-        if (getMemoryCommitState() === 'saving') await waitForMemoryCommit(signal);
+        await waitForStableChat();
         const current = readTask();
         const published = getPublishedSummaryMemory();
         return { ...current, store: published.storySummary, json: published.storySummary.json,
@@ -64,20 +76,30 @@ export async function executeMemoryTask(task, {
     if (mode === 'chat') {
         current = assertIdentity();
         if (hasMaintenanceBoundary(current) && enabled() && getMemoryCommitState() === 'saving') {
-            await waitForMemoryCommit(signal);
+            await waitForStableChat();
             current = assertIdentity();
         }
-        task = { ...task, start: 0, cutoff: current.cutoff };
+        // A queued question acquires its actual boundary only when it starts.
+        // The scheduler uses that same boundary to retire deleted targets.
+        task.start = 0;
+        task.cutoff = current.cutoff;
     } else {
-        current = await waitWritable();
-        requireMemory(current.cutoff === task.cutoff, 'conflict');
+        // readTask verifies the original batch still exists. A later batch
+        // can already be queued by the time the preceding save settles.
+        current = await startAutomatic();
+        if (!current) return { status: 'cancelled', code: 'maintenance_disabled' };
     }
     const canMaintain = canMaintainMemory(current, enabled(), getMemoryCommitState());
     if (shortcut) requireMemory(canMaintain, getMemoryCommitState() === 'unconfirmed' ? 'metadata_unconfirmed' : 'no_boundary');
     const batch = canMaintain ? current.store.summaryHistory.find(entry => entry.endMesId === task.cutoff) : null;
-    const session = canMaintain ? createMemorySession({ ...current, ...task,
+    session = canMaintain ? createMemorySession({ ...current, ...task,
         filterRules: batch?.policy ? batch.policy.filterRules : currentFilterRules() }) : null;
     owner = current.store;
+    if (mode === 'auto') {
+        requireMemory(session, 'no_boundary');
+        const ranges = session.task();
+        if (!ranges.pending.length) return { status: 'completed', ranges };
+    }
     let index = { status: 'ready' }, latest = null, prepared = null, saveError = null;
     async function publishResult(committed, runId) {
         if (latest === committed) return committed;
@@ -101,27 +123,51 @@ export async function executeMemoryTask(task, {
             throw Object.assign(error, { code: 'memory_refresh_failed', confirmed: true, commitResult: committed });
         }
     }
+    const ports = {
+        read: () => {
+            requireMemory(!isReloading?.(), 'reload_pending');
+            return readTask(true);
+        },
+        async commit(next, previous, impact, validate) {
+            phase('saving');
+            return commitSummaryMemory(task.chatId, next, { previous, validate, invalidate: async () => {
+                if (!impact.summary && !impact.atomIds.length) return;
+                if (impact.eventIds.length || impact.atomIds.length) cancelEmbeddingWriteTasks('Memory records edited');
+                invalidateRecall();
+                if (impact.eventIds.length) await deleteEventVectorsByIds(task.chatId, impact.eventIds);
+                if (impact.atomIds.length) await deleteStateVectorsByIds(task.chatId, impact.atomIds);
+                await clearRecallRuntime(task.chatId);
+            } });
+        },
+    };
+    // Never hold the writer while waiting for a reload. CHAT_CHANGED can
+    // itself need this queue before the host releases its reload mutex.
+    const submit = async edit => {
+        const retry = Symbol('wait outside writer');
+        for (;;) {
+            if (!signal?.aborted) await waitForStableChat(true);
+            const result = await runVectorWriteTask({ chatId: task.chatId, kind: 'memory-maintenance-commit', scope: VECTOR_WRITE_SCOPES.CONSISTENCY }, async () => {
+                requireMemory(!retiredMaintenanceTarget(signal), 'cancelled');
+                if (isReloading?.() || getMemoryCommitState() === 'saving') {
+                    requireMemory(!signal?.aborted, 'cancelled');
+                    return retry;
+                }
+                const writingTo = readTask(true).store;
+                try {
+                    return await commitMemorySession(session, edit, ports);
+                } catch (error) {
+                    if (!signal?.aborted && !error.uncertain && (error.code === 'reload_pending'
+                        || error.code === 'metadata_draft_conflict' && (isReloading?.()
+                            || writingTo !== read().store && isReloadedStore?.(read().store)))) return retry;
+                    throw error;
+                }
+            });
+            if (result !== retry) return result;
+        }
+    };
     const save = async edit => {
         try {
-            const committed = await runVectorWriteTask({ chatId: task.chatId, kind: 'memory-maintenance-commit', scope: VECTOR_WRITE_SCOPES.CONSISTENCY }, async () => {
-                readTask(true); // Chat switches discard drafts even when the request was stopped.
-                requireMemory(!(signal?.aborted && getMemoryCommitState() === 'saving'), 'cancelled');
-                if (!signal?.aborted) await waitWritable(true);
-                return commitMemorySession(session, edit, {
-                    read: () => readTask(true),
-                    async commit(next, previous, impact, validate) {
-                        phase('saving');
-                        return commitSummaryMemory(task.chatId, next, { previous, validate, maintenanceWrite: true, invalidate: async () => {
-                            if (!impact.summary && !impact.atomIds.length) return;
-                            if (impact.eventIds.length || impact.atomIds.length) cancelEmbeddingWriteTasks('Memory records edited');
-                            invalidateRecall();
-                            if (impact.eventIds.length) await deleteEventVectorsByIds(task.chatId, impact.eventIds);
-                            if (impact.atomIds.length) await deleteStateVectorsByIds(task.chatId, impact.atomIds);
-                            await clearRecallRuntime(task.chatId);
-                        } });
-                    },
-                });
-            });
+            const committed = await submit(edit);
             requireMemory(committed, 'cancelled');
             prepared = committed;
             saveError = null;
@@ -179,7 +225,9 @@ export async function executeMemoryTask(task, {
         }
         throw error;
     }
+    await waitForReload?.(signal);
     assertIdentity();
+    if (mode === 'auto' && !automaticEnabled()) return { status: 'cancelled', code: 'maintenance_disabled' };
     const saveGraphChoices = mode === 'chat' && graphWriter?.();
     const result = await runMemoryAgent(session, { ...agent, signal, mode, question, history, runId, review: shortcut?.review,
         summaryStyle: summaryStyle(),

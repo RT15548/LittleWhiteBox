@@ -11,7 +11,7 @@ export function continuationPrompt(truncated, deliveryStep) {
 }
 
 // Compare parsed arguments, ignoring object key order but preserving array order.
-function orderedObject(_key, value) {
+export function orderedObject(_key, value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
 }

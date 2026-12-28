@@ -1,5 +1,23 @@
 export { memoryDigest, memoryPolicy } from '../data/memory-policy.js';
 import { ARC_PROGRESS_MAX } from '../generate/arc-progress.js';
+import { DREAM_EVENT_SOURCE_KEY } from '../dream/event-source.js';
+
+// A foreground reply can bind a dream to an event without changing the story.
+export function maintenanceContent(collection, value) {
+    if (collection !== 'events' || !value || !Object.hasOwn(value, DREAM_EVENT_SOURCE_KEY)) return value;
+    const content = { ...value };
+    delete content[DREAM_EVENT_SOURCE_KEY];
+    return content;
+}
+
+// A rollback changes story fields. Keep the current locator only for the same event.
+export function restoreRecord(collection, previous, current) {
+    const restored = structuredClone(previous);
+    if (collection === 'events' && restored?.id && restored.id === current?.id && current[DREAM_EVENT_SOURCE_KEY]) {
+        restored[DREAM_EVENT_SOURCE_KEY] = current[DREAM_EVENT_SOURCE_KEY];
+    }
+    return restored;
+}
 
 export const recordHandle = record => `${record.collection}:${record.key}`;
 
@@ -19,7 +37,7 @@ export function projectEventCard({ collection, key, value }) {
 // Model I/O uses one-based source floors and the generation progress scale.
 // Bookkeeping is exposed as read-only provenance, not editable story content.
 export function projectMemoryRecord(record, history = [], ownership) {
-    const value = structuredClone(record.value);
+    const value = structuredClone(maintenanceContent(record.collection, record.value));
     if (value && typeof value === 'object') {
         delete value._addedAt;
         delete value.quality;

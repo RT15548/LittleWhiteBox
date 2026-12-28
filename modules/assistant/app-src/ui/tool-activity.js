@@ -1,5 +1,6 @@
 import { describeToolCall, isWebTool, TOOL_NAMES } from '../tooling.js';
 import { isAssistantWithoutReply } from '../state/message-history.js';
+import { imageResultFiles } from '../../shared/image-tools.js';
 import { deliveredText } from '../../plugins/delivery/history.js';
 import { TOOL_DELIVER } from '../../plugins/delivery/protocol.js';
 import { DELIVERY_COPY } from '../../plugins/delivery/copy.js';
@@ -20,6 +21,10 @@ function parseRecord(text) {
 
 export function toolOutcome(result, toolName = result?.toolName) {
     if (!result) return { status: 'unconfirmed', note: '' };
+    if (result.error === 'goal_review_required') return { status: 'failed', note: ACTIVITY_COPY.reviewPending };
+    if (toolName === TOOL_NAMES.PLAN_WRITE && result.ok === false) {
+        return { status: 'failed', note: result.error === 'plan_save_failed' ? ACTIVITY_COPY.planSaveFailed : ACTIVITY_COPY.invalidPlan };
+    }
     if (result.error === 'tool_timeout' || result.error === 'tool_aborted') {
         if (isWebTool(toolName) || toolName === TOOL_NAMES.INSPECT_PAGE || toolName === TOOL_NAMES.READ_LOGS) {
             return { status: result.error === 'tool_aborted' ? 'stopped' : 'failed', note: shortText(result.message) };
@@ -77,8 +82,24 @@ function submissionActivity(status, hasReceipt) {
     return Object.hasOwn(DELIVERY_COPY.submission, status) ? status : 'unconfirmed';
 }
 
+// The timeline and the independent image gallery share one lightweight projection.
+// Drop parsed file contents and logs; only drawing receipts can offer a recovery action.
+const receipts = new WeakMap();
+export function toolReceipt(message) {
+    const { content, toolName } = message;
+    const cached = receipts.get(message);
+    if (cached && cached.content === content && cached.toolName === toolName) return cached;
+    const result = parseRecord(content);
+    const value = { content, toolName, images: imageResultFiles(result), outcome: toolOutcome(result, toolName) };
+    if (toolName === TOOL_NAMES.DRAW_IMAGE || toolName === TOOL_NAMES.SAVE_DRAW_IMAGES) {
+        value.drawing = result && { receiptId: result.receiptId, pending: result.pending };
+    }
+    receipts.set(message, value);
+    return value;
+}
+
 export function createToolActivityProjection(getActivity = () => null, getActions = () => []) {
-    const calls = new WeakMap(), receipts = new WeakMap();
+    const calls = new WeakMap();
 
     function label(call) {
         if (DELIVERY_COPY.activity.has(call.name)) return DELIVERY_COPY.activity.get(call.name);
@@ -91,50 +112,50 @@ export function createToolActivityProjection(getActivity = () => null, getAction
         return label;
     }
 
-    function outcome(message) {
-        const cached = receipts.get(message);
-        if (cached?.content === message.content) return cached.value;
-        const value = toolOutcome(parseRecord(message.content), message.toolName);
-        receipts.set(message, { content: message.content, value });
-        return value;
-    }
-
-    return function project(messages) {
-        const rows = [], counts = { total: 0, succeeded: 0, failed: 0, unresolved: 0 };
+    return function project(messages, expanded = true) {
+        const rows = [], actions = new Map(), counts = { rounds: 0, failed: 0 };
         for (let index = 0; index < messages.length; index++) {
             const message = messages[index];
             if (!isToolProcessStep(message)) continue;
-            if (message.thoughts?.length) {
+            if (expanded && message.thoughts?.length) {
                 rows.push({ type: 'thoughts', message });
             }
-            if (message.content?.trim()) rows.push({ key: message, type: 'text', text: message.content });
+            if (expanded && message.content?.trim()) rows.push({ key: message, type: 'text', text: message.content });
+            const batch = message.toolCalls;
+            if (!batch?.length) continue;
+            if (!expanded && !batch.some(call => [TOOL_DELIVER, TOOL_NAMES.DRAW_IMAGE, TOOL_NAMES.SAVE_DRAW_IMAGES].includes(call.name))) {
+                counts.rounds++;
+                continue;
+            }
+            let counted = false;
             const results = new Map();
             for (let next = index + 1; messages[next]?.role === 'tool'; next++) {
                 const result = messages[next];
                 results.set(result.toolCallId, next);
             }
-            for (const call of message.toolCalls || []) {
+            for (const call of batch) {
                 const resultIndex = results.get(call.id);
                 const candidate = messages[resultIndex];
                 const result = candidate?.toolName === call.name ? candidate : null;
-                let value = result ? outcome(result)
+                if (call.name === TOOL_DELIVER && result && deliveredText(messages, resultIndex) !== undefined) continue;
+                if (call.name !== TOOL_DELIVER || result || !['queued', 'preparing', 'running'].includes(getActivity(call))) counted = true;
+                if (result && (call.name === TOOL_NAMES.DRAW_IMAGE || call.name === TOOL_NAMES.SAVE_DRAW_IMAGES)) {
+                    for (const action of getActions(call, toolReceipt(result).drawing)) actions.set(action.id, action);
+                }
+                if (!expanded) continue;
+                let value = result ? toolReceipt(result).outcome
                     : { status: getActivity(call) || 'unconfirmed', note: '' };
-                let title, attention;
+                let title;
                 if (call.name === TOOL_DELIVER) {
-                    if (result && deliveredText(messages, resultIndex) !== undefined) continue;
                     const status = submissionActivity(value.status, !!result);
                     value = { status, note: '' };
                     title = DELIVERY_COPY.submission[status];
-                    attention = status === 'failed' || status === 'stopped' || status === 'unconfirmed';
                 }
-                counts.total++;
-                if (value.status === 'succeeded') counts.succeeded++;
-                else if (value.status === 'failed') counts.failed++;
-                else counts.unresolved++;
-                rows.push({ key: call, type: 'tool', label: title ?? label(call), ...value, attention,
-                    actions: result ? getActions(call, parseRecord(result.content)) : [] });
+                if (value.status === 'failed') counts.failed++;
+                rows.push({ key: call, type: 'tool', label: title ?? label(call), ...value, receipt: result });
             }
+            if (counted) counts.rounds++;
         }
-        return { rows, counts };
+        return { rows, counts, actions };
     };
 }

@@ -1,11 +1,11 @@
 import { MEMORY_COPY as copy } from './copy.js';
-import { comparisonRows, memoryLabel, operationTitle } from './presentation.js';
+import { comparisonRows, memoryLabel, maintenanceReason, receiptHeadline } from './presentation.js';
 import { element, button, disclosure } from './ui-elements.js';
 import { createOperationList } from './operation-list.js';
 import { reportMarkdown } from './report-markdown.js';
 import { createMemoryChatDialog } from './chat-ui.js';
-import { memoryChatErrorText } from './chat-copy.js';
 import { createMaintenanceRangeView } from './range-view.js';
+import { rangeSize, subtractRanges } from './ranges.js';
 
 export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
     let chatId = null;
@@ -25,9 +25,23 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
     const settingsState = element('p', 'memory-settings-state');
     settingsState.setAttribute('role', 'status');
     authorization.append(label, element('p', 'memory-hint', copy.behavior), api, settingsState);
-    const cancel = button(copy.cancel, () => send('MEMORY_MAINTENANCE_CANCEL'));
+    const resume = button(copy.resume, () => {
+        resume.disabled = true;
+        send('MEMORY_MAINTENANCE_RESUME', { chatId });
+    });
+    resume.dataset.action = 'resume-maintenance';
+    const cost = element('small', 'memory-hint', copy.resumeCost);
+    cost.id = 'memory-resume-cost';
+    resume.setAttribute('aria-describedby', cost.id);
     const recordsHeading = element('div', 'memory-records-heading');
-    recordsHeading.append(element('h3', '', copy.heading), cancel);
+    recordsHeading.append(element('h3', '', copy.current), resume);
+    const live = element('div', 'memory-live');
+    const totals = element('span');
+    const assignment = element('span');
+    const queued = element('span');
+    const meter = element('progress');
+    meter.setAttribute('aria-label', copy.current);
+    live.append(assignment, meter, totals, queued);
     const state = element('p', 'memory-state');
     state.setAttribute('role', 'status');
     state.setAttribute('aria-live', 'polite');
@@ -47,13 +61,18 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
     repair.setAttribute('aria-describedby', repairHint.id);
     index.append(indexDetails, repair);
     const list = element('div', 'memory-results');
+    const loaded = new Map();
+    const inactive = disclosure('', 'memory-inactive');
+    const inactiveList = element('div');
+    inactive.append(inactiveList);
+    inactive.hidden = true;
     const empty = element('div', 'memory-empty');
     const emptyHint = element('p');
     empty.append(element('p', 'memory-empty-title', copy.empty), emptyHint);
     const more = button(copy.more, () => { more.disabled = true; send('MEMORY_MAINTENANCE_QUERY', { offset: next }); });
     more.classList.add('memory-more');
-    root.append(authorization, recordsHeading, ranges, state, index, list, empty, more);
-    cancel.hidden = index.hidden = more.hidden = true;
+    root.append(authorization, recordsHeading, state, live, ranges, cost, index, element('h3', 'memory-history-heading', copy.heading), list, inactive, empty, more);
+    resume.hidden = cost.hidden = live.hidden = index.hidden = more.hidden = true;
     const updateEmpty = () => { emptyHint.textContent = toggle.checked ? copy.emptyEnabled : copy.emptyDisabled; };
     toggle.onchange = () => { settingsState.textContent = ''; updateEmpty(); };
     updateEmpty();
@@ -85,10 +104,12 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
         chatId = nextChatId;
         chat.setChat(nextChatId);
         clearReceipts();
+        inactive.hidden = true;
+        inactive.open = false;
         next = null;
         runIds = [];
         more.hidden = true;
-        cancel.hidden = index.hidden = empty.hidden = true;
+        resume.hidden = cost.hidden = live.hidden = index.hidden = empty.hidden = true;
         indexMessage.textContent = '';
         state.textContent = copy.loading;
         ranges.hidden = true;
@@ -213,20 +234,18 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
             const meta = element('span', 'memory-receipt-meta');
             const time = element('time', '', new Date(receipt.createdAt).toLocaleString());
             time.dateTime = new Date(receipt.createdAt).toISOString();
-            meta.append(element('span', '', copy.boundary(receipt.cutoff)), time);
-            const titles = element('span', 'memory-receipt-titles');
-            for (const operation of receipt.operations.slice(-2)) titles.append(element('strong', '', operationTitle(operation)));
-            if (!receipt.operations.length) titles.append(element('strong', '', copy.noChanges));
-            if (receipt.operations.length > 2) titles.append(element('span', 'memory-hint', copy.moreChanges(receipt.operations.length - 2)));
-            const counts = Object.entries(receipt.counts).filter(([, count]) => count > 0).map(([key, count]) => copy.count(copy[key], count));
-            summary.append(meta, titles);
-            if (counts.length) summary.append(element('span', 'memory-counts', counts.join(' · ')));
+            const headline = receiptHeadline(receipt);
+            details.inactive = headline.inactive;
+            details.outcome = receipt.outcome;
+            meta.append(element('span', 'memory-receipt-range', headline.details), time);
+            details.classList.toggle('is-quiet', !receipt.operations.length);
+            summary.append(element('strong', 'memory-receipt-title', headline.title), meta);
+            if (headline.note) summary.append(element('span', 'memory-hint', headline.note));
+            if (receipt.operations.length && receipt.summary && receipt.outcome?.status === 'completed') {
+                summary.append(element('span', 'memory-receipt-preview', receipt.summary));
+            }
             const coverage = receipt.coverage;
-            if (coverage.missingAnchors.length) summary.append(element('span', 'memory-outstanding', copy.count(copy.missing, coverage.missingAnchors.length)));
-            if (receipt.outcome) summary.append(element('span', 'memory-hint', copy.states[receipt.outcome.status]));
-            const failureCode = receipt.outcome?.code || receipt.outcome?.error?.code;
-            failure.textContent = memoryChatErrorText({ ...receipt.outcome?.error, code: failureCode,
-                message: receipt.outcome?.error?.message || copy.errors[failureCode], stage: receipt.outcome?.stage || receipt.outcome?.error?.stage });
+            failure.textContent = headline.reason;
             failure.hidden = !failure.textContent;
             completed.hidden = !receipt.completed?.length;
             completedView.update({ completed: receipt.completed });
@@ -262,16 +281,45 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
         return details;
     }
 
-    // Known causes keep their own copy; anything else shows the recorded reason instead of a generic guess.
-    function failureState({ code, error, progress }) {
-        const cause = copy.errors[code] && code !== 'agent_failed' ? copy.errors[code] : memoryChatErrorText({ ...error, code });
-        return [cause, progress?.saved > 0 && copy.saved(progress.saved), error && copy.resume].filter(Boolean).join('\n');
+    function updateProgress(current, saved, running) {
+        const { progress, status, cutoff, queuedThrough } = current;
+        const tracking = running && progress?.assigned?.length && status !== 'indexing';
+        live.hidden = !tracking;
+        if (tracking) {
+            const remaining = subtractRanges(progress.assigned, progress.registered);
+            const total = rangeSize(progress.assigned), done = total - rangeSize(remaining);
+            assignment.textContent = copy.assigned(copy.ranges(progress.assigned));
+            meter.max = total;
+            meter.value = done;
+            totals.textContent = done ? copy.registered(done, total) : '';
+            queued.textContent = queuedThrough > cutoff ? copy.queued(copy.sourceRange(cutoff + 1, queuedThrough)) : '';
+        }
+        const reason = maintenanceReason(current);
+        let message = reason || copy.states[status] || '';
+        if (running && progress && status !== 'indexing') message = copy.progress(progress) || message;
+        else if (saved?.cutoff > 0 && ['idle', 'completed'].includes(status)) {
+            message = saved.pending.length ? '' : copy.upToDate;
+        }
+        if (current.finishing) message = [message, copy.finishing].filter(Boolean).join('\n');
+        if (!running && !['history_invalid', 'unconfirmed'].includes(status) && saved?.pending.length) {
+            const latest = status === 'idle' && loaded.get(runIds[0])?.outcome;
+            if (latest) message = maintenanceReason(latest) || message;
+            const onlyNewAnchors = status === 'completed' && current.deferredAnchors?.length
+                && !subtractRanges(saved.pending, current.deferredAnchors).length;
+            message = [message, current.saved && copy.saved(current.saved),
+                (onlyNewAnchors ? copy.deferredAnchors : copy.remaining)(rangeSize(saved.pending))].filter(Boolean).join(' · ');
+        }
+        state.textContent = message;
+        state.dataset.status = status;
+        resume.hidden = cost.hidden = !current.canResume;
+        resume.disabled = !current.canResume;
     }
 
     function clearReceipts(keep = new Set()) {
-        for (const node of [...list.children]) if (!keep.has(node.dataset.receiptId)) {
+        for (const [id, node] of loaded) if (!keep.has(id)) {
             node.dispose();
             node.remove();
+            loaded.delete(id);
         }
     }
 
@@ -307,22 +355,14 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
             if (data.chatId != null) setChat(data.chatId);
             if (data.ranges) {
                 ranges.hidden = data.ranges.cutoff < 1;
-                rangeView.update(data.ranges);
-            }
+                rangeView.update(data.ranges, !!data.state?.progress?.assigned && ['running', 'saving'].includes(data.state.status));
+            } else if (data.ranges === null) ranges.hidden = true;
             const running = ['running', 'queued', 'saving', 'indexing'].includes(data.state?.status);
             const blocked = ['unconfirmed', 'source_invalid', 'history_invalid'].includes(data.state?.status);
-            state.textContent = !blocked && data.state?.status === 'failed' ? failureState(data.state) : copy.states[data.state?.status] || '';
-            if (running && data.state?.progress) {
-                const ownsAction = data.state.status === 'running' || data.state.status === 'saving' && copy.actions[data.state.progress.action];
-                const progress = copy.progress({ ...data.state.progress, ...(ownsAction ? {} : { action: null }) });
-                state.textContent = ownsAction ? progress : [state.textContent, progress].filter(Boolean).join(' · ');
-            }
-            state.dataset.status = data.state?.status || 'idle';
             updateEmpty();
-            cancel.hidden = !running;
-            cancel.disabled = data.state?.status === 'saving';
+            if (running) empty.hidden = true;
             repair.disabled = running || blocked;
-            if (data.stateOnly) return;
+            if (data.stateOnly) return updateProgress(data.state, data.ranges, running);
             index.hidden = blocked || data.index?.status !== 'pending';
             indexMessage.textContent = data.index?.status === 'pending' ? copy.indexPending(data.index) : '';
             if (data.total != null) {
@@ -330,19 +370,25 @@ export function createMemoryMaintenancePage(root, send, { openApi } = {}) {
                 clearReceipts(new Set(runIds));
             }
             for (const receipt of data.items || []) {
-                const existing = [...list.children].find(node => node.dataset.receiptId === receipt.id);
+                const existing = loaded.get(receipt.id);
                 const signature = JSON.stringify(receipt);
                 const node = existing || renderReceipt(receipt);
                 if (existing && existing._receipt !== signature) existing.update(receipt);
                 node._receipt = signature;
-                if (!existing) list.append(node);
+                if (!existing) loaded.set(receipt.id, node);
             }
-            const loaded = new Map([...list.children].map(node => [node.dataset.receiptId, node]));
-            runIds.filter(id => loaded.has(id)).forEach((id, position) => {
+            let shown = 0, folded = 0;
+            for (const id of runIds) {
                 const node = loaded.get(id);
-                if (list.children[position] !== node) list.insertBefore(node, list.children[position] || null);
-            });
-            empty.hidden = list.children.length > 0 || running || blocked || !!data.state?.code;
+                if (!node) continue;
+                const fold = node.inactive;
+                const target = fold ? inactiveList : list, position = fold ? folded++ : shown++;
+                if (target.children[position] !== node) target.insertBefore(node, target.children[position] || null);
+            }
+            inactive.hidden = !folded;
+            inactive.firstElementChild.textContent = copy.noProgressHistory(folded);
+            updateProgress(data.state || { status: 'idle' }, data.ranges, running);
+            empty.hidden = loaded.size > 0 || running || blocked || !!data.state?.code;
             // New runs may arrive while older pages are open. Query the first gap,
             // not the number of mounted cards, so an unseen middle page is not skipped.
             const missing = runIds.findIndex(id => !loaded.has(id));

@@ -60,6 +60,9 @@ const bundled = await build({
 // eslint-disable-next-line no-unsanitized/method -- Generated local test bundle, never external code.
 const mod = await import(await createTestModuleUrl(bundled.outputFiles[0].text));
 const originalFetch = globalThis.fetch;
+const completion = (from = 1, to = 24) => ({ id: 'completion', name: 'CompleteMaintenance', arguments: JSON.stringify({ from, to }) });
+const reviewed = (from, to) => ({ toolCalls: [completion(from, to),
+    { id: 'delivery', name: 'deliver_response', arguments: JSON.stringify({ body: 'Review finished.' }) }] });
 after(() => { globalThis.fetch = originalFetch; delete globalThis.__maintenanceSchedulerTest; });
 const memory = () => host.metadata.extensions.LittleWhiteBox;
 const store = () => memory().storySummary;
@@ -73,7 +76,7 @@ beforeEach(() => {
     const fixture = maintenanceFixture();
     Object.assign(host, { fixture, enabled: true, config: { memoryMaintenanceEnabled: true, textFilterRules: [], prompts: { summaryStyle: '' } },
         requests: [], writes: 0, files: [], confirmations: [], listeners: new Set(), afterSave: null, beforeReadback: null, onRunFinished: null,
-        respond: async () => ({ text: 'Review finished.' }),
+        respond: async () => reviewed(), reloading: null,
         metadata: { extensions: { LittleWhiteBox: {
             storySummary: { json: fixture.json, lastSummarizedMesId: fixture.cutoff,
                 summaryHistory: [mod.createSummaryBaseline(fixture.cutoff)] },
@@ -97,6 +100,9 @@ beforeEach(() => {
     });
     const diagnostics = createSummaryDiagnostics();
     host.maintenance = mod.createMemoryMaintenanceHost({
+        prepareInput: signal => host.prepareInput?.(signal),
+        waitForReload: () => host.reloading?.promise,
+        isReloading: () => !!host.reloading,
         readSummaryDiagnostics: args => diagnostics.read(getChatIdentity(host.context), args),
         isEnabled: () => host.enabled,
         invalidateRecall() {}, refreshSummary() {},
@@ -130,8 +136,7 @@ function loadChatFile(file, reload = false) {
 }
 function switchLoadedChat(kind) {
     const previous = host.currentFile;
-    if (kind === 'reload') loadChatFile(previous, true);
-    else loadChatFile(createChatFile({ chatId: kind === 'chat' ? 'another-chat' : previous.chatId,
+    loadChatFile(createChatFile({ chatId: kind === 'chat' ? 'another-chat' : previous.chatId,
         avatar: kind === 'character' ? 'another-character.png' : previous.avatar }));
     host.maintenance.reset();
 }
@@ -176,7 +181,7 @@ async function appendSummary() {
 const options = { timeout: 5000 };
 test('a summary submitted during saving waits and runs exactly once after confirmation', options, async t => {
     const saving = await holdSave(t);
-    const finished = waitForStatus('partial');
+    const finished = waitForStatus('completed');
     submitted();
     await nextTurn();
     assert.equal(mod.getMemoryCommitState(), 'saving');
@@ -186,13 +191,13 @@ test('a summary submitted during saving waits and runs exactly once after confir
     await saving.saved;
     const result = await finished;
     assert.equal(host.requests.length, 1);
-    assert.deepEqual(result.ranges.pending, [{ from: 1, to: 24 }]);
+    assert.deepEqual(result.ranges.pending, []);
     await nextTurn();
     assert.equal(host.requests.length, 1);
 });
 
 test('a writer starting between readiness and resumption does not consume the trigger', options, async t => {
-    const finished = waitForStatus('partial');
+    const finished = waitForStatus('completed');
     submitted();
     // Drain starts first; this writer acquires metadata before the initial
     // asynchronous readiness check resumes in the next microtask.
@@ -204,6 +209,107 @@ test('a writer starting between readiness and resumption does not consume the tr
     await saving.saved;
     await finished;
     assert.equal(host.requests.length, 1);
+});
+
+// A host reload replaces both metadata and message objects. The existing
+// request must commit only to the validated new owner (cost: edits lost).
+test('a same-chat reload keeps the active draft and reads the reloaded dialogue', options, async () => {
+    const original = store();
+    host.respond = async request => {
+        if (host.requests.length === 1) return { toolCalls: [completion(1, 6)] };
+        if (host.requests.length === 2) {
+            loadChatFile(host.currentFile, true);
+            host.context.chat = structuredClone(host.context.chat);
+            host.context.chat[1].mes = 'reloaded';
+            host.maintenance.reload();
+            return { toolCalls: [{ id: 'source', name: 'ReadSource', arguments: '{"floor":2}' }] };
+        }
+        assert.equal(JSON.parse(request.messages.at(-1).content).items[0].text, 'reloaded');
+        return reviewed(7, 24);
+    };
+    const finished = waitForStatus('completed');
+    submitted();
+    const result = await finished;
+    assert.equal(host.requests.length, 3);
+    assert.equal(host.requests[0].signal.aborted, false);
+    assert.equal(original.summaryHistory[0].maintenance.length, 0);
+    assert.equal(host.writes, 1);
+    assert.deepEqual(host.currentFile.disk, host.metadata);
+    assert.deepEqual(result.ranges.pending, []);
+});
+
+test('a reload starting while maintenance is queued can use the same writer without a second model call', options, async t => {
+    const held = deferred(), release = deferred(), reload = deferred(), queued = deferred();
+    const descriptor = { chatId: host.context.chatId, scope: mod.VECTOR_WRITE_SCOPES.CONSISTENCY };
+    const blocking = mod.runVectorWriteTask({ ...descriptor, kind: 'fixture-hold' }, async () => {
+        held.resolve(); await release.promise;
+    });
+    t.after(() => { host.reloading = null; release.resolve(); reload.resolve(); });
+    await held.promise;
+    t.after(mod.observeVectorWrites(() => {
+        if (mod.getVectorWriteState().pendingWrites === 1) queued.resolve();
+    }));
+    const finished = waitForStatus('completed');
+    submitted();
+    await queued.promise;
+    host.reloading = reload;
+    const reloaded = mod.runVectorWriteTask({ ...descriptor, kind: 'source-sync' }, async () => {
+        assert.equal(host.writes, 0);
+        loadChatFile(host.currentFile, true);
+        host.maintenance.reload();
+        host.reloading = null;
+        reload.resolve();
+    });
+    release.resolve();
+    await Promise.all([blocking, reloaded, finished]);
+    assert.equal(host.requests.length, 1);
+    assert.equal(host.writes, 1);
+    assert.deepEqual(host.currentFile.disk, host.metadata);
+});
+
+test('only a deletion inside the active boundary cancels, without a stale save', options, async () => {
+    host.respond = async request => {
+        if (host.requests.length === 1) return { toolCalls: [completion(1, 6)] };
+        assert.equal(host.maintenance.deleted(24), false);
+        assert.equal(request.signal.aborted, false);
+        assert.equal(host.maintenance.deleted(23), true);
+        return reviewed(7, 24);
+    };
+    const stopped = waitForStatus('cancelled');
+    submitted();
+    assert.equal((await stopped).state.code, 'floors_deleted');
+    assert.equal(host.writes, 0);
+    assert.equal(host.requests.length, 2);
+});
+
+test('a question uses the summary boundary at execution time to prevent a stale write after rollback', options, async () => {
+    host.respond = async () => {
+        if (host.requests.length === 1) return { toolCalls: [completion()] };
+        assert.equal(host.maintenance.rolledBack(23), false);
+        assert.equal(host.maintenance.rolledBack(22), true);
+        return { text: 'late answer' };
+    };
+    await host.maintenance.chat.send(chatRequest('检查现有记忆'));
+    assert.equal(host.maintenance.chat.snapshot().turns[0].status, 'cancelled');
+    assert.equal(host.requests.length, 2);
+    assert.equal(host.writes, 0);
+});
+
+test('an explicit resume uses the confirmed gap once and rejects stale or duplicate clicks', options, async () => {
+    host.respond = async () => host.requests.length === 1 ? { toolCalls: [completion(1, 6)] } : { text: 'early' };
+    const failed = waitForStatus('failed');
+    submitted();
+    assert.equal((await failed).state.canResume, true);
+    assert.equal(host.requests.length, 4);
+    host.respond = async () => reviewed(7, 24);
+    const finished = waitForStatus('completed');
+    assert.equal(host.maintenance.resume('different-chat'), false);
+    assert.equal(host.maintenance.resume(host.context.chatId), true);
+    assert.equal(host.maintenance.resume(host.context.chatId), false);
+    assert.deepEqual((await finished).ranges.pending, []);
+    assert.equal(host.maintenance.resume(host.context.chatId), false);
+    assert.deepEqual(JSON.parse(host.requests.at(-1).messages[0].content).task.pending, [{ from: 7, to: 24 }]);
+    assert.equal(host.requests.length, 5);
 });
 
 for (const disabled of ['feature/chat', 'maintenance']) {
@@ -232,6 +338,56 @@ test('maintenance stops cleanly when the master switch is turned off without a c
     }
 });
 
+test('a confirmed manual finish clears the old automatic failure only when no work remains', async () => {
+    const scheduler = createMemoryScheduler({ enabled: () => true, run: async () => ({ status: 'failed' }) });
+    const task = { chatId: 'chat', identity: 'current' };
+    scheduler.submitted({ ...task, start: 0, cutoff: 23 });
+    await scheduler.settled();
+    const finish = (receipts, pending) => scheduler.interact(task, async () => ({ receipts, ranges: { pending } }));
+    await finish([], []);
+    assert.equal(scheduler.snapshot('chat', task.identity).status, 'failed');
+    await finish(['first'], [{ from: 12, to: 24 }]);
+    assert.equal(scheduler.snapshot('chat', task.identity).status, 'failed');
+    await finish(['last'], []);
+    assert.equal(scheduler.snapshot('chat', task.identity).status, 'idle');
+});
+
+test('replacement clears a previous outcome; rollback clears only tasks that used the retired floors', async () => {
+    const scheduler = createMemoryScheduler({ enabled: () => true, run: async () => ({ status: 'failed', saved: 2 }) });
+    const submit = async () => {
+        scheduler.submitted({ chatId: 'chat', start: 0, cutoff: 23 });
+        await scheduler.settled();
+    };
+    await submit();
+    assert.equal(scheduler.retireFrom('chat', undefined, 24, 'source_rollback'), false);
+    assert.equal(scheduler.snapshot('chat').saved, 2);
+    assert.equal(scheduler.retireFrom('chat', undefined, 23, 'source_rollback'), false);
+    assert.deepEqual(scheduler.snapshot('chat'), { status: 'idle' });
+    await submit();
+    assert.equal(scheduler.cancel('summary_replaced'), false);
+    assert.deepEqual(scheduler.snapshot('chat'), { status: 'idle' });
+});
+
+for (const fails of [true, false]) test(`a replaced task's late ${fails ? 'failure' : 'success'} cannot restore old progress`, async () => {
+    const started = deferred(), finish = deferred();
+    const scheduler = createMemoryScheduler({ enabled: () => true, run: async (_task, _signal, phase) => {
+        phase('saving', { staged: 3 });
+        started.resolve();
+        await finish.promise;
+        if (fails) throw new Error('old task');
+        return { status: 'completed', saved: 3 };
+    } });
+    scheduler.submitted({ chatId: 'chat', start: 0, cutoff: 23 });
+    await started.promise;
+    assert.equal(scheduler.cancel('summary_replaced'), true);
+    const stopped = scheduler.snapshot('chat');
+    assert.equal(stopped.code, 'summary_replaced');
+    assert.equal(stopped.progress, undefined);
+    finish.resolve();
+    await scheduler.settled();
+    assert.deepEqual(scheduler.snapshot('chat'), stopped);
+});
+
 test('disabling an accepted task before it drains prevents a model call', async () => {
     let enabled = true, requests = 0;
     const observed = [];
@@ -250,11 +406,11 @@ test('disabling while waiting for a save prevents a model call when it settles',
     const saving = await holdSave(t);
     submitted();
     await nextTurn();
-    const finished = waitForStatus('failed');
+    const finished = waitForStatus('cancelled');
     host.config.memoryMaintenanceEnabled = false;
     saving.release();
     await saving.saved;
-    await finished;
+    assert.equal((await finished).state.code, 'maintenance_disabled');
     assert.equal(host.requests.length, 0);
     assert.equal(host.writes, 1);
 });
@@ -311,8 +467,8 @@ test('an API failure is not retried until a new summary carries all remaining ra
     assert.deepEqual(first.ranges.pending, [{ from: 7, to: 24 }]);
     await nextTurn();
     assert.equal(host.requests.length, 2);
-    host.respond = async () => ({ text: 'The new review ended normally.' });
-    const finished = waitForStatus('partial');
+    host.respond = async () => reviewed(7, 26);
+    const finished = waitForStatus('completed');
     await appendSummary();
     await finished;
     assert.equal(host.requests.length, 3);
@@ -339,18 +495,36 @@ test('a new summary in the same chat queues behind the active run and retains ol
     const active = deferred(), release = deferred();
     t.after(() => release.resolve());
     host.respond = async () => {
-        if (host.requests.length === 1) { active.resolve(); await release.promise; }
-        return { text: 'No completion was declared.' };
+        if (host.requests.length === 1) { active.resolve(); await release.promise; throw new Error('fixture provider refusal'); }
+        return reviewed(1, 26);
     };
     submitted();
     await active.promise;
     await appendSummary();
     assert.equal(host.requests.length, 1);
-    const finished = waitForStatus('partial');
+    const finished = waitForStatus('completed');
     release.resolve();
     await finished;
     assert.equal(host.requests.length, 2);
     assert.deepEqual(JSON.parse(host.requests[1].messages[0].content).task.pending, [{ from: 1, to: 26 }]);
+});
+
+test('a later confirmed batch during startup does not cancel the earlier assignment', options, async t => {
+    const preparing = deferred(), release = deferred(), finished = deferred();
+    host.prepareInput = () => { preparing.resolve(); return release.promise; };
+    t.after(() => { delete host.prepareInput; release.resolve(); });
+    host.respond = async request => {
+        const { task } = JSON.parse(request.messages[0].content);
+        return reviewed(task.pending[0].from, task.cutoff);
+    };
+    host.onRunFinished = result => { if (result.ranges?.cutoff === 26) finished.resolve(result); };
+    submitted();
+    await preparing.promise;
+    await appendSummary();
+    release.resolve();
+    const result = await finished.promise;
+    assert.deepEqual(host.requests.map(request => JSON.parse(request.messages[0].content).task.cutoff), [24, 26]);
+    assert.deepEqual(result.ranges.pending, []);
 });
 
 test('changed source with unchanged L2 starts and does not hide running status', options, async t => {
@@ -359,11 +533,11 @@ test('changed source with unchanged L2 starts and does not hide running status',
     host.context.chat = host.context.chat.map((message, index) => index === 1 ? { ...message, mes: '最新正文' } : message);
     store().sourceInvalidFromFloor = 1;
     mod.noteInvalidMemorySource(1);
-    host.respond = async () => { active.resolve(); await release.promise; return { text: 'Reviewed current memory.' }; };
+    host.respond = async () => { active.resolve(); await release.promise; return reviewed(); };
     submitted();
     await active.promise;
     assert.equal((await host.maintenance.results()).state.status, 'running');
-    const finished = waitForStatus('partial');
+    const finished = waitForStatus('completed');
     release.resolve();
     await finished;
     assert.equal(host.requests.length, 1);
@@ -515,7 +689,7 @@ test('stopping during setup does not relabel an unconfirmed result as cancelled'
 test('a queued question can cancel only itself while automatic work continues', options, async t => {
     const started = deferred(), release = deferred();
     t.after(() => release.resolve());
-    host.respond = async () => { started.resolve(); await release.promise; return { text: '自动完成。' }; };
+    host.respond = async () => { started.resolve(); await release.promise; return reviewed(); };
     submitted();
     await started.promise;
     const manual = host.maintenance.chat.send(chatRequest('稍后处理这条'));
@@ -524,29 +698,34 @@ test('a queued question can cancel only itself while automatic work continues', 
     await manual;
     assert.equal(host.maintenance.chat.snapshot().turns[0].status, 'cancelled');
     assert.equal((await host.maintenance.results()).state.status, 'running');
-    const finished = waitForStatus('partial');
+    const finished = waitForStatus('completed');
     release.resolve();
     await finished;
     assert.equal(host.requests.length, 1);
 });
 
-test('takeover waits for automatic cancellation before starting the queued question', options, async () => {
-    const started = deferred();
+test('a queued question waits for the original automatic review to commit', options, async t => {
+    const started = deferred(), release = deferred();
+    t.after(release.resolve);
     let inFlight = 0, peak = 0;
     host.respond = async request => {
         inFlight++; peak = Math.max(peak, inFlight);
         try {
             if (host.requests.length === 1) {
                 started.resolve();
-                await new Promise((resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+                await release.promise;
+                assert.equal(request.signal.aborted, false);
+                return reviewed();
             }
+            assert.equal(host.writes, 1);
             return { text: '收到人工问题。' };
         } finally { inFlight--; }
     };
     submitted();
     await started.promise;
     const manual = host.maintenance.chat.send(chatRequest('现在回答'));
-    host.maintenance.chat.takeover(chatRequest());
+    assert.equal(host.requests.length, 1);
+    release.resolve();
     await manual;
     assert.equal(peak, 1);
     assert.equal(host.requests.length, 2);
@@ -583,19 +762,19 @@ test('switching chat identity drops history and rejects stale commands even when
     assert.equal(host.requests.length, 1);
 });
 
-test('reloading the same chat invalidates stale draft commands without calling the model', () => {
+test('reloading the same chat keeps the question draft without calling the model', () => {
     const original = chatRequest('旧输入');
     host.maintenance.chat.draft(original);
-    host.maintenance.reset();
+    loadChatFile(host.currentFile, true);
+    host.maintenance.reload();
     const next = host.maintenance.chat.snapshot();
-    assert.notEqual(next.identity, original.identity);
-    assert.equal(next.draft, '');
-    assert.throws(() => host.maintenance.chat.draft(original), error => error.code === 'conflict');
+    assert.equal(next.identity, original.identity);
+    assert.equal(next.draft, '旧输入');
     assert.equal(host.requests.length, 0);
 });
 
 test('automatic outcomes are isolated by character identity even when chat filenames match', options, async () => {
-    const completed = waitForStatus('partial');
+    const completed = waitForStatus('completed');
     submitted();
     await completed;
     host.context.characterId = 18;
@@ -653,27 +832,33 @@ test('clearing during failed setup finishes the clear and preserves newly typed 
     assert.equal(host.requests.length, 0);
 });
 
-test('disabling automatic work after a save records cancellation without losing the confirmed edit', options, async () => {
-    const waiting = deferred();
+test('disabling future automatic work keeps a running review and removes queued batches', options, async t => {
+    const waiting = deferred(), release = deferred();
+    t.after(release.resolve);
     host.respond = async request => {
         if (host.requests.length === 1) return { text: '', toolCalls: [{ id: 'edit', name: 'EditMemory', arguments: JSON.stringify({ edits: [
             { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: '保留已确认的修改' } },
         ] }) }] };
         waiting.resolve();
-        return new Promise((resolve, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true }));
+        await release.promise;
+        assert.equal(request.signal.aborted, false);
+        return reviewed();
     };
     submitted();
     await waiting.promise;
-    const finished = waitForStatus('cancelled');
+    await appendSummary();
+    const finished = waitForStatus('completed');
     host.config.memoryMaintenanceEnabled = false;
-    host.maintenance.cancelAutomatic();
+    host.maintenance.settingsChanged();
+    assert.equal((await host.maintenance.results()).state.finishing, true);
+    release.resolve();
     await finished;
     assert.equal(store().json.facts[0].o, '保留已确认的修改');
-    assert.equal(store().summaryHistory[0].maintenance.at(-1).outcome.status, 'cancelled');
+    assert.equal(store().summaryHistory.at(-1).maintenance.at(-1).outcome.status, 'completed');
     assert.equal(host.requests.length, 2);
 });
 
-for (const kind of ['chat', 'character', 'reload']) {
+for (const kind of ['chat', 'character']) {
     test(`switching ${kind} ignores the old provider's late write tools and queues the new question`, options, async t => {
         const started = deferred(), release = deferred();
         t.after(() => release.resolve());
@@ -792,7 +977,7 @@ for (const mode of ['auto', 'chat']) test(`${mode} task recovers its timed-out f
         const turn = host.requests.length;
         if (turn === 1) return { toolCalls: [{ id: 'edit', name: 'EditMemory', arguments: JSON.stringify({ edits: [
             { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: '等待核对的修改' } },
-        ] }) }] };
+        ] }) }, ...(mode === 'auto' ? [completion()] : [])] };
         if (turn === 2) return { text: '本轮修改已暂存。' };
         if (turn === 3) {
             assert.equal(host.writes, 1);
@@ -812,14 +997,40 @@ for (const mode of ['auto', 'chat']) test(`${mode} task recovers its timed-out f
     t.mock.timers.tick(54_000);
     const result = await finished.promise;
     await manual;
-    assert.equal(result.status, mode === 'auto' ? 'partial' : 'completed');
+    assert.equal(result.status, 'completed');
     assert.equal(result.saved, 1);
     assert.equal(host.writes, 1);
     assert.equal(host.requests.length, 4);
     assert.equal(mod.getMemoryCommitState(), 'ready');
     assert.equal(store().json.facts[0].o, '等待核对的修改');
-    assert.equal(store().summaryHistory[0].maintenance.length, 1);
+    assert.equal(store().summaryHistory[0].maintenance.length, mode === 'auto' ? 2 : 1);
     assert.equal(JSON.parse(result.messages.find(message => message.tool_call_id === 'check').content).state, 'confirmed');
+});
+
+test('late confirmation unlocks just the remaining floors without resending the save', options, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(console, 'warn', () => {});
+    const confirming = deferred(), release = deferred(), ended = deferred();
+    t.after(release.resolve);
+    host.onRunFinished = ended.resolve;
+    host.beforeReadback = async () => { confirming.resolve(); await release.promise; };
+    host.respond = async () => {
+        if (host.requests.length === 1) return { toolCalls: [completion(1, 6)] };
+        throw new Error('provider unavailable');
+    };
+    submitted();
+    await confirming.promise;
+    t.mock.timers.tick(60_000);
+    assert.equal((await ended.promise).status, 'unconfirmed');
+    await nextTurn();
+    assert.equal(host.maintenance.resume(host.context.chatId), false);
+    host.beforeReadback = null;
+    await mod.waitForMemoryCommit();
+    const result = await host.maintenance.results();
+    assert.equal(result.state.canResume, true);
+    assert.deepEqual(result.ranges.pending, [{ from: 7, to: 24 }]);
+    assert.equal(host.writes, 1);
+    assert.equal(host.requests.length, 2);
 });
 
 test('a later diagnostic question can confirm an earlier pending save without creating a new task draft', options, async t => {
@@ -900,7 +1111,7 @@ test('a post-commit phase callback failure retains confirmed saves and never ope
     host.respond = async () => host.requests.length === 1
         ? { toolCalls: [{ id: 'edit', name: 'EditMemory', arguments: JSON.stringify({ edits: [
             { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: '确认后的修改' } },
-        ] }) }] } : { text: '本轮处理结果。' };
+        ] }) }, completion()] } : { text: '本轮处理结果。' };
     submitted();
     const result = await finished.promise;
     host.listeners.delete(failPhase);
@@ -911,6 +1122,23 @@ test('a post-commit phase callback failure retains confirmed saves and never ope
     assert.equal(host.requests.length, 2);
     assert.equal(mod.getMemoryCommitState(), 'ready');
     assert.equal(store().json.facts[0].o, '确认后的修改');
+});
+
+test('rejecting malformed imports leaves the automatic review alive', options, async () => {
+    const api = entry(['replaceSummaryData', 'changeRecallData', 'importSummaryMemoryPackage'], {
+        getContext: () => host.context, memoryMaintenance: host.maintenance, SUMMARY_TRANSFER_COPY: { invalidJson: 'invalid' },
+        cancelEmbeddingWriteTasks: mod.cancelEmbeddingWriteTasks, cancelRecallAndClearPrompt() {},
+    });
+    host.respond = async () => {
+        await assert.rejects(api.replaceSummaryData(host.context.chatId, replaced =>
+            api.importSummaryMemoryPackage('{', host.context.chatId, '', replaced)), { code: 'summary_import_json' });
+        return reviewed();
+    };
+    const finished = waitForStatus('completed');
+    submitted();
+    await finished;
+    assert.equal(host.requests[0].signal.aborted, false);
+    assert.equal(host.writes, 1);
 });
 
 // Acceptance: replacement before submission cancels staged coverage, including
@@ -926,7 +1154,7 @@ for (const queued of [false, true]) test(`import cancels completion without repo
         await reply.promise;
         return { text: 'Review finished.' };
     };
-    const api = entry(['changeRecallData', 'importSummaryMemoryPackage'], {
+    const api = entry(['replaceSummaryData', 'changeRecallData', 'importSummaryMemoryPackage'], {
         getContext: () => host.context, memoryMaintenance: host.maintenance,
         cancelEmbeddingWriteTasks: mod.cancelEmbeddingWriteTasks, cancelRecallAndClearPrompt() {},
         extractSummaryImportJson: () => structuredClone(host.fixture.json), getSummaryStore: store,
@@ -946,7 +1174,7 @@ for (const queued of [false, true]) test(`import cancels completion without repo
     }) : null;
     if (queued) await queueHeld.promise;
     const imported = mod.runVectorWriteTask({ ...descriptor, kind: 'summary-import' }, () =>
-        api.changeRecallData(host.context.chatId, () => api.importSummaryMemoryPackage('{}', host.context.chatId)));
+        api.replaceSummaryData(host.context.chatId, replaced => api.importSummaryMemoryPackage('{}', host.context.chatId, '', replaced)));
     if (queued) {
         const enqueued = deferred();
         const unsubscribe = mod.observeVectorWrites(() => {
@@ -1012,7 +1240,7 @@ for (const version of hostSaveVersions) for (const mode of ['auto', 'chat']) for
     };
     host.respond = async () => host.requests.length === 1 ? { toolCalls: [{ id: 'edit-before-switch', name: 'EditMemory', arguments: JSON.stringify({ edits: [
         { kind: 'edit', collection: 'facts', key: 'f-1', patch: { o: 'original-chat-only' } },
-    ] }) }] } : { text: 'Review finished.' };
+    ] }) }, ...(mode === 'auto' ? [completion()] : [])] } : { text: 'Review finished.' };
     const manual = mode === 'chat' ? host.maintenance.chat.send(chatRequest('Original question')) : null;
     if (mode === 'auto') submitted();
     await entering.promise;
@@ -1060,7 +1288,7 @@ for (const version of hostSaveVersions) for (const mode of ['auto', 'chat']) for
         assert.equal(writes[0].file_name, oldFile.chatId);
         assert.equal(writes[0].avatar_url, oldFile.avatar);
         if (!scenario.kind) {
-            assert.equal(result.status, mode === 'auto' ? 'partial' : 'completed');
+            assert.equal(result.status, 'completed');
             assert.deepEqual(writes[0].chat.slice(1), host.context.chat);
         }
     }

@@ -40,7 +40,10 @@ function retireAnchors(snapshot, affects, ranges, reason, at) {
     const summaryHistory = mapChanged(history, batch => {
         if (!batch.maintenance) return batch;
         const maintenance = mapChanged(batch.maintenance, receipt => {
-            const next = invalidateReceiptCompletion(receipt, ranges);
+            // Clearing the cache retires anchor edits (including their undo),
+            // but dialogue and reviewed floors are unchanged. Extraction owns
+            // any new work when anchors are actually written back.
+            const next = reason === 'anchors_cleared' ? receipt : invalidateReceiptCompletion(receipt, ranges);
             const operations = mapChanged(receipt.operations, operation => {
                 const changes = mapChanged(operation.changes, change => {
                     if (!affectedChange(change, affects)) return change;

@@ -24,10 +24,10 @@ const explanations = {
     save_retry_unconfirmed: 'The previous save result is unknown. Only read-only confirmation is available until it is confirmed or known not to have saved.',
     save_unavailable: 'Confirmed memory persistence is unavailable.',
     input_limit: 'The complete input exceeds this run’s context limit.',
-    memory_updated: 'The listed records changed since this task observed them. This request was not applied. Read their current values before correcting the affected draft edits. Records owned by a summary batch beyond this task cutoff remain for a later task; unrelated staged work is retained.',
-    completion_memory_updated: 'Records in this completion range changed after they were observed. The range remains pending. Read the changed records and resolve any affected draft edits before declaring completion again.',
+    later_batch: 'This edit would change a record assigned to a later summary batch. Leave that record for its own review.',
     edit_failed: 'Completion was not recorded because an edit in this response failed. Handle the returned edit result before declaring completion.',
     review_incomplete: '仍有未处理的记录，本轮未完成。',
+    maintenance_stalled: 'The model repeatedly ended the review without completing the remaining ranges.',
     compaction_failed: '原对话和已确认保存的修改均已保留。',
     turn_limit: 'The run has reached its model request limit, including summaries.',
     invalid_history: 'The maintenance history cannot be safely restored.',
@@ -57,11 +57,9 @@ export function requireMemory(condition, code, detail, field) {
     if (!condition) throw new MemoryMaintenanceError(code, detail, field);
 }
 
-export function memoryUpdated(records, { completion = false } = {}) {
-    const error = new MemoryMaintenanceError('memory_updated');
-    if (completion) error.message = explanations.completion_memory_updated;
-    error.records = [...new Map(records.map(({ collection, key }) => [`${collection}:${key}`, { collection, key }])).values()];
-    return error;
+// Stopping work can still submit its draft. Retiring the target cannot.
+export function retiredMaintenanceTarget(signal) {
+    return ['chat_changed', 'summary_replaced', 'floors_deleted', 'source_rollback'].includes(signal?.reason?.maintenanceCode);
 }
 
 export function memoryFailureCode(error) {

@@ -228,11 +228,11 @@ export function createHistoryCompactionController(deps) {
         }
         // Project the entire final prefix once from the committed plan; the pinned user is crossed at most once.
         const prefix = hasCurrent && pinned ? [...prior, pinned, ...archived.slice(priorCount)] : archived;
-        const plan = taskPlanSnapshot(projectTaskPlan(prefix, previous?.plan).steps, retained, { throughUser: hasCurrent });
+        const plan = taskPlanSnapshot(projectTaskPlan(prefix, previous?.plan).plan, retained, { throughUser: hasCurrent });
         const next = { summary, ...(plan ? { plan } : {}) };
         if (pinned) {
             const boundary = prior.length ? {
-                summary: priorSummary, planSteps: projectTaskPlan(prior, previous?.plan).steps,
+                summary: priorSummary, plan: projectTaskPlan(prior, previous?.plan).plan,
                 ...(drawingHandoffCount ? { drawingHandoffCount } : {}),
             } : {};
             next.turnStart = { ...boundary, archivedSkillIds: loadedSkillIds(prior, state.archivedSkillIds) };

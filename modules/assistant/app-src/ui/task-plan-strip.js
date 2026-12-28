@@ -1,56 +1,89 @@
-import { PLAN_STATUS } from '../../shared/plan-contract.js';
-import { currentCheckpoint } from '../state/compaction-history.js';
-import { projectTaskPlan } from '../state/task-plan.js';
+import { GOAL_STATUS, PLAN_STATUS } from '../../shared/plan-contract.js';
+import { updateChromeIcon } from './chrome-icons.js';
+import { createActivityDisclosure } from './activity-disclosure.js';
 
-const LABEL = '任务计划';
-const STATUS_MARKS = { completed: '✓', in_progress: '●', pending: '○' };
+const COPY = { goal: '目标', reason: '原因', criteria: '完成标准', steps: '执行步骤', met: '已满足', unmet: '未满足' };
+const ICONS = { active: 'renew', waiting: 'hourglass', blocked: 'warning', completed: 'check', pending: 'circle', in_progress: 'renew' };
+
+function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+}
+
+function fillDetails(list, plan) {
+    let index = 0;
+    function row(kind, text, status, label) {
+        let item = list.children[index++];
+        if (!item) {
+            item = list.ownerDocument.createElement('div');
+            item.append(list.ownerDocument.createElement('span'), list.ownerDocument.createElement('span'));
+            list.append(item);
+        }
+        if (item.dataset.kind !== kind) item.dataset.kind = kind;
+        const mark = item.firstElementChild;
+        if (!status && mark.hasAttribute('data-icon')) {
+            mark.replaceWith(list.ownerDocument.createElement('span'));
+        } else if (status && mark.getAttribute('aria-label') !== label) {
+            updateChromeIcon(mark, ICONS[status]);
+            mark.setAttribute('role', 'img');
+            mark.setAttribute('aria-label', label);
+            mark.title = label;
+        }
+        setText(item.lastElementChild, text);
+    }
+    if (plan.goal) {
+        row('heading', COPY.goal);
+        row('text', plan.goal);
+    }
+    if (plan.reason) {
+        row('heading', COPY.reason);
+        row('text', plan.reason);
+    }
+    if (plan.criteria?.length) {
+        row('heading', COPY.criteria);
+        for (const { title, met } of plan.criteria) row('item', title, met ? 'completed' : 'pending', met ? COPY.met : COPY.unmet);
+    }
+    row('heading', COPY.steps);
+    for (const { content, status } of plan.steps) row('item', content, status, PLAN_STATUS[status]);
+    while (list.children.length > index) list.lastElementChild.remove();
+}
+
+export function historicalPlan(doc, plan, label) {
+    const details = doc.createElement('details');
+    details.className = 'xb-assistant-plan-history';
+    const summary = doc.createElement('summary');
+    summary.textContent = plan.goal ? GOAL_STATUS[plan.status ?? 'active'] + ' · ' + plan.goal : label;
+    const body = doc.createElement('div');
+    body.className = 'xb-assistant-plan-body';
+    fillDetails(body, plan);
+    details.append(summary, body);
+    return details;
+}
 
 export function createTaskPlanStrip(state) {
-    let slot, sessionId, messages, length, checkpoint, steps = [], strip, heading, list;
+    let slot, owner, view, last;
     return function renderTaskPlan(nextSlot) {
-        if (slot !== nextSlot || sessionId !== state.assistantSessionId) {
+        const run = state.activeRun ?? state.reconnect?.run;
+        const plan = run?.taskPlan;
+        if (slot !== nextSlot || owner !== run) {
             slot = nextSlot;
-            sessionId = state.assistantSessionId;
-            messages = null;
-            strip = null;
+            owner = run;
+            view = last = undefined;
             slot.replaceChildren();
         }
-        const nextCheckpoint = currentCheckpoint(state);
-        if (messages === state.messages && length === state.messages.length && checkpoint === nextCheckpoint) return;
-        messages = state.messages;
-        length = messages.length;
-        checkpoint = nextCheckpoint;
-        const next = projectTaskPlan(messages, checkpoint?.plan).steps;
-        slot.hidden = !next.length;
-        if (!next.length) {
-            if (strip) slot.replaceChildren();
-            strip = null;
-            steps = next;
-            return;
+        const hide = !plan || !!state.pendingApproval || !state.activeRun;
+        if (slot.hidden !== hide) slot.hidden = hide;
+        if (slot.hidden || last === plan) return;
+        function refreshHeading() {
+            const status = last.status ?? 'active';
+            const title = GOAL_STATUS[status];
+            updateChromeIcon(view.icon, ICONS[status]);
+            setText(view.label, view.expanded() ? title : last.goal);
+            const description = title + ' · ' + last.goal;
+            if (view.toggle.getAttribute('aria-label') !== description) view.toggle.setAttribute('aria-label', description);
         }
-        if (!strip) {
-            const doc = slot.ownerDocument;
-            strip = doc.createElement('details');
-            heading = doc.createElement('summary');
-            list = doc.createElement('ol');
-            strip.append(heading, list);
-            slot.append(strip);
-        } else if (next.length === steps.length && next.every((step, index) =>
-            step.content === steps[index].content && step.status === steps[index].status)) return;
-        steps = next;
-        const completed = steps.filter(step => step.status === 'completed').length;
-        const active = steps.find(step => step.status === 'in_progress');
-        heading.textContent = [LABEL, `${completed}/${steps.length}`, active?.content].filter(Boolean).join(' · ');
-        list.replaceChildren(...steps.map(({ content, status }) => {
-            const item = list.ownerDocument.createElement('li');
-            const icon = list.ownerDocument.createElement('span');
-            icon.className = 'xb-assistant-plan-mark';
-            icon.setAttribute('role', 'img');
-            icon.setAttribute('aria-label', PLAN_STATUS[status]);
-            icon.textContent = STATUS_MARKS[status];
-            item.dataset.status = status;
-            item.append(icon, content);
-            return item;
-        }));
+        view ??= createActivityDisclosure(slot, 'plan', refreshHeading);
+        last = plan;
+        refreshHeading();
+        fillDetails(view.body, plan);
     };
 }

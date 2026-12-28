@@ -6,10 +6,10 @@ import { buildProviderAssistantToolCallMessage, buildProviderToolResultMessage, 
 import { replayAfterPrefixChange } from '../../agent-core/runtime/history-replay.js';
 import { chatWithUsage } from '../../agent-core/runtime/prompt-cache-usage.js';
 import { createDeliveryExecutor, isDeliveryTool, TOOL_DELIVER, DELIVERY_FINAL_STEP } from '../../agent-core/runtime/response-delivery.js';
-import { memoryBrief, MEMORY_RESPONSE_REPAIR, MEMORY_SAVE_RECOVERY } from './prompt.js';
+import { memoryBrief, maintenanceReminder, changedSourceReminder, MEMORY_RESPONSE_REPAIR, MEMORY_SAVE_RECOVERY } from './prompt.js';
 import { memoryChatTools, MEMORY_TOOLS, READ_MAINTENANCE_TOOL, RECOVER_MAINTENANCE_SAVE_TOOL, GRAPH_VISIBILITY_TOOL } from './tools.js';
 import { normalizeToolArguments, validateToolArguments } from './arguments.js';
-import { MemoryMaintenanceError, requireMemory } from './errors.js';
+import { MemoryMaintenanceError, requireMemory, retiredMaintenanceTarget } from './errors.js';
 import { memoryRequestLimits, OPENING_TOKENS } from './limits.js';
 import { createMemoryContext } from './context.js';
 import { buildMemoryChatMessages, memoryChatMaterial, memoryDeliveryPrelude, settleMemoryToolMessages } from './conversation.js';
@@ -45,6 +45,7 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
     const { prompt: basePrompt, delivery } = memoryBrief(mode, config, summaryStyle, review);
     const pages = review && createPageReview(review);
     let plan = [], prematureReplies = 0;
+    let lastReviewAction, reviewing = [], freshChange = false;
     let deliver = delivery?.execute;
     if (delivery) tools.push(...delivery.definitions);
     const prelude = memoryDeliveryPrelude(delivery, runId);
@@ -59,11 +60,13 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
     let savedGraphActions = 0;
     const savedCount = () => (session?.savedCount || 0) + savedGraphActions;
     const stagedCount = () => session?.stagedCount || 0;
-    const progress = action => onProgress({ runId, action, calls: calls.length, saved: savedCount(), staged: stagedCount() });
-    const finishPayload = () => ({ session, calls, runId, mode });
+    const assigned = mode === 'auto' ? session?.task().pending : null;
+    const progress = (action, count = calls.length) => onProgress({ runId, action, calls: count, saved: savedCount(), staged: stagedCount(),
+        ...(assigned ? { assigned, registered: session.stagedCompletions, lastReviewAction, reviewing } : {}) });
+    const finishPayload = () => ({ session, calls, runId, mode,
+        canReview: mode === 'auto' && outcome.status === 'completed' && calls.length < limits.turns && !signal?.aborted });
     const recoveryState = error => ({ state: error.uncertain ? 'unknown' : 'not_saved', error: memoryRunError(error, config),
-        saved: savedCount(), staged: stagedCount(), receiptIds: error.receiptIds || (error.receiptId ? [error.receiptId] : []),
-        ...(error.records ? { records: error.records } : {}) });
+        saved: savedCount(), staged: stagedCount(), receiptIds: error.receiptIds || (error.receiptId ? [error.receiptId] : []) });
     function acceptSave(saved) {
         requireMemory(saved?.current && saved.receipt, 'save_unavailable');
         session.acknowledge(saved);
@@ -73,6 +76,16 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
         finalized = true;
         recovery = null;
         failure = null;
+    }
+    function reopenReview(error) {
+        if (error.uncertain || error.code !== 'source_updated' || !error.review) return false;
+        // Detected before sending a save, including an explicitly retried write.
+        recovery = failure = null;
+        saveAttempted = false;
+        outcome = { status: 'turn_limit', summary: '' };
+        reviewing = error.review.floors;
+        progress('rechecking');
+        return true;
     }
     async function finish() {
         if (finalized || !session || !(mode === 'auto' || session.hasPending)) return true;
@@ -86,6 +99,11 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
             acceptSave(saved);
             return true;
         } catch (error) {
+            if (reopenReview(error)) {
+                messages = [...replayAfterPrefixChange(messages, config),
+                    { role: 'system', content: changedSourceReminder(error.review), memoryResponseRepair: true }];
+                return false;
+            }
             if (error.confirmed && error.commitResult) {
                 acceptSave(error.commitResult);
                 failure = error;
@@ -112,10 +130,9 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
     async function concludeReply(summary) {
         // A later reply may explain a failed save after seeing its actual result.
         if (recovery) { outcome.summary = summary; return 'sent'; }
-        const partial = mode === 'auto' && session.task({ includeStaged: true }).pending.length;
-        outcome = { status: partial ? 'partial' : 'completed', summary };
+        outcome = { status: 'completed', summary };
         const finished = await finish();
-        if (finished && !failure) return 'sent';
+        if (finished && !failure && outcome.status !== 'partial') return 'sent';
         outcome.summary = '';
         if (finished || signal?.aborted || calls.length >= limits.turns) return 'failed';
         if (delivery) deliver = createDeliveryExecutor();
@@ -125,6 +142,22 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
     function reviewReminder() {
         if (++prematureReplies > 2) throw new MemoryMaintenanceError('review_incomplete');
         return pages.guidance();
+    }
+
+    // Both delivery paths must pass this check before consuming the one-shot
+    // delivery or starting a save. Only a newly staged range resets the budget.
+    async function unfinishedTask() {
+        if (mode !== 'auto' || finalized) return null;
+        if (recovery) return null;
+        const review = session.evidence.hasSources ? session.recheckSources(await readCurrent?.()) : null;
+        requireMemory(!signal?.aborted, 'cancelled');
+        freshChange ||= review?.floors.some(floor => !reviewing.includes(floor));
+        reviewing = review?.floors || [];
+        const task = taskForModel();
+        if (!task.pending.length && !reviewing.length) return null;
+        if (!freshChange && ++prematureReplies > 2) throw new MemoryMaintenanceError('maintenance_stalled');
+        if (reviewing.length) return changedSourceReminder(review);
+        return maintenanceReminder(task, stagedCount(), limits.turns - calls.length);
     }
 
     async function requestModel(target, request, measured, kind) {
@@ -139,7 +172,7 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
             const result = await chatWithUsage(target, { temperature: config.temperature, maxTokens: config.maxTokens,
                 reasoning: config.reasoning, signal, captureRawAssistantMessage: true,
                 ...(kind === 'maintenance' ? { onStreamProgress: snapshot => {
-                    if (!delivery && !pages && !session?.hasPending && !recovery) onStream(snapshot);
+                    if (mode === 'chat' && !delivery && !pages && !session?.hasPending && !recovery) onStream(snapshot);
                 } } : {}), ...request }, onUsage && (usage => onUsage(usage, kind, config)));
             recordMemoryResponse(call, result);
             return { result, call };
@@ -190,6 +223,12 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
         }
         if (delivery && isDeliveryTool(toolCall.name)) {
             if (toolCall.name !== TOOL_DELIVER && !native) return { ok: false, error: 'response_delivery_requires_native_tool_call' };
+            if (toolCall.name === TOOL_DELIVER) {
+                const rejected = responses.find(item => item.response.code === 'maintenance_incomplete');
+                if (rejected) return rejected.response;
+                const reminder = await unfinishedTask();
+                if (reminder) return { ok: false, error: 'maintenance_incomplete', message: reminder };
+            }
             if (toolCall.name === TOOL_DELIVER && responses.some(item => ['error', 'needs_fix'].includes(item.response.status))) {
                 return { ok: false, error: 'resolve_tool_errors_before_delivery' };
             }
@@ -235,6 +274,10 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
                 recovery = { ...recovery, ...result, saved: savedCount(), staged: stagedCount() };
                 return recovery;
             } catch (error) {
+                if (reopenReview(error)) {
+                    freshChange = true;
+                    return { status: 'error', code: error.code, message: changedSourceReminder(error.review) };
+                }
                 if (error.confirmed && error.commitResult) {
                     acceptSave(error.commitResult);
                     failure = error;
@@ -247,28 +290,38 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
             }
         }
         requireMemory(session, 'no_boundary');
-        const repairingConflict = recovery?.state === 'not_saved' && recovery.error?.code === 'memory_updated';
-        if ((recovery && !repairingConflict) || finalized) requireMemory(!['EditMemory', 'CompleteMaintenance'].includes(toolCall.name), 'save_recovery_required');
+        if (recovery || finalized) requireMemory(!['EditMemory', 'CompleteMaintenance'].includes(toolCall.name), 'save_recovery_required');
         const current = await readCurrent?.();
         requireMemory(!signal?.aborted, 'cancelled');
+        let reviewNotice;
+        if (mode === 'auto' && session.evidence.hasSources) {
+            const change = session.recheckSources(current);
+            freshChange ||= change.floors.some(floor => !reviewing.includes(floor));
+            reviewing = change.floors;
+            if (reviewing.length) {
+                progress('rechecking');
+                reviewNotice = changedSourceReminder(change);
+                const affected = toolCall.name === 'CompleteMaintenance' && reviewing.some(floor => args?.from <= floor && floor <= args?.to);
+                if (affected || toolCall.name === 'EditMemory') return { status: 'error', code: 'source_updated', message: reviewNotice };
+            }
+        }
         const execute = input => session.runTool(toolCall.name, input, current, review);
         if (pages && editFailed && args?.reviewedPage !== undefined) throw new MemoryMaintenanceError('edit_failed');
         const input = pages ? normalizeToolArguments(args, definition.function.parameters) : args;
         if (review?.view === 'cards') validateToolArguments(input, definition.function.parameters);
         const result = pages ? pages.run(toolCall.name, input, calls.length, execute, !!recovery) : execute(input);
-        if (result.reviewed !== undefined) prematureReplies = 0;
-        if (repairingConflict && ['EditMemory', 'CompleteMaintenance'].includes(toolCall.name) && ['staged', 'unchanged'].includes(result.status)) {
-            recovery = null;
-            failure = null;
-            saveAttempted = false;
+        if (toolCall.name === 'CompleteMaintenance' && result.status === 'staged') {
+            prematureReplies = 0;
+            progress('registering');
         }
-        return result;
+        if (result.reviewed !== undefined) prematureReplies = 0;
+        return reviewNotice ? { ...result, reviewNotice } : result;
     }
     function toolError(error) {
         return { status: 'error', ...memoryRunError(error, config),
             ...(error instanceof SyntaxError ? { code: 'invalid_arguments' } : {}), field: error.field || 'arguments',
             ...(error.rejected ? { rejected: error.rejected, unchecked: error.unchecked } : {}),
-            ...(error.records ? { records: error.records } : {}), ...(error.expected ? { expected: error.expected } : {}) };
+            ...(error.expected ? { expected: error.expected } : {}) };
     }
 
     try {
@@ -321,11 +374,12 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
             }
             requireMemory(measured.tokens <= limits.inputTokens, 'input_limit');
             await reportContext(measured);
-            onProgress({ runId, action: recovery ? 'checking_save' : 'thinking', calls: calls.length + 1, saved: savedCount(), staged: stagedCount() });
+            progress(recovery ? 'checking_save' : 'thinking', calls.length + 1);
             const request = { systemPrompt: requestPrompt(), tools, toolChoice: 'auto', messages };
             lastRequestPrompt = request.systemPrompt;
             if (adapter.supportsSessionToolLoop && responses) request.toolResponses = responses;
             const { result, call } = await requestModel(adapter, request, measured, 'maintenance');
+            freshChange = false;
             let toolCalls;
             try {
                 requireMemory(!signal?.aborted, 'cancelled');
@@ -349,10 +403,11 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
             requireMemory(!signal?.aborted, 'cancelled');
             if (!toolCalls.length) {
                 call.stage = 'finished';
-                if (pages && !pages.done) {
+                const reminder = pages && !pages.done ? reviewReminder() : await unfinishedTask();
+                if (reminder) {
                     onCall({ call, result: null, tools: [] });
                     messages = [...replayAfterPrefixChange(messages, config),
-                        { role: 'system', content: reviewReminder(), memoryResponseRepair: true }];
+                        { role: 'system', content: reminder, memoryResponseRepair: true }];
                     responses = null;
                     continue;
                 }
@@ -376,19 +431,25 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
                 for (const toolCall of ordered) {
                     activeId = toolCall.id;
                     call.stage = 'tools';
-                    if (!isDeliveryTool(toolCall.name)) progress(['EditMemory', 'CompleteMaintenance'].includes(toolCall.name) ? 'editing' : 'reading');
+                    if (!isDeliveryTool(toolCall.name)) {
+                        const action = { EditMemory: 'editing', CompleteMaintenance: 'registering', ReadMemory: 'reading', RecoverMaintenanceSave: 'checking_save' }[toolCall.name];
+                        progress(action || toolCall.name);
+                    }
                     requireMemory(!signal?.aborted, 'cancelled');
                     let response;
                     try { response = await executeTool(toolCall, editFailed, result.toolCallsAreNative === true); }
                     catch (error) {
                         if (error.uncertain || (!(error instanceof MemoryMaintenanceError) && !(error instanceof SyntaxError))
-                            || ['conflict', 'cancelled', 'invalid_history', 'no_boundary', 'save_unavailable', 'pending_edit', 'review_incomplete'].includes(error.code)) throw error;
+                            || ['conflict', 'cancelled', 'invalid_history', 'no_boundary', 'save_unavailable', 'pending_edit', 'review_incomplete', 'maintenance_stalled'].includes(error.code)) throw error;
                         response = toolError(error);
                     }
                     if (isDeliveryTool(toolCall.name) && response.ok === false) {
                         response = { ...response, status: 'error', code: response.error, message: response.message || response.error };
                     }
                     if (toolCall.name === 'EditMemory' && ['error', 'needs_fix'].includes(response.status)) editFailed = true;
+                    if (mode === 'auto' && !isDeliveryTool(toolCall.name) && !['error', 'needs_fix'].includes(response.status)) {
+                        lastReviewAction = toolCall.name;
+                    }
                     response = { ...response, callsRemaining: limits.turns - calls.length };
                     const awaitingSave = toolCall.name === TOOL_DELIVER && response.ok === true;
                     if (awaitingSave) response = { ok: false, status: 'not_executed', code: 'reply_not_delivered', callsRemaining: response.callsRemaining };
@@ -429,12 +490,14 @@ export async function runMemoryAgent(session, { adapter, config, signal, onCall 
     } catch (error) {
         failure = error;
         const detail = memoryRunError(error, config);
+        if (signal?.aborted && !error.uncertain && signal.reason?.maintenanceCode) detail.code = signal.reason.maintenanceCode;
         outcome = { status: error.uncertain ? 'unconfirmed' : signal?.aborted ? 'cancelled'
             : ['turn_limit', 'input_limit'].includes(error.code) ? error.code : 'failed', code: detail.code, error: detail, summary: '' };
     }
-    // Cancellation/model failure still submits completed valid work once. A save
-    // already attempted is resolved only through the explicit recovery path.
-    if (!saveAttempted && !finalized && session && (mode === 'auto' || session.hasPending)) {
+    if (retiredMaintenanceTarget(signal) && !saveAttempted) {
+        session?.discard();
+        recovery = null;
+    } else if (!saveAttempted && !finalized && session && (mode === 'auto' || session.hasPending)) {
         try { await finish(); }
         catch (error) { failure = error; recovery = recoveryState(error); }
     }

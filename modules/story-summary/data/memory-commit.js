@@ -226,7 +226,7 @@ export function publishSummaryMemory(chatId, next, { previous = readSummaryMemor
 }
 
 /** The sole durable write for summary JSON, history, anchors and extraction status. */
-export async function commitSummaryMemory(chatId, next, { previous = readSummaryMemory(), invalidate, validate, resolvesSourceInvalidity = false, maintenanceWrite = false } = {}) {
+export async function commitSummaryMemory(chatId, next, { previous = readSummaryMemory(), invalidate, validate, resolvesSourceInvalidity = false } = {}) {
     // Atomic acquisition: the stretch from this check to transactions.set below stays
     // synchronous, so exactly one writer holds the transaction. A loser that wakes to
     // 'saving' keeps waiting here instead of being rejected as busy. No await may be
@@ -250,7 +250,7 @@ export async function commitSummaryMemory(chatId, next, { previous = readSummary
     const alreadyPublished = next === previous && !invalidate && FIELDS.every(key => owner[key] != null);
     const expected = alreadyPublished ? baseline : structuredClone(next);
     if (!FIELDS.every(key => Object.hasOwn(expected, key))) throw new MetadataConfirmationError('metadata_incomplete_draft');
-    if (!alreadyPublished) invalidateChangedMaintenance(previous, expected, { maintenanceWrite });
+    if (!alreadyPublished) invalidateChangedMaintenance(previous, expected);
     const assertBaseline = () => {
         if (getContext()?.chatId !== chatId || extension() !== owner || !sameMemory(project(owner), applyRetirements(baseline, transactions.get(owner)))) {
             throw new MetadataConfirmationError('metadata_draft_conflict');

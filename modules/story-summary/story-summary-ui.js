@@ -1,6 +1,7 @@
 import { init as initChart, use } from 'echarts/core';
 import { GraphChart } from 'echarts/charts';
 import { CanvasRenderer } from 'echarts/renderers';
+import { createIdentifier } from '../../shared/common/identifier.js';
 import { mountTextApiSettings } from '../text-api/settings-ui.js';
 import { WORKSPACE_COPY } from './workspace-copy.js';
 import { SUMMARY_TRANSFER_COPY } from './transfer-copy.js';
@@ -17,7 +18,7 @@ import { buildDossierModel } from './dossier-model.js';
 import { createDossierView } from './dossier-view.js';
 import { createDossierEditor } from './dossier-editor.js';
 import { DOSSIER_COPY } from './dossier-copy.js';
-import { EVENT_MEMORY_ROLES, projectEditedSummaryEvents } from './data/events.js';
+import { EVENT_MEMORY_ROLES } from './data/events.js';
 import { DEFAULT_SUMMARY_DELAY_FLOORS, normalizeSummaryDelayFloors } from './data/summary-delay.js';
 import { DEFAULT_RECALL_TIMEOUT_SEC, DEFAULT_RERANK_TIMEOUT_SEC, DEFAULT_QUERY_EMBEDDING_TIMEOUT_SEC, MAX_RECALL_TIMEOUT_SEC, normalizeRecallTimeoutSec, normalizeRerankTimeoutSec, normalizeQueryEmbeddingTimeoutSec } from './data/recall-settings.js';
 import { RELATION_TRENDS } from './data/fact-predicates.js';
@@ -373,9 +374,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     let relationChart = null;
     let relationChartFullscreen = null;
     let relationBackgroundClick = null;
-    let currentEditSection = null;
-    let graphEditor = null, graphSaveId = 0;
-    let currentEditBaseline = null;
+    let sectionEditor = null;
     let currentCharacterId = null;
     let allNodes = [];
     let allLinks = [];
@@ -1976,58 +1975,35 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     }
 
     function renderEventsEditor(events) {
-        const list = events?.length ? events : [{ id: 'evt-1', title: '', timeLabel: '', summary: '', participants: [], memoryRole: '' }];
-        let maxId = 0;
-        list.forEach(e => {
-            const m = e.id?.match(/evt-(\d+)/);
-            if (m) maxId = Math.max(maxId, +m[1]);
-        });
-
         const es = $('editor-struct');
-        setHtml(es, list.map(ev => {
-            const id = ev.id || `evt-${++maxId}`;
-            return `<div class="struct-item event-item" data-id="${h(id)}">
+        setHtml(es, '<div style="margin-top:8px"><button type="button" class="btn btn-sm" id="event-add">＋ 新增事件</button></div>');
+        const addButton = $('event-add');
+        function addRow(event = {}) {
+            const row = document.createElement('div');
+            row.className = 'struct-item event-item';
+            if (event.id) row.dataset.id = event.id;
+            setHtml(row, `
                 <div class="struct-row">
-                    <input type="text" class="event-title" placeholder="事件标题" value="${h(ev.title || '')}">
-                    <input type="text" class="event-time" placeholder="时间标签" value="${h(ev.timeLabel || '')}">
+                    <input type="text" class="event-title" placeholder="事件标题" value="${h(event.title || '')}">
+                    <input type="text" class="event-time" placeholder="时间标签" value="${h(event.timeLabel || '')}">
                 </div>
                 <div class="struct-row">
-                    <textarea class="event-summary" rows="2" placeholder="一句话描述">${h(ev.summary || '')}</textarea>
+                    <textarea class="event-summary" rows="2" placeholder="一句话描述">${h(event.summary || '')}</textarea>
                 </div>
                 <div class="struct-row">
-                    <input type="text" class="event-participants" placeholder="人物（顿号分隔）" value="${h((ev.participants || []).join('、'))}">
+                    <input type="text" class="event-participants" placeholder="人物（顿号分隔）" value="${h((event.participants || []).join('、'))}">
                 </div>
                 <div class="struct-row">
-                    <label class="event-memory-role-field">记忆作用<select class="event-memory-role">${memoryRoleOptions(ev.memoryRole)}</select></label>
+                    <label class="event-memory-role-field">记忆作用<select class="event-memory-role">${memoryRoleOptions(event.memoryRole)}</select></label>
                 </div>
-                <div class="struct-actions"><span>ID：${h(id)}</span></div>
-            </div>`;
-        }).join('') + '<div style="margin-top:8px"><button type="button" class="btn btn-sm" id="event-add">＋ 新增事件</button></div>');
-
-        es.querySelectorAll('.event-item').forEach(addDeleteHandler);
-
-        $('event-add').onclick = () => {
-            let nmax = maxId;
-            es.querySelectorAll('.event-item').forEach(it => {
-                const m = it.dataset.id?.match(/evt-(\d+)/);
-                if (m) nmax = Math.max(nmax, +m[1]);
-            });
-            const nid = `evt-${nmax + 1}`;
-            const div = document.createElement('div');
-            div.className = 'struct-item event-item';
-            div.dataset.id = nid;
-            setHtml(div, `
-                <div class="struct-row"><input type="text" class="event-title" placeholder="事件标题"><input type="text" class="event-time" placeholder="时间标签"></div>
-                <div class="struct-row"><textarea class="event-summary" rows="2" placeholder="一句话描述"></textarea></div>
-                <div class="struct-row"><input type="text" class="event-participants" placeholder="人物（顿号分隔）"></div>
-                <div class="struct-row">
-                    <label class="event-memory-role-field">记忆作用<select class="event-memory-role">${memoryRoleOptions()}</select></label>
-                </div>
-                <div class="struct-actions"><span>ID：${h(nid)}</span></div>
+                <div class="struct-actions">${event.id ? `<span>ID：${h(event.id)}</span>` : ''}</div>
             `);
-            addDeleteHandler(div);
-            es.insertBefore(div, $('event-add').parentElement);
-        };
+            addDeleteHandler(row);
+            es.insertBefore(row, addButton.parentElement);
+        }
+        if (events.length) events.forEach(addRow);
+        else addRow();
+        addButton.onclick = () => addRow();
     }
 
     function renderCharactersEditor(data) {
@@ -2049,7 +2025,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 <div class="struct-row"><strong>人物关系</strong></div>
                 <div id="char-rel-list">
                     ${(rels.length ? rels : [{ from: '', to: '', label: '', trend: '' }]).map(r => `
-                        <div class="struct-row char-rel-item">
+                        <div class="struct-row char-rel-item" data-id="${h(r.id || '')}">
                             <input type="text" class="char-rel-from" placeholder="角色 A" value="${h(r.from || '')}">
                             <input type="text" class="char-rel-to" placeholder="角色 B" value="${h(r.to || '')}">
                             <input type="text" class="char-rel-label" placeholder="关系" value="${h(r.label || '')}">
@@ -2061,7 +2037,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
             </div>
         `);
 
-        graphEditor = { ...createRelationGraphEditor($('relation-graph-choices'), summaryData), identity: summaryData.chatIdentity };
+        sectionEditor.graph = createRelationGraphEditor($('relation-graph-choices'), summaryData);
         es.querySelectorAll('.char-main-item,.char-rel-item').forEach(addDeleteHandler);
 
         $('char-main-add').onclick = () => {
@@ -2120,8 +2096,8 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
 
     function openEditor(section) {
         archiveView.closeDialogs();
-        currentEditSection = section;
-        currentEditBaseline = structuredClone(section === 'aliases' ? summaryData.characterAliases : summaryData[section]);
+        sectionEditor = { section, identity: summaryData.chatIdentity,
+            baseline: structuredClone(section === 'aliases' ? summaryData.characterAliases : summaryData[section]) };
         const meta = SECTION_META[section];
         const es = $('editor-struct');
         const ta = $('editor-ta');
@@ -2145,24 +2121,20 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
 
         // Compare the same editable projection at open and save, not hidden
         // metadata or defaults introduced by the editor's serializer.
-        currentEditBaseline = readEditorData();
+        sectionEditor.baseline = readEditorData();
         $('editor-modal').classList.add('active');
         postMsg('EDITOR_OPENED');
     }
 
     function closeEditor() {
-        if (currentEditSection === 'characters') {
-            graphEditor = null;
-            setGraphSaving(false);
-        }
+        if (sectionEditor?.pending) setEditorSaving(false);
         $('editor-modal').classList.remove('active');
-        currentEditSection = null;
-        currentEditBaseline = null;
+        sectionEditor = null;
         postMsg('EDITOR_CLOSED');
     }
 
     function readEditorData() {
-        const section = currentEditSection;
+        const { section, baseline: currentEditBaseline } = sectionEditor;
         const es = $('editor-struct');
         const ta = $('editor-ta');
         let parsed;
@@ -2178,7 +2150,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
             parsed = Array.from(es.querySelectorAll('.event-item')).map(it => {
                 const id = it.dataset.id;
                 return preserveAddedAt({
-                    id,
+                    ...(id ? { id } : {}),
                     title: it.querySelector('.event-title').value.trim(),
                     timeLabel: it.querySelector('.event-time').value.trim(),
                     summary: it.querySelector('.event-summary').value.trim(),
@@ -2187,21 +2159,22 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                     causedBy: [...(oldMap.get(id)?.causedBy || [])],
                 }, oldMap.get(id));
             }).filter(e => e.title || e.summary);
-            parsed = projectEditedSummaryEvents(parsed);
+            // Remove dangling causes only after merging with the latest events.
+            // A deletion in this form does not edit another event's references.
         } else if (section === 'characters') {
             const oldMainMap = new Map(currentEditBaseline.main.map(m => [getCharName(m), m]));
             const mainNames = Array.from(es.querySelectorAll('.char-main-name')).map(i => i.value.trim()).filter(Boolean);
             const main = mainNames.map(n => preserveAddedAt({ name: n }, oldMainMap.get(n)));
 
-            const oldRelMap = new Map(currentEditBaseline.relationships.map(r => [`${r.from}->${r.to}`, r]));
             const rels = Array.from(es.querySelectorAll('.char-rel-item')).map(it => {
                 const from = it.querySelector('.char-rel-from').value.trim();
                 const to = it.querySelector('.char-rel-to').value.trim();
-                return preserveAddedAt({
+                return {
+                    ...(it.dataset.id ? { id: it.dataset.id } : {}),
                     from, to,
                     label: it.querySelector('.char-rel-label').value.trim(),
                     trend: it.querySelector('.char-rel-trend').value
-                }, oldRelMap.get(`${from}->${to}`));
+                };
             }).filter(r => r.from && r.to);
 
             parsed = { main, relationships: rels };
@@ -2219,7 +2192,8 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
     }
 
     function saveEditor() {
-        const section = currentEditSection;
+        if (!sectionEditor || sectionEditor.pending) return;
+        const { section, identity, baseline: previous } = sectionEditor;
         let parsed;
         try {
             parsed = readEditorData();
@@ -2229,30 +2203,26 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
             return;
         }
 
+        const requestId = createIdentifier();
         if (section === 'characters') {
-            if (graphEditor.pending) return;
-            const changes = graphEditor.changes();
-            const edit = JSON.stringify(currentEditBaseline) === JSON.stringify(parsed) ? null : { previous: currentEditBaseline, data: parsed };
+            const changes = sectionEditor.graph.changes();
+            const edit = JSON.stringify(previous) === JSON.stringify(parsed) ? null : { previous, data: parsed };
             if (!changes.length && !edit) { closeEditor(); return; }
-            graphEditor.pending = ++graphSaveId;
-            setGraphSaving(true);
-            postMsg('SAVE_RELATION_GRAPH', { requestId: graphEditor.pending, identity: graphEditor.identity, changes, edit });
-            return;
+            postMsg('SAVE_RELATION_GRAPH', { requestId, identity, changes, edit });
+        } else {
+            postMsg('UPDATE_SECTION', { requestId, identity, section: section === 'aliases' ? 'characterAliases' : section,
+                previous, data: parsed });
         }
-        if (section === 'aliases') postMsg('UPDATE_CHARACTER_ALIASES', { aliases: parsed });
-        else postMsg('UPDATE_SECTION', { section, previous: currentEditBaseline, data: parsed });
-
-        if (section === 'keywords') renderKeywords(parsed);
-        else if (section === 'events') { renderTimeline(parsed, { scrollMode: 'preserve' }); $('stat-events').textContent = parsed.length; }
-
-        closeEditor();
+        sectionEditor.pending = requestId;
+        setEditorSaving(true);
     }
 
-    function setGraphSaving(saving) {
+    function setEditorSaving(saving) {
         for (const id of ['editor-save', 'editor-close', 'editor-cancel']) $(id).disabled = saving;
         $('editor-save-label').hidden = saving;
         $('editor-saving-label').hidden = !saving;
         $('editor-struct').inert = saving;
+        $('editor-ta').disabled = saving;
         $('editor-err').classList.remove('visible');
     }
 
@@ -2273,12 +2243,13 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 dreamPanel.receive(d);
                 break;
             case 'SUMMARY_SECTION_SAVED':
-                dossierEditor.receive(d);
-                break;
             case 'RELATION_GRAPH_SAVED':
-                if (!graphEditor?.pending || graphEditor.pending !== d.requestId) break;
-                graphEditor.pending = null;
-                setGraphSaving(false);
+                if (!sectionEditor?.pending || sectionEditor.pending !== d.requestId) {
+                    if (d.type === 'SUMMARY_SECTION_SAVED') dossierEditor.receive(d);
+                    break;
+                }
+                sectionEditor.pending = null;
+                setEditorSaving(false);
                 if (!d.error) closeEditor();
                 else {
                     $('editor-err').textContent = d.error;
@@ -2338,7 +2309,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                     const p = d.payload;
                     dossierEditor.setChat(p.chatIdentity);
                     summaryData.userName = p.userName;
-                    if (graphEditor && graphEditor.identity !== p.chatIdentity) closeEditor();
+                    if (sectionEditor && sectionEditor.identity !== p.chatIdentity) closeEditor();
                     summaryData.chatIdentity = p.chatIdentity;
                     summaryData.removedGraphPeople = p.removedGraphPeople;
                     const nextChatId = typeof p.chatId === 'string' ? p.chatId : '';
@@ -2385,7 +2356,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
                 const chatIdentity = d.payload.chatIdentity;
                 dossierEditor.setChat(chatIdentity);
                 dossierView.reset();
-                if (graphEditor && (graphEditor.identity !== chatIdentity || getArchiveCharacters(summaryData).length)) closeEditor();
+                if (sectionEditor && (sectionEditor.identity !== chatIdentity || getArchiveCharacters(summaryData).length || summaryData.events.length)) closeEditor();
                 // The accompanying base data owns the counts, including the chat's opening.
                 summaryData = { chatIdentity, userName: d.payload.userName, keywords: [], events: [], characters: { main: [], relationships: [] }, arcs: [], facts: [], characterAliases: [] };
                 currentTimelineChatId = '';
@@ -2546,7 +2517,7 @@ const VECTOR_API_TIMEOUT_NORMALIZERS = {
         $$('.sec-btn[data-section]').forEach(b => b.onclick = () => openEditor(b.dataset.section));
 
         // Editor modal
-        $('editor-backdrop').onclick = () => { if (!graphEditor?.pending) closeEditor(); };
+        $('editor-backdrop').onclick = () => { if (!sectionEditor?.pending) closeEditor(); };
         $('editor-close').onclick = closeEditor;
         $('editor-cancel').onclick = closeEditor;
         $('editor-save').onclick = saveEditor;

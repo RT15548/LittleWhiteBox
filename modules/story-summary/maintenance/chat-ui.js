@@ -60,9 +60,7 @@ export function createMemoryChatDialog({ send, root = document.body }) {
     boundary.append(boundaryTitle, rangeDetails);
     const notice = element('section', 'memory-chat-notice');
     const automatic = element('span');
-    const takeover = button(copy.takeover, () => act('takeover'), 'memory-chat-takeover');
-    takeover.dataset.action = 'takeover';
-    notice.append(automatic, takeover);
+    notice.append(automatic);
     const error = element('p', 'memory-chat-error');
     error.setAttribute('role', 'alert');
     const viewport = element('section', 'memory-chat-transcript');
@@ -266,7 +264,6 @@ export function createMemoryChatDialog({ send, root = document.body }) {
         regenerate.disabled = !identity || busy || !!pendingSend || !totalTurns();
         clear.disabled = !identity || (!totalTurns() && !input.value);
         input.disabled = !identity;
-        takeover.hidden = !automaticRunning() || !queued();
     }
     function render(next) {
         if (disposed || !next || (chatId != null && next.chatId !== chatId)) return;

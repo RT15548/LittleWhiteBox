@@ -43,12 +43,13 @@ export function rewindUserTurn(state, userIndex, keepUser) {
     const messages = state.messages.slice(0, userIndex + Number(keepUser));
     // A new task stops pinning the preceding task's receipts, but undo must restore them.
     let inherited = currentCheckpoint({ compactions })?.drawingHandoffs ?? [];
-    let prior, steps, archivedSkillIds = state.archivedSkillIds;
+    let prior, previousPlan, archivedSkillIds = state.archivedSkillIds;
     for (const record of records.slice(epoch)) {
         if (record.turnStart) {
             if (typeof record.turnStart.summary === 'string') {
                 prior = turnStartCheckpoint(record);
-                steps = record.turnStart.planSteps ?? [];
+                // Step-only checkpoints predate task goals.
+                previousPlan = record.turnStart.plan ?? { steps: record.turnStart.planSteps ?? [] };
             }
             archivedSkillIds = record.turnStart.archivedSkillIds;
             // A later checkpoint may still archive more history before this user.
@@ -59,12 +60,12 @@ export function rewindUserTurn(state, userIndex, keepUser) {
             // A previous rewind already merged the entire boundary.
             inherited = [];
             prior = record;
-            steps = record.plan?.steps ?? [];
+            previousPlan = record.plan ?? { steps: [] };
         }
     }
     if (prior) {
         const drawingHandoffs = [...inherited, ...prior.drawingHandoffs ?? []];
-        const plan = taskPlanSnapshot(steps, messages);
+        const plan = taskPlanSnapshot(previousPlan, messages);
         compactions.push({ summary: prior.summary, ...(drawingHandoffs.length ? { drawingHandoffs } : {}), ...(plan ? { plan } : {}) });
     }
     return { messages, compactions, archivedSkillIds };

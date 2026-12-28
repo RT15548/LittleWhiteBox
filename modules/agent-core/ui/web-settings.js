@@ -1,4 +1,6 @@
-import { WEB_PROVIDERS, WEB_SETTINGS_COPY, normalizeWebSettings } from '../web/settings.js';
+import { WEB_PROVIDERS, WEB_SETTINGS_COPY, normalizeWebApiKey, normalizeWebSettings } from '../web/settings.js';
+import { MODEL_COPY } from '../models.js';
+import { bindApiKeyInput, buildApiKeyInput, syncApiKeyInput } from './connection-fields.js';
 import { extensionFolderPath } from '../../../core/constants.js';
 import { SERVER_PLUGIN_INSTALLATION } from '../../../shared/server-plugin/installation.js';
 
@@ -8,10 +10,7 @@ export function buildWebSettingsMarkup() {
         <select id="xb-assistant-web-provider">${WEB_PROVIDERS.map(({ id, label }) => `<option value="${id}">${label}</option>`).join('')}</select>
     </label>${WEB_PROVIDERS.map(({ id, label }) => `<label id="xb-assistant-${id}-key-wrap">
         <span>${label} ${WEB_SETTINGS_COPY.key}</span>
-        <div class="xb-assistant-inline-input">
-            <input id="xb-assistant-${id}-api-key" type="password" autocomplete="off" />
-            <button id="xb-assistant-toggle-${id}-key" type="button" class="secondary ghost">${WEB_SETTINGS_COPY.show}</button>
-        </div>
+        ${buildApiKeyInput(id)}
     </label>`).join('')}<div id="xb-assistant-exa-backend-note" class="xb-web-backend-note" hidden>
         <small>${WEB_SETTINGS_COPY.exaBackend}</small>
         <button id="xb-assistant-exa-install-guide" class="xb-web-guide-button" type="button" aria-haspopup="dialog">${SERVER_PLUGIN_INSTALLATION.open}</button>
@@ -20,10 +19,39 @@ export function buildWebSettingsMarkup() {
         <header><h3 id="xb-assistant-exa-install-title">${SERVER_PLUGIN_INSTALLATION.title}</h3>
             <button type="button" id="xb-assistant-exa-install-close" class="xb-web-guide-button" autofocus>${SERVER_PLUGIN_INSTALLATION.close}</button></header>
         <ol id="xb-assistant-exa-install-steps"></ol>
-    </dialog></div>`;
+    </dialog></div>
+    <button type="button" id="xb-assistant-save-web">${MODEL_COPY.saveWeb}</button>`;
 }
 
-export function bindWebSettingsGuide(root) {
+export function bindWebSettings(root, { getSaved, getDraft, isPending, onEdit, save }) {
+    const web = root.querySelector('[data-web-services]');
+    if (!web) return;
+    const field = name => web.querySelector('#xb-assistant-' + name);
+    bindWebSettingsGuide(web);
+    if (web.matches('details')) {
+        web.addEventListener('toggle', () => { if (getSaved()) getDraft().webOpen = web.open; });
+    }
+    function capture(key, value) {
+        const draft = getDraft();
+        // Reverting to the old value during verification is also a new edit.
+        if (value === getSaved()[key] && !isPending(key)) delete draft.webChanges[key];
+        else draft.webChanges[key] = value;
+        draft.webOpen = true;
+        onEdit();
+    }
+    field('web-provider').addEventListener('change', () => {
+        capture('webProvider', field('web-provider').value);
+        syncWebSettingsForm(web, getSaved(), getDraft().webChanges);
+    });
+    for (const { id } of WEB_PROVIDERS) {
+        field(id + '-api-key').addEventListener('input', event =>
+            capture(id + 'ApiKey', normalizeWebApiKey(event.target.value)));
+        bindApiKeyInput(field(id + '-api-key'));
+    }
+    field('save-web').addEventListener('click', () => save({ ...getDraft().webChanges }));
+}
+
+function bindWebSettingsGuide(root) {
     const dialog = root.querySelector('#xb-assistant-exa-install-dialog');
     if (!dialog) return;
     const document = dialog.ownerDocument;
@@ -53,6 +81,6 @@ export function syncWebSettingsForm(root, saved, changes) {
         const wrap = root.querySelector(`#xb-assistant-${id}-key-wrap`);
         const input = root.querySelector(`#xb-assistant-${id}-api-key`);
         if (wrap) wrap.style.display = settings.webProvider === id ? '' : 'none';
-        if (input) input.value = settings[`${id}ApiKey`];
+        if (input) syncApiKeyInput(input, settings[`${id}ApiKey`]);
     }
 }

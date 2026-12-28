@@ -1,4 +1,5 @@
 import { projectSummaryEvent } from '../events.js';
+import { sameMemory } from '../../maintenance/domain.js';
 
 /**
  * Load-boundary conversion for stored type/weight events and format-1 undo records.
@@ -10,7 +11,7 @@ export function upgradeStoredEventMemoryRoles(store) {
     const project = event => {
         if (!event || typeof event !== 'object' || Array.isArray(event)) return event;
         const next = projectSummaryEvent(event);
-        if (JSON.stringify(next) === JSON.stringify(event)) return event;
+        if (sameMemory(next, event)) return event;
         changed = true;
         return next;
     };

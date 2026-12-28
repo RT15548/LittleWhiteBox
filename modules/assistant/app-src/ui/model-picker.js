@@ -1,9 +1,12 @@
 import { getProviderLabel } from '../../../agent-core/provider-resolution.js';
+import { findModel } from '../../../agent-core/models.js';
 import { openModelChooser } from '../../../agent-core/ui/model-chooser.js';
 import { COMPOSER_COPY as C } from './composer-copy.js';
 import { updateProtocolMark } from './protocol-mark.js';
 import { resolveReasoningCapability } from '../../../agent-core/reasoning-capabilities.js';
 import { applyReasoningChoice, reasoningChoice } from '../../../agent-core/ui/reasoning-choice.js';
+
+const hasModels = config => config.services.some(service => service.models.length);
 
 export function modelPickerMarkup() {
     return `<div class="xb-assistant-model-picker">
@@ -41,8 +44,21 @@ export function bindModelPicker(root, { read, choose, manage, setReasoning, disa
         if (focus) trigger.focus();
     }
     function openModels() {
+        const { config } = read();
+        if (!hasModels(config)) {
+            close();
+            manage();
+            return;
+        }
         close(true);
-        openModelChooser(trigger, read().config, 'main', { choose, manage });
+        openModelChooser(trigger, config, 'main', { choose, manage });
+    }
+    function offerFirstChoice(previous, savedService) {
+        if (!savedService?.models.length || hasModels(previous) || trigger.disabled) return;
+        const { config } = read();
+        const page = root.querySelector('#xb-assistant-api-popover [data-services]');
+        if (!page.closest('[hidden]') && findModel(config, savedService.models[0].id)
+            && !findModel(config, config.mainModelId)) openModels();
     }
     function show() {
         const data = read();
@@ -161,5 +177,5 @@ export function bindModelPicker(root, { read, choose, manage, setReasoning, disa
         event.stopPropagation();
         close(true);
     });
-    return { refresh };
+    return { refresh, openModels, offerFirstChoice };
 }

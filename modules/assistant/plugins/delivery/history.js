@@ -2,17 +2,23 @@ import { TOOL_DELIVER, TOOL_READ, TOOL_APPROVAL } from './protocol.js';
 
 export const DELIVERY_PRELUDE_ID_PREFIX = 'delivery';
 
-function parseRecord(content) {
+// Cache the payload, not the pairing: the same ID may belong to a different batch.
+const records = new WeakMap();
+function parseRecord(source, content) {
+    const cached = records.get(source);
+    if (cached && cached.content === content) return cached.value;
+    let value;
     try {
-        return JSON.parse(content);
+        value = JSON.parse(content);
     } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        return undefined;
     }
+    records.set(source, { content, value });
+    return value;
 }
 
 function isSuccessfulReceipt(message, name) {
-    return message?.role === 'tool' && message.toolName === name && !message.error && parseRecord(message.content)?.ok === true;
+    return message?.role === 'tool' && message.toolName === name && !message.error && parseRecord(message, message.content)?.ok === true;
 }
 
 // Local IDs distinguish the saved preparation from real model calls to the same tools.
@@ -42,7 +48,7 @@ function successfulDelivery(messages, index) {
     const request = messages[owner];
     const call = request?.role === 'assistant' && request.toolCalls?.find(item => item.id === message.toolCallId && item.name === TOOL_DELIVER);
     if (!call) return undefined;
-    const body = parseRecord(call.arguments)?.body;
+    const body = parseRecord(call, call.arguments)?.body;
     if (typeof body === 'string' && body.trim()) return { body, owner, call };
 }
 

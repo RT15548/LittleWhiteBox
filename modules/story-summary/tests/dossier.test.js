@@ -111,6 +111,17 @@ test('failure preserves draft for retry, stale acknowledgements cannot dismiss a
     assert.equal(h.messages.length, 2);
 });
 
+test('editing a relationship description preserves its latest endpoint and predicate', t => {
+    const h = editorHarness(t);
+    const relation = { id: 'f8', s: '林舟', p: '对苏晚的态度', o: '待确认' };
+    h.editor.open({ record: relation, relation: true });
+    h.value('o', '信任');
+    h.save();
+    const m = h.messages[0];
+    const current = { ...relation, p: '对小苏的态度' };
+    assert.deepEqual(applySummarySectionEdit(m.section, m.previous, m.data, [current]), [{ ...current, o: '信任' }]);
+});
+
 test('deleting a single record leaves all other facts intact', t => {
     const h = editorHarness(t);
     h.editor.open({ record: h.data.facts[0] });

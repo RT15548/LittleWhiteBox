@@ -1,7 +1,8 @@
 // Model output boundary. No store mutation; temporary references live only here.
 import { sanitizeCharacterAliasUpdates } from '../data/character-aliases.js';
 import { EVENT_MEMORY_ROLES } from '../data/events.js';
-import { isRelationFact, RELATION_TRENDS } from '../data/fact-predicates.js';
+import { highestRecordNumber } from '../data/record-identity.js';
+import { factKey, isRelationFact, RELATION_TRENDS } from '../data/fact-predicates.js';
 import { parseModelArcProgress } from './arc-progress.js';
 
 const FACT_PREDICATE_ALIASES = new Map([
@@ -69,15 +70,6 @@ function parseSourceMarkerBody(value) {
     return null;
 }
 
-export function getNextEventId(existingEvents = []) {
-    let maxId = 0;
-    for (const event of existingEvents) {
-        const match = typeof event?.id === 'string' && event.id.match(/^evt-(\d+)$/);
-        if (match) maxId = Math.max(maxId, Number(match[1]));
-    }
-    return maxId + 1;
-}
-
 function eventSummary(value, path, startFloor, endFloor) {
     const summary = text(value, path);
     // Require the explicit # prefix so ordinary numeric parentheses stay prose.
@@ -132,18 +124,22 @@ function prepareArc(update, path) {
     };
 }
 
-function prepareFact(update, path) {
+function prepareFact(update, path, ids) {
     object(update, path);
     const s = text(update.s, `${path}.s`);
     const predicate = text(update.p, `${path}.p`);
     const p = FACT_PREDICATE_ALIASES.get(predicate) || predicate;
+    // The model identifies a fact by the labels it received. Bind that pair
+    // before a concurrent rename or this batch's aliases can change its meaning.
+    const id = ids.get(factKey({ s, p: predicate })) || ids.get(factKey({ s, p }));
+    const target = id ? { id, s, p } : { s, p };
     if (update.retracted !== undefined && typeof update.retracted !== 'boolean') {
         invalid(`${path}.retracted`, '须为布尔值');
     }
-    if (update.retracted === true) return { s, p, retracted: true };
+    if (update.retracted === true) return { ...target, retracted: true };
     const o = text(update.o, `${path}.o`);
     if (typeof update.isState !== 'boolean') invalid(`${path}.isState`, '须为布尔值');
-    const fact = { s, p, o, isState: update.isState };
+    const fact = { ...target, o, isState: update.isState };
     if (isRelationFact(fact) && update.trend != null) {
         const trend = text(update.trend, `${path}.trend`, true);
         if (trend) {
@@ -155,10 +151,10 @@ function prepareFact(update, path) {
 }
 
 /** Validate and project one generated batch before any merge or persistence. */
-export function prepareSummaryResult(parsed, { existingEvents = [], startFloor, endFloor }) {
+export function prepareSummaryResult(parsed, { existingEvents = [], existingFacts = [], startFloor, endFloor }) {
     object(parsed, 'summary');
     const rawEvents = array(parsed.events, 'events');
-    const nextId = getNextEventId(existingEvents);
+    const nextId = highestRecordNumber('events', existingEvents) + 1;
     if (rawEvents.length && (!Number.isSafeInteger(nextId)
         || rawEvents.length - 1 > Number.MAX_SAFE_INTEGER - nextId)) {
         invalid('events', '事件编号超出安全整数范围');
@@ -182,7 +178,8 @@ export function prepareSummaryResult(parsed, { existingEvents = [], startFloor, 
         };
     });
     const arcUpdates = optionalArray(parsed.arcUpdates, 'arcUpdates').map((update, i) => prepareArc(update, `arcUpdates[${i}]`));
-    const factUpdates = optionalArray(parsed.factUpdates, 'factUpdates').map((update, i) => prepareFact(update, `factUpdates[${i}]`));
+    const factIds = new Map(existingFacts.map(fact => [factKey(fact), fact.id]));
+    const factUpdates = optionalArray(parsed.factUpdates, 'factUpdates').map((update, i) => prepareFact(update, `factUpdates[${i}]`, factIds));
     const keywords = optionalArray(parsed.keywords, 'keywords').map((keyword, i) => {
         const path = `keywords[${i}]`;
         object(keyword, path);

@@ -137,6 +137,31 @@ test('compactions follow their retained messages without replaying pruned checkp
     assert.equal(chat.querySelector('.xb-assistant-compaction'), null);
 }));
 
+// 验收：原始工具回执被压缩后仍能回看两轮目标；只压缩前史时不可把旧计划误作本轮计划。
+test('archived plans remain readable across a mixed checkpoint and a prefix-only checkpoint', () => withChat(({ state, chat, ui }) => {
+    const steps = [{ content: 'edit', status: 'completed' }];
+    const prior = { goal: 'prior', status: 'completed', criteria: [{ title: 'prior check', met: true }], steps };
+    const current = { goal: 'current', status: 'waiting', reason: 'Confirm the name',
+        criteria: [{ title: 'current check', met: false }], steps };
+    state.compactions = [
+        { summary: 'older', before: 100, after: 20, plan: prior, turnStart: { plan: prior, prefixOnly: true } },
+        { summary: 'recent', before: 100, after: 20, plan: { ...current, throughUser: true }, turnStart: { plan: prior } },
+    ];
+    const render = () => ui.renderMessages(chat);
+    render();
+    const [prefix, mixed] = chat.querySelectorAll('.xb-assistant-compaction');
+    const entries = '.xb-assistant-plan-history';
+    assert.equal(prefix.querySelectorAll(entries).length, 1);
+    assert.equal(mixed.querySelectorAll(entries).length, 2);
+    const plan = mixed.querySelectorAll(entries)[1];
+    assert.ok(plan.textContent.includes(current.reason));
+    assert.ok(plan.textContent.includes(current.criteria[0].title));
+    plan.setAttribute('open', '');
+    state.messages.push({ role: 'assistant', content: 'reply', compactionEpoch: 2 });
+    render();
+    assert.equal(chat.querySelectorAll('.xb-assistant-compaction')[1].querySelector(entries + '[open]'), plan);
+}));
+
 test('scrolling inside a code pane keeps following until the chat itself moves up', () => withChat(async ({ state, chat, wheel, scroll, render }) => {
     render();
     await Promise.resolve();

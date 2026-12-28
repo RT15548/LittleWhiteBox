@@ -1,11 +1,11 @@
-import { getNextEventId } from './summary-result.js';
+import { createRecordIdAllocator } from '../data/record-identity.js';
 
 // Generated references were validated against the request snapshot. Rebind them
 // to the published memory, including merges recorded while the model was running.
 // Nothing here is persisted except the resulting events in the ordinary batch.
-export function rebaseGeneratedEvents(events, currentEvents, operations) {
-    const nextId = getNextEventId(currentEvents);
-    const newIds = new Map(events.map((event, index) => [event.id, `evt-${nextId + index}`]));
+export function rebaseGeneratedEvents(events, currentEvents, operations, store) {
+    const allocate = createRecordIdAllocator('events', currentEvents, store);
+    const newIds = new Map(events.map(event => [event.id, allocate()]));
     const currentIds = new Set(currentEvents.map(event => event.id));
     const resolveExisting = original => {
         let id = original;

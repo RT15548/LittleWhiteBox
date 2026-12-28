@@ -15,7 +15,7 @@ function mount(adapter) {
     const { document, window } = parseHTML(`<html><body>${buildAppMarkup({ config: {}, configSave: {} })}</body></html>`);
     const root = document.body;
     const bindPopover = bindSettingsMenu(root);
-    const openApi = bindApiPopover(root, bindPopover);
+    const openApi = bindApiPopover(root, bindPopover, { manage() {} });
     const { refreshStatus: refresh } = bindDeliveryPanel(root, { getProviderConfig: () => ({ provider: 'google' }), ...adapter, bindPopover });
     const get = selector => root.querySelector(selector);
     const event = (name, extra) => Object.assign(new window.Event(name, { bubbles: true, cancelable: true }), extra);

@@ -22,7 +22,8 @@ for (const retain of [false, true]) test(`a plan ${retain ? 'retained in history
         { role: 'assistant', content: '', toolCalls: [{ id, name, arguments: JSON.stringify(args) }] },
         { role: 'tool', toolCallId: id, toolName: name, content: JSON.stringify(result) },
     ];
-    const write = (id, steps) => pair(id, TOOL_NAMES.PLAN_WRITE, { steps }, { ok: true });
+    const current = { goal: '完成新开场', status: 'active', criteria: [{ title: '保留原角色名', met: false }], steps: latest };
+    const write = (id, steps) => pair(id, TOOL_NAMES.PLAN_WRITE, id === 'new' ? current : { steps }, { ok: true });
     const large = id => pair(id, TOOL_NAMES.READ, { filePath: 'local/data.txt' }, { content: 'input '.repeat(6000) });
     const evidence = pair('kept', TOOL_NAMES.READ, { filePath: 'local/result.txt' }, { content: 'verified fact' });
     const [latestCall, latestReceipt] = write('new', latest);
@@ -92,7 +93,7 @@ for (const retain of [false, true]) test(`a plan ${retain ? 'retained in history
     assert.ok(sources.every(source => !source.includes('PlanWrite') && !source.includes('修改开场白')));
     assert.ok(sources.some(source => source.includes('paired evidence')));
     Object.assign(state, saved);
-    assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).steps, latest);
+    assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).plan, current);
     Object.assign(state, rewindUserTurn(state, state.messages.findIndex(m => m.role === 'user'), true));
     assert.deepEqual(projectTaskPlan(state.messages, currentCheckpoint(state).plan).steps, original);
     assert.match(planText(runtime.toProviderMessages()), /核对旧草稿/);

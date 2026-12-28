@@ -12,7 +12,7 @@ const receipt = id => ({ version: 2, id: `receipt-${id}`, runId: `run-${id}`, cu
 
 function controllerFixture(t, execute = async () => ({ status: 'completed', summary: 'fixture reply', messages: [] })) {
     let identity = 'chat-a', previews = 0;
-    const scheduler = { cancelInteraction() {}, takeover() {},
+    const scheduler = { cancelInteraction() {},
         interact: (task, run) => run(task, new AbortController().signal, () => {}) };
     const chat = createMemoryChatController({ identity: () => identity, chatId: () => identity,
         scheduler, execute, status: () => ({ automatic: { status: 'idle' }, ranges: { cutoff: 0, completed: [], pending: [] } }),

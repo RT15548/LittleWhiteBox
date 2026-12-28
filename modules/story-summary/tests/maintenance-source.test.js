@@ -31,6 +31,17 @@ test('maintenance source tools respect live manual hiding without rewriting old 
     current.chat[1].is_system = false;
     assert.equal(session.runTool('ReadSource', { floor: 2 }, current).items[0].text, current.chat[1].mes);
     assert.deepEqual(session.runTool('SearchSource', { query: 'visibility-test-secret' }, current).hits.map(hit => hit.floor), [2]);
+    session.inputProvided();
+    const supplied = session.coverage().supplied;
+    current.chat[1].is_system = true;
+    assert.deepEqual(session.recheckSources(current).floors, [2]);
+    assert.deepEqual(session.runTool('ReadSource', { floor: 2, view: 'raw' }, current).items, []);
+    assert.deepEqual(session.recheckSources(current).floors, [2]);
+    session.inputProvided();
+    assert.deepEqual(session.recheckSources(current).floors, []);
+    assert.deepEqual(session.coverage().supplied, supplied);
+    current.chat[1].is_system = false;
+    assert.deepEqual(session.recheckSources(current).floors, [2]);
     assert.deepEqual(current.store, original);
 });
 
@@ -93,6 +104,50 @@ test('a failed source range does not claim earlier pages were supplied to the Ag
     assert.deepEqual(session.coverage().supplied.map(range => range.floor), result.items.map(item => item.floor));
 });
 
+test('changed evidence needs contiguous pages of one version, not a search hit or a stale tail', () => {
+    const { session, current } = fixture();
+    const read = args => session.runTool('ReadSource', args, current);
+    const changed = () => session.recheckSources(current).floors;
+    current.chat[1].mes = 'a'.repeat(15000);
+    read({ floor: 2 });
+    session.inputProvided();
+    current.chat[1].mes += 'new';
+    session.runTool('SearchSource', { query: 'new' }, current);
+    session.inputProvided();
+    assert.deepEqual(changed(), [2]);
+    const first = read({ floor: 2 });
+    session.inputProvided();
+    assert.deepEqual(changed(), [2]);
+    current.chat[1].mes = 'b' + current.chat[1].mes.slice(1);
+    read(first.next);
+    session.inputProvided();
+    assert.deepEqual(changed(), [2]);
+    read(read({ floor: 2 }).next);
+    assert.deepEqual(changed(), [2]);
+    session.inputProvided();
+    assert.deepEqual(changed(), []);
+});
+
+test('only raw evidence tracks filtered changes, and story pages cannot clear a raw change', () => {
+    const current = maintenanceFixture();
+    const session = createMemorySession({ ...current, filterRules: [{ start: '<x>', end: '</x>' }] });
+    const read = view => {
+        session.runTool('ReadSource', { floor: 2, view }, current);
+        session.inputProvided();
+    };
+    current.chat[1].mes = '正文<x>旧</x>';
+    read('story');
+    current.chat[1].mes = '正文<x>新</x>';
+    assert.deepEqual(session.recheckSources(current).floors, []);
+    read('raw');
+    read('story');
+    current.chat[1].mes = '正文<x>又改了</x>';
+    read('story');
+    assert.deepEqual(session.recheckSources(current).floors, [2]);
+    read('raw');
+    assert.deepEqual(session.recheckSources(current).floors, []);
+});
+
 test('source range pagination preserves its fixed boundary and filtering', () => {
     const current = maintenanceFixture();
     current.chat[1].mes = 'a'.repeat(11000);
@@ -119,35 +174,35 @@ for (const action of ['edit', 'completion']) test(`source edits after reads do n
     current.chat.push({ mes: '新的尾楼', is_user: false });
     if (action === 'edit') session.runTool('EditMemory', { edits: [edit] });
     else session.runTool('CompleteMaintenance', { from: 1, to: 24 });
-    const result = session.assertCurrent(current);
+    const result = session.prepareSave(current, true).memory;
     assert.equal(result.json.facts[0].o, action === 'edit' ? edit.patch.o : current.json.facts[0].o);
     assert.deepEqual(session.task().completed, []); // Staging is not confirmed completion.
 });
 
-for (const action of ['edit', 'completion']) test(`actual target memory removal still rejects ${action} without terminating the whole run`, () => {
+test('a removed target stays absent; completion alone does not rewrite the deleted fact', () => {
     const { session, current } = fixture();
-    current.json = structuredClone(current.json);
-    current.json.facts = current.json.facts.filter(fact => fact.id !== edit.key);
-    if (action === 'edit') session.runTool('EditMemory', { edits: [edit] });
-    else session.runTool('CompleteMaintenance', { from: 1, to: 24 });
-    assert.throws(() => session.assertCurrent(current), error => {
-        assert.equal(error.code, 'memory_updated');
-        assert.ok(error.records.some(record => record.collection === 'facts' && record.key === edit.key));
-        return true;
-    });
-    session.discard();
-    assert.equal(session.runTool('ReadSource', { floor: 2 }, current).items.length, 1);
+    session.runTool('CompleteMaintenance', { from: 1, to: 24 });
+    current.json = { ...current.json, facts: current.json.facts.filter(fact => fact.id !== edit.key) };
+    const prepared = session.prepareSave(current, true);
+    assert.equal(prepared.memory.json.facts.some(fact => fact.id === edit.key), false);
+    assert.deepEqual(prepared.operations, []);
+    assert.deepEqual(prepared.completions, [{ from: 1, to: 24 }]);
 });
 
-test('completion cannot silently include an anchor removed during maintenance', () => {
+test('clearing an anchor discards only its draft, preserving completion and independent work', () => {
     const { session, current } = fixture();
-    current.atoms = current.atoms.slice(1);
+    const anchor = { kind: 'edit', collection: 'anchors', key: current.atoms[0].atomId, patch: { semantic: '待核实' } };
+    assert.equal(session.runTool('EditMemory', { edits: [anchor, edit] }).changed, 2);
     session.runTool('CompleteMaintenance', { from: 1, to: 24 });
-    assert.throws(() => session.assertCurrent(current), error => {
-        assert.equal(error.code, 'memory_updated');
-        assert.deepEqual(error.records, [{ collection: 'anchors', key: 'atom-1-0' }]);
-        return true;
-    });
+    current.atoms = current.atoms.slice(1);
+    current.l0Index = { ...current.l0Index, byFloor: { ...current.l0Index.byFloor } };
+    delete current.l0Index.byFloor[1];
+    const prepared = session.prepareSave(current, true);
+    assert.deepEqual(prepared.memory.atoms, current.atoms);
+    assert.equal(prepared.memory.json.facts[0].o, edit.patch.o);
+    assert.deepEqual(prepared.completions, [{ from: 1, to: 24 }]);
+    assert.equal(prepared.skipped, 0);
+    assert.deepEqual(prepared.deferredAnchors, []);
 });
 
 for (const change of ['chat', 'history']) test(`source refresh cannot cross a changed ${change}`, () => {
@@ -162,7 +217,7 @@ const toolCall = (id, name, args) => ({ id, name, arguments: JSON.stringify(args
 const config = { provider: 'openai-compatible', model: 'offline-fixture', maxTokens: 32000 };
 const countTokens = async () => ({ tokens: 100, source: 'fixture' });
 
-test('continuous runner refreshes source for each tool and a normal reply ends without inventing completion', async () => {
+test('continuous runner refreshes source for each tool and reminders cannot invent completion', async () => {
     const { session, current } = fixture();
     let calls = 0, reads = 0;
     const seen = [];
@@ -181,9 +236,8 @@ test('continuous runner refreshes source for each tool and a normal reply ends w
             return { text: '尚有未解决内容。' };
         } },
     });
-    assert.equal(result.status, 'partial');
-    assert.equal(calls, 3);
-    assert.equal(reads, 2);
+    assert.equal(result.code, 'maintenance_stalled');
+    assert.equal(calls, 5);
     assert.equal(seen[0].response.items[0].text, '新的原文 1');
     assert.equal(seen[1].response.hits[0].excerpt, '新的原文 2');
     assert.deepEqual(result.ranges.pending, [{ from: 1, to: 24 }]);
@@ -201,8 +255,8 @@ test('a missing source floor is returned to the Agent and other source reads can
             toolCall('missing', 'ReadSource', { floor: 3 }), toolCall('available', 'ReadSource', { floor: 2 }),
         ] } : { text: '缺失的原文无法核对。' } },
     });
-    assert.equal(result.status, 'partial');
+    assert.equal(result.code, 'maintenance_stalled');
     assert.equal(seen[0].response.code, 'source_missing');
     assert.equal(seen[1].response.items[0].floor, 2);
-    assert.equal(calls, 2);
+    assert.equal(calls, 4);
 });

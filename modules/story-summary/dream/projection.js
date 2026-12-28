@@ -2,6 +2,7 @@ import { DREAM_EVENT_SOURCE_KEY, readDreamEventSource } from './event-source.js'
 import { dreamMessageSourceIds, readDreamMessageExcerpt } from './message-source.js';
 import { dreamPassage } from './inscription.js';
 import { readDreamAnchorSource } from './anchor-source.js';
+import { stripEventSourceMarkers } from '../data/events.js';
 
 const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0));
 function countAt(floors, floor) {
@@ -77,7 +78,9 @@ export async function indexDream({ chat, events, atoms = [], read, chunkAt, isCu
         // Never attach the rest of the evidence to a bubble as extra pages.
         if (source.digest && include(ids, `event:${source.id}:${source.digest}`, () => {
             const card = readDreamEventSource(cards.get(source.id), source);
-            return dreamPassage(card?.summary) ?? dreamPassage(card?.title);
+            if (!card) return null;
+            const prose = typeof card.summary === 'string' ? stripEventSourceMarkers(card.summary) : '';
+            return dreamPassage(prose) ?? dreamPassage(card.title);
         })) return;
         for (const ref of Array.isArray(source.anchors) ? source.anchors : []) {
             if (ref?.id && ref.digest && include(ids, `anchor:${ref.id}:${ref.digest}`,

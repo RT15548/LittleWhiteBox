@@ -30,7 +30,9 @@ import { normalizeMemoryFiles } from './memory/memory-files.js';
 import {
     normalizeAssistantConfig,
     DEFAULT_CONTEXT_WINDOW,
-} from '../../agent-core/config.js';
+    READ_SAVED_CONFIG,
+    CONFIG_VERIFY_TIMEOUT_MS,
+} from '../shared/config.js';
 import { describeModelRequestFailure } from './runtime/model-request-error.js';
 import {
     normalizeSlashCommand,
@@ -78,6 +80,7 @@ import { MESSAGE_ACTION_COPY } from './ui/message-actions.js';
 import { getMessageActions, getRerollUserIndex } from './state/message-actions.js';
 import { rewindUserTurn } from './state/compaction-history.js';
 import { createSettingsPanel } from './ui/settings-panel.js';
+import { createConfigSave } from './config-save.js';
 import { syncAgentSettingsPanelFeedback } from '../../agent-core/ui/settings-markup.js';
 import { setHostChatCompletionsRequestHeadersProvider } from '../../../shared/host-llm/chat-completions/client.js';
 import { createLocalSourcesManager } from './workspace/local-sources.js';
@@ -113,8 +116,7 @@ const ACCEPTED_IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'ima
 const TOAST_DURATION_MS = 2600;
 const TOAST_DURATION_MIN_MS = 1800;
 const TOAST_DURATION_MAX_MS = 4200;
-const CONFIG_SAVE_TIMEOUT_MS = 5000;
-const CONFIG_SAVE_RESULT_MS = 1800;
+const HOST_REQUEST_TIMEOUT_MS = 5000;
 const CONTEXT_STATS_RENDER_THROTTLE_MS = 600;
 const state = {
     config: null,
@@ -190,8 +192,6 @@ const pendingToolCalls = new Map();
 const pendingHostRequests = new Map();
 const pendingApprovals = new Map();
 let toastTimer = null;
-let configSaveTimeout = null;
-let configSaveResetTimer = null;
 let suppressNextIdentityUpdatedToast = false;
 let suppressNextMemoryRefreshToast = false;
 let contextStatsRenderTimer = null;
@@ -219,7 +219,7 @@ function requestHost(type, payload = {}, options = {}) {
             settled = true;
             pendingHostRequests.delete(requestId);
             reject(new Error('host_request_timeout'));
-        }, Number(options.timeoutMs) || CONFIG_SAVE_TIMEOUT_MS);
+        }, Number(options.timeoutMs) || HOST_REQUEST_TIMEOUT_MS);
         pendingHostRequests.set(requestId, {
             resolve: (value) => {
                 if (settled) return;
@@ -897,74 +897,6 @@ function setLocalImportProgress(next = {}) {
     render();
 }
 
-function clearConfigSaveTimers() {
-    if (configSaveTimeout) {
-        clearTimeout(configSaveTimeout);
-        configSaveTimeout = null;
-    }
-    if (configSaveResetTimer) {
-        clearTimeout(configSaveResetTimer);
-        configSaveResetTimer = null;
-    }
-}
-
-function scheduleConfigSaveReset(delay = CONFIG_SAVE_RESULT_MS) {
-    if (configSaveResetTimer) {
-        clearTimeout(configSaveResetTimer);
-    }
-    configSaveResetTimer = setTimeout(() => {
-        configSaveResetTimer = null;
-        state.configSave = {
-            status: 'idle',
-            requestId: '',
-            error: '',
-        };
-        render();
-    }, delay);
-}
-
-function beginConfigSave(requestId) {
-    clearConfigSaveTimers();
-    state.configSave = {
-        status: 'saving',
-        requestId,
-        error: '',
-    };
-    configSaveTimeout = setTimeout(() => {
-        configSaveTimeout = null;
-        if (state.configSave.requestId !== requestId || state.configSave.status !== 'saving') {
-            return;
-        }
-        state.configSave = {
-            status: 'error',
-            requestId,
-            error: '保存超时，请重试',
-        };
-        settingsPanel.completePresetSave(requestId, { ok: false });
-        render();
-        scheduleConfigSaveReset();
-    }, CONFIG_SAVE_TIMEOUT_MS);
-    render();
-}
-
-function completeConfigSave(requestId, { ok, error = '' } = {}) {
-    if (requestId && state.configSave.requestId && state.configSave.requestId !== requestId) {
-        return;
-    }
-    if (!ok) settingsPanel.completePresetSave(requestId, { ok: false });
-    if (configSaveTimeout) {
-        clearTimeout(configSaveTimeout);
-        configSaveTimeout = null;
-    }
-    state.configSave = {
-        status: ok ? 'success' : 'error',
-        requestId: requestId || state.configSave.requestId || '',
-        error: ok ? '' : String(error || '保存失败'),
-    };
-    render();
-    scheduleConfigSaveReset();
-}
-
 function requestConfigFormSync() {
     state.configFormSyncPending = true;
 }
@@ -1086,10 +1018,18 @@ const settingsPanel = createSettingsPanel({
     showToast,
     createRequestId,
     describeError,
-    saveConfig: ({ requestId, payload }) => {
-        beginConfigSave(requestId);
-        post('xb-assistant:save-config', { ...payload, requestId });
+    saveConfig: request => configSave.start(request),
+});
+
+const configSave = createConfigSave({
+    state, panel: settingsPanel, render,
+    write: ({ requestId, payload }) => post('xb-assistant:save-config', { ...payload, requestId }),
+    readBack: async () => (await requestHost(READ_SAVED_CONFIG, {}, { timeoutMs: CONFIG_VERIFY_TIMEOUT_MS })).config,
+    notify(message, ok, background) {
+        if (ok || background || document.getElementById('xb-assistant-settings-menu')?.hidden) showToast(message);
+        else render();
     },
+    offerFirstChoice: (previous, service) => modelPicker.offerFirstChoice(previous, service),
 });
 
 const {
@@ -1115,7 +1055,7 @@ function isRuntimeImageEnabled(options = {}) {
     return settingsPanel.isImageInputEnabled(options);
 }
 
-// The sidebar row reflects saved settings, not an unsaved form draft.
+// The composer uses saved settings, never an unsaved supplier draft.
 function getApiSummary() {
     const config = settingsPanel.getSavedConfig();
     const entry = findModel(config, config?.mainModelId);
@@ -1342,7 +1282,7 @@ function createAssistantRun() {
     const providerConfig = getActiveProviderConfig();
     if (!providerConfig.model) {
         showToast(MODEL_COPY.missing);
-        openApiPopover();
+        modelPicker.openModels();
         return;
     }
     // The history write can outlive a model change in another settings page.
@@ -1483,7 +1423,6 @@ function render() {
         getWorkspaceSummary,
         renderAttachmentGallery,
         renderWorkspace: options => renderWorkspacePanel(getWorkspaceContainers(root), options),
-        apiSummary: getApiSummary(),
         onRemoveDraftAttachment: (index) => {
             state.draftAttachments = state.draftAttachments.filter((_, itemIndex) => itemIndex !== index);
             render();
@@ -1491,7 +1430,6 @@ function render() {
     });
     syncAgentSettingsPanelFeedback(root, {
         configSave: state.configSave,
-        inlineToastText: state.toast,
         isBusy: state.isBusy,
         configLoadError: state.configLoadError,
     });
@@ -1630,8 +1568,8 @@ function bindEvents(root) {
     });
 
     const bindPage = bindSettingsMenu(root);
-    const openApi = bindApiPopover(root, bindPage);
-    openApiPopover = () => { openApi(); settingsPanel.manage(); };
+    root.querySelector('[data-recheck-save]').addEventListener('click', configSave.retry);
+    openApiPopover = bindApiPopover(root, bindPage, settingsPanel);
     deliveryPanel = bindDeliveryPanel(root, { load: loadDeliverySettings, save: saveDeliverySettings,
         getProviderConfig: getActiveProviderConfig, bindPopover: bindPage, onSaved: scheduleContextStatsUpdateForRender });
     compactionPanel = bindCompactionPanel(root, { getConfig: () => state.config, choose: settingsPanel.choose,
@@ -1664,7 +1602,7 @@ function bindEvents(root) {
 
     const chat = root.querySelector('#xb-assistant-chat');
     chat.addEventListener('click', event => {
-        if (!event.target.closest('summary, button[aria-expanded]')) return;
+        if (event.target.closest('.xb-assistant-process') || !event.target.closest('summary, button[aria-expanded]')) return;
         // A user opening a disclosure is reading at this position, even at the old bottom.
         state.autoScroll = false;
         requestAnimationFrame(() => {
@@ -2027,12 +1965,7 @@ window.addEventListener('message', (event) => {
     }
 
     if (data.type === 'xb-assistant:config-saved') {
-        if (data.payload?.requestId !== state.configSave.requestId || state.configSave.status !== 'saving') return;
-        if (!settingsPanel.completePresetSave(data.payload?.requestId || '', { ok: true, config: data.payload?.config })) {
-            applyConfig(data.payload?.config || {});
-        }
-        completeConfigSave(data.payload?.requestId || '', { ok: true });
-        showToast(settingsPanel.savedMessage);
+        configSave.saved(data.payload);
         return;
     }
 
@@ -2100,9 +2033,7 @@ window.addEventListener('message', (event) => {
     }
 
     if (data.type === 'xb-assistant:config-save-error') {
-        if (data.payload?.requestId !== state.configSave.requestId || state.configSave.status !== 'saving') return;
-        completeConfigSave(data.payload?.requestId || '', { ok: false, error: data.payload?.error || '网络异常' });
-        showToast(`保存失败：${data.payload?.error || '网络异常'}`);
+        configSave.failed(data.payload);
         return;
     }
 

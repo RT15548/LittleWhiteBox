@@ -35,6 +35,7 @@ import { STORY_SUMMARY_TOGGLE_EVENT } from './runtime-events.js';
 import { isXiaobaiMasterEnabled } from './runtime-gate.js';
 import { initChatDeletionLifecycle } from './chat-deletion-lifecycle.js';
 import { createMemoryMaintenanceHost } from './maintenance/host.js';
+import { MEMORY_COPY } from './maintenance/copy.js';
 import { createSummaryDiagnostics } from './summary-diagnostics.js';
 import { MEMORY_CHAT_MESSAGES } from './maintenance/chat-contract.js';
 import { SUMMARY_FEEDBACK_COPY } from './feedback-copy.js';
@@ -99,13 +100,10 @@ import { DREAM_FRAME } from './dream/protocol.js';
 import { readMemorySources, projectSummarySources, pendingChunkBoundary } from './data/source-read.js';
 import { usesStoryRecall } from './generate/recall-policy.js';
 import { prepareImportedSummary, readSummaryPackageData, SUMMARY_MEMORY_PACKAGE } from './data/summary-import.js';
-import { createFactIdAllocator } from './data/fact-identity.js';
-import { mergeEditedFactsWithTimestamps } from './data/fact-edits.js';
 import { memorySaveError } from './data/memory-copy.js';
 import { normalizeCharacterAliases, replaceCharacterAliases } from "./data/character-aliases.js";
 import { stampEditedCharacters } from "./data/character-edits.js";
 import { normalizeEventMemoryRole, projectEditedSummaryEvents } from "./data/events.js";
-import { isRelationFact, parseRelationTarget } from "./data/fact-predicates.js";
 import { formatStorySummaryL2Events } from "./prompt-events.js";
 import { projectStoryCharacters } from "./prompt-characters.js";
 import { getAutoSummaryPlan } from './generate/summary-trigger.js';
@@ -258,10 +256,17 @@ const serviceTests = createServiceTests({
     onStatus: (target, state) => postToFrame({ type: 'VECTOR_ONLINE_STATUS', target, ...state }),
 });
 const summaryDiagnostics = createSummaryDiagnostics();
+const isChatReloading = () => chatHost.reloadChatMutex?.isBusy === true;
 const memoryMaintenance = createMemoryMaintenanceHost({
     hasGraphPeople: store => !!store.removedGraphPeople?.length || getArchiveCharacters(buildFramePayload(store)).length > 0,
     saveGraphChoices: (identity, changes, signal) => saveRelationGraph(identity, changes, null, signal),
     prepareInput: ensureHideOwnership,
+    isReloading: isChatReloading,
+    async waitForReload(signal) {
+        // The host empties chat and metadata before emitting CHAT_CHANGED.
+        // Wait outside the vector writer: the host itself may be waiting for it.
+        while (isChatReloading() && !signal?.aborted) await sleep(40);
+    },
     readSummaryDiagnostics: args => summaryDiagnostics.read(getChatIdentity(getContext()), args),
     isEnabled: () => isStorySummaryEnabledForCurrentChat(),
     invalidateRecall: () => {
@@ -301,7 +306,7 @@ async function sendMemoryMaintenanceResults(offset = 0) {
 const messageButtonOwnership = createMessageButtonOwnership();
 let saveChatSummaryState = context => context.saveMetadata();
 const iframePath = `${extensionFolderPath}/modules/story-summary/story-summary.html`;
-const VALID_SECTIONS = ["keywords", "events", "arcs", "facts"];
+const VALID_SECTIONS = ["keywords", "events", "arcs", "facts", "characterAliases"];
 const MESSAGE_EVENT = "message";
 const AUTO_SUMMARY_MAX_ATTEMPTS = 3;
 let chatSummaryStateChanging = false;
@@ -375,7 +380,7 @@ export async function setStorySummaryEnabledForCurrentChat(enabled) {
     chatSummaryStateChanging = true;
     setChatStorySummaryEnabled(targetMetadata, EXT_ID, nextEnabled);
     if (!nextEnabled) {
-        memoryMaintenance.cancel();
+        memoryMaintenance.cancel('summary_disabled');
         cancelActiveSummaryExecution();
         // 元数据已经在内存中生效；必须在首次 await 前封死旧召回的提交窗口。
         cancelRecallAndClearPrompt('chat-disabled');
@@ -951,6 +956,7 @@ async function sendAnchorStatsToFrame() {
     if (isChatStale(chatId)) return;
     const atomsCount = getStateAtomsCount();
     postToFrame({ type: "ANCHOR_STATS", stats: { ...stats, atomsCount } });
+    memoryMaintenance.refreshProgress();
 }
 
 async function handleAnchorGenerateNow(targetChatId, writeSession) {
@@ -2884,7 +2890,7 @@ function formatStorySummaryMemoryText(store) {
 }
 
 
-async function importSummaryMemoryPackage(rawText, targetChatId = '', targetChatIdentity = '') {
+async function importSummaryMemoryPackage(rawText, targetChatId = '', targetChatIdentity = '', onReplaced) {
     if (!String(rawText || "").trim()) {
         throw Object.assign(new Error(SUMMARY_TRANSFER_COPY.emptyFile), { code: 'summary_import_empty' });
     }
@@ -2923,6 +2929,7 @@ async function importSummaryMemoryPackage(rawText, targetChatId = '', targetChat
         invalidateLexicalIndex();
     } });
     assertImportActive();
+    onReplaced?.();
     messageSources.resolveRollback(sourceBasis, getContext());
 
     refreshEntityLexiconAndWarmup();
@@ -2996,47 +3003,6 @@ export function getStorySummaryCommittedThrough() {
     return Number.isSafeInteger(through) && through >= 0 ? through : -1;
 }
 
-function mergeCharacterRelationshipsIntoFacts(existingFacts, relationships, floorHint = 0) {
-    const safeFacts = Array.isArray(existingFacts) ? existingFacts : [];
-    const safeRels = Array.isArray(relationships) ? relationships : [];
-
-    const nonRelationFacts = safeFacts.filter((fact) => fact?.retracted || !isRelationFact(fact));
-    const oldRelationByKey = new Map();
-
-    for (const fact of safeFacts) {
-        const to = parseRelationTarget(fact?.p);
-        const from = String(fact?.s || "").trim();
-        if (!from || !to) continue;
-        oldRelationByKey.set(`${from}->${to}`, fact);
-    }
-
-    const allocateFactId = createFactIdAllocator(safeFacts);
-    const newRelationFacts = [];
-
-    for (const rel of safeRels) {
-        const from = String(rel?.from || "").trim();
-        const to = String(rel?.to || "").trim();
-        if (!from || !to) continue;
-
-        const key = `${from}->${to}`;
-        const oldFact = oldRelationByKey.get(key);
-        const label = String(rel?.label || "").trim() || "未知";
-        const trend = String(rel?.trend || "").trim();
-        const id = oldFact?.id || allocateFactId();
-
-        newRelationFacts.push({
-            id,
-            s: from,
-            p: oldFact?.p || `对${to}的关系`,
-            o: label,
-            ...(trend ? { trend } : {}),
-            since: oldFact?.since ?? floorHint,
-            _addedAt: oldFact?._addedAt ?? floorHint,
-        });
-    }
-
-    return [...nonRelationFacts, ...newRelationFacts];
-}
 
 async function saveRelationGraph(identity, changes, edit, signal) {
     const { chatId } = getContext();
@@ -3047,10 +3013,7 @@ async function saveRelationGraph(identity, changes, edit, signal) {
         }
     };
     checkOwner();
-    if (edit) {
-        cancelActiveSummaryExecution();
-        cancelRecallAndClearPrompt('summary-edited');
-    }
+    if (edit) cancelRecallAndClearPrompt('summary-edited');
     const result = await runVectorWriteTask({ chatId, kind: 'relation-graph-edit', scope: VECTOR_WRITE_SCOPES.CONSISTENCY }, async () => {
         do { await waitForMemoryCommit(signal); } while (getMemoryCommitState() === 'saving');
         checkOwner();
@@ -3061,14 +3024,15 @@ async function saveRelationGraph(identity, changes, edit, signal) {
         const data = buildFramePayload(store);
         const changed = applyGraphChoices(store, data, changes);
         if (edit) {
-            const edited = applySummarySectionEdit('characters', edit.previous, edit.data, data.characters);
             store.json ||= {};
             if (!sameMemory(edit.previous.main, edit.data.main)) {
+                const main = applySummarySectionEdit('characters', edit.previous.main, edit.data.main, data.characters.main);
                 store.json.characters = stampEditedCharacters(store.json.characters,
-                    { ...store.json.characters, main: edited.main }, getCurrentFloorHint());
+                    { ...store.json.characters, main }, getCurrentFloorHint());
             }
             if (!sameMemory(edit.previous.relationships, edit.data.relationships)) {
-                store.json.facts = mergeCharacterRelationshipsIntoFacts(store.json.facts, edited.relationships, getCurrentFloorHint());
+                store.json.facts = applySummarySectionEdit('relationships', edit.previous.relationships, edit.data.relationships,
+                    data.facts, store, getCurrentFloorHint());
             }
             store.updatedAt = Date.now();
         }
@@ -3477,8 +3441,8 @@ async function handleFrameMessage(event) {
         case 'MEMORY_MAINTENANCE_QUERY':
             await sendMemoryMaintenanceResults(data.offset);
             break;
-        case 'MEMORY_MAINTENANCE_CANCEL':
-            memoryMaintenance.cancelAutomatic();
+        case 'MEMORY_MAINTENANCE_RESUME':
+            if (!memoryMaintenance.resume(data.chatId)) await sendMemoryMaintenanceResults();
             break;
         case 'MEMORY_MAINTENANCE_REPAIR':
             await handleGenerateVectors('repair');
@@ -3673,7 +3637,7 @@ async function handleFrameMessage(event) {
                                 || getChatIdentity(getContext()) !== targetChatIdentity) {
                                 throw Object.assign(new Error(SUMMARY_TRANSFER_COPY.chatChanged), { code: 'summary_import_chat_changed' });
                             }
-                            return changeRecallData(targetChatId, () => importSummaryMemoryPackage(text, targetChatId, targetChatIdentity));
+                            return replaceSummaryData(targetChatId, replaced => importSummaryMemoryPackage(text, targetChatId, targetChatIdentity, replaced));
                         },
                     );
                     if (!result) {
@@ -3833,10 +3797,11 @@ async function handleFrameMessage(event) {
             try {
                 cleared = await runVectorWriteTask(
                     { chatId, kind: 'summary-clear', scope: VECTOR_WRITE_SCOPES.IO },
-                    () => changeRecallData(chatId, async () => {
+                    () => replaceSummaryData(chatId, async replaced => {
                         if (getContext()?.chatId !== chatId) return false;
                         const sourceBasis = messageSources.capture(getContext());
                         await clearSummaryData(chatId);
+                        replaced();
                         messageSources.resolveRollback(sourceBasis, getContext());
                         return true;
                     }),
@@ -3881,9 +3846,11 @@ async function handleFrameMessage(event) {
             cancelPendingEventEditSync();
             const result = await runVectorWriteTask(
                 { chatId, kind: 'summary-rollback', scope: VECTOR_WRITE_SCOPES.CONSISTENCY },
-                () => changeRecallData(chatId, async () => {
+                () => replaceSummaryData(chatId, async replaced => {
                     if (getContext()?.chatId !== chatId) return null;
-                    return rollbackSummaryOnce(chatId);
+                    const rollback = await rollbackSummaryOnce(chatId);
+                    if (rollback.success) replaced();
+                    return rollback;
                 }),
             );
             if (!result) break;
@@ -3939,8 +3906,8 @@ async function handleFrameMessage(event) {
             const chatIdentity = getChatIdentity(context);
             try {
                 if (data.requestId != null && data.identity !== chatIdentity) throw new Error('metadata_commit_cancelled');
-                cancelActiveSummaryExecution();
-                cancelRecallAndClearPrompt('summary-edited');
+                const aliases = data.section === 'characterAliases';
+                if (!aliases) cancelRecallAndClearPrompt('summary-edited');
                 if (data.section === "events") cancelEmbeddingWriteTasks('Summary events edited');
                 const committed = await runVectorWriteTask({ chatId, kind: 'summary-manual-edit', scope: VECTOR_WRITE_SCOPES.CONSISTENCY }, async () => {
                     // Prepare against the state preceding writers actually published,
@@ -3954,14 +3921,12 @@ async function handleFrameMessage(event) {
                     const store = next.storySummary;
                     store.json ||= {};
                     const oldEvents = data.section === "events" ? previous.storySummary.json?.events || [] : null;
-                    const oldFacts = store.json.facts || [];
                     const edited = applySummarySectionEdit(data.section, data.previous, data.data,
-                        buildFramePayload(previous.storySummary)[data.section]);
-                    store.json[data.section] = data.section === "events" ? projectEditedSummaryEvents(edited) : edited;
-                    if (data.section === "facts") store.json.facts = [
-                        ...oldFacts.filter(fact => fact.retracted),
-                        ...mergeEditedFactsWithTimestamps(oldFacts, edited.filter(fact => !fact.retracted), getCurrentFloorHint()),
-                    ];
+                        buildFramePayload(previous.storySummary)[data.section], store, getCurrentFloorHint());
+                    if (aliases) {
+                        if (!replaceCharacterAliases(store.json, edited, getCurrentFloorHint()).aliasChanged) return { unchanged: true };
+                        cancelRecallAndClearPrompt('character-aliases-edited');
+                    } else store.json[data.section] = data.section === "events" ? projectEditedSummaryEvents(edited) : edited;
                     store.updatedAt = Date.now();
                     await commitSummaryMemory(chatId, next, { previous, invalidate: async () => {
                         if (oldEvents) {
@@ -3975,6 +3940,7 @@ async function handleFrameMessage(event) {
                 });
                 if (getChatIdentity(getContext()) !== chatIdentity) break;
                 if (!committed) throw new Error('metadata_commit_cancelled');
+                if (aliases && !committed.unchanged) refreshEntityLexiconAndWarmup();
                 postToFrame({ type: 'SUMMARY_FULL_DATA', payload: buildFramePayload(readPublishedSummaryMemory().storySummary) });
                 if (data.requestId != null) postToFrame({ type: 'SUMMARY_SECTION_SAVED', requestId: data.requestId, identity: chatIdentity });
                 if (committed.oldEvents) await syncEventVectorsOnEdit(committed.oldEvents, committed.events);
@@ -3982,32 +3948,6 @@ async function handleFrameMessage(event) {
                 if (data.requestId != null) postToFrame({ type: 'SUMMARY_SECTION_SAVED', requestId: data.requestId, identity: data.identity, error: memorySaveError(error) });
                 if (getChatIdentity(getContext()) === chatIdentity) reportMemorySaveFailure(error);
                 else console.warn({ source: import.meta.url, operation: 'UPDATE_SECTION' }, error);
-            }
-            break;
-        }
-
-        case "UPDATE_CHARACTER_ALIASES": {
-            if (!Array.isArray(data.aliases)) break;
-            try {
-                cancelActiveSummaryExecution();
-                const { chatId } = getContext();
-                await waitForMemoryCommit();
-                assertMemoryWritable(chatId);
-                getSummaryStore();
-                const previous = readSummaryMemory();
-                const next = structuredClone(previous);
-                const store = next.storySummary;
-                store.json ||= {};
-                const result = replaceCharacterAliases(store.json, data.aliases, getCurrentFloorHint());
-                if (!result.aliasChanged) break;
-                cancelRecallAndClearPrompt('character-aliases-edited');
-                memoryMaintenance.cancel();
-                store.updatedAt = Date.now();
-                await commitSummaryMemory(chatId, next, { previous });
-                refreshEntityLexiconAndWarmup();
-                postToFrame({ type: 'SUMMARY_FULL_DATA', payload: buildFramePayload(getSummaryStore()) });
-            } catch (error) {
-                reportMemorySaveFailure(error);
             }
             break;
         }
@@ -4057,7 +3997,7 @@ async function handleFrameMessage(event) {
                     );
                     const previousVectorConfig = transition.previousVectorConfig;
                     const savedConfig = transition.result;
-                    if (!savedConfig.memoryMaintenanceEnabled) memoryMaintenance.cancelAutomatic();
+                    memoryMaintenance.settingsChanged();
                     const nextVectorConfig = savedConfig?.vector || {};
                     const vectorEnabledChanged = !!previousVectorConfig?.enabled !== !!nextVectorConfig?.enabled;
                     const vectorFingerprintChanged = !!previousVectorConfig?.enabled
@@ -4249,6 +4189,9 @@ async function synchronizeCurrentSources(chatId, kind = 'observed', floor = null
     if (isChatStale(chatId) || !isStorySummaryEnabledForCurrentChat()) return { status: 'stale' };
     const identity = getChatIdentity(getContext());
     const change = retainSourceChange(messageSources, getContext(), { kind, floor, ...evidence });
+    if (change?.fromFloor != null && memoryMaintenance.deleted(change.fromFloor)) {
+        window.toastr?.info(MEMORY_COPY.stops.floors_deleted);
+    }
     if (!messageSources.isLoaded(getContext())) return { status: 'deferred' };
     if (!change && !getPublishedSummaryMemory().storySummary.sourceOperations?.length) return { status: 'unchanged' };
     if (change?.historyFromFloor != null) {
@@ -4261,12 +4204,19 @@ async function synchronizeCurrentSources(chatId, kind = 'observed', floor = null
     if (change) recallReuse.historyChanged(getContext(), change.historyFromFloor);
     const outcome = await runVectorWriteTask(
         { chatId, kind: 'source-sync', scope: VECTOR_WRITE_SCOPES.CONSISTENCY },
-        () => synchronizeSourceCaches(messageSources, getContext(), {
-            retained: true,
-            getCurrentContext: getContext,
-            isCurrent: () => !isChatStale(chatId) && getChatIdentity(getContext()) === identity
-                && isStorySummaryEnabledForCurrentChat(),
-        }),
+        async () => {
+            const synced = await synchronizeSourceCaches(messageSources, getContext(), {
+                retained: true,
+                getCurrentContext: getContext,
+                isCurrent: () => !isChatStale(chatId) && getChatIdentity(getContext()) === identity
+                    && isStorySummaryEnabledForCurrentChat(),
+            });
+            if (synced?.result?.status === 'rolled_back' && getChatIdentity(getContext()) === identity
+                && memoryMaintenance.rolledBack(synced.result.targetEndMesId)) {
+                window.toastr?.info(MEMORY_COPY.stops.source_rollback);
+            }
+            return synced;
+        },
     );
     if (isChatStale(chatId) || getChatIdentity(getContext()) !== identity) return { status: 'stale' };
     // The write may have committed before a newer edit made its source snapshot
@@ -4463,9 +4413,17 @@ function cancelRecallAndClearPrompt(reason) {
 // Manual destructive/import operations can yield between writes. Invalidate
 // both before them and after settling, including partial failure; a concurrent
 // recall must not preserve a view from halfway through the operation.
+function replaceSummaryData(chatId, change) {
+    if (getContext()?.chatId !== chatId) return;
+    return changeRecallData(chatId, () => change(() => {
+        if (getContext()?.chatId === chatId && memoryMaintenance.cancel('summary_replaced')) {
+            window.toastr?.info(MEMORY_COPY.stops.summary_replaced);
+        }
+    }));
+}
+
 async function changeRecallData(chatId, change) {
     if (getContext()?.chatId !== chatId) return;
-    memoryMaintenance.cancel();
     cancelEmbeddingWriteTasks('Memory data replaced');
     cancelRecallAndClearPrompt('memory-data-changed');
     try {
@@ -4908,7 +4866,8 @@ function handleChatChange() {
     const reloaded = messageSources.switchChat(context);
     embeddingConnection.cancel();
     serviceTests.cancel();
-    memoryMaintenance.reset();
+    if (reloaded) memoryMaintenance.reload();
+    else if (memoryMaintenance.reset()) window.toastr?.info(MEMORY_COPY.stops.chat_changed);
     if (!reloaded) cancelRecallAndClearPrompt('chat-changed');
     cancelActiveSummaryExecution();
     activeSummaryExecution = null;
@@ -4989,7 +4948,7 @@ async function registerEvents() {
     events.on(event_types.MESSAGE_DELETED, (remaining) => {
         dreamView.changed(getContext().chatId);
         requestFloors.refresh(getContext());
-        return runContentChangeSync(handleMessageDeleted, remaining, chatHost.reloadChatMutex?.isBusy === true);
+        return runContentChangeSync(handleMessageDeleted, remaining, isChatReloading());
     });
     events.on(event_types.MESSAGE_RECEIVED, (data, type) => {
         if (dreamHost && isStorySummaryEnabledForCurrentChat()) dream.receive(data, type);
@@ -5145,7 +5104,7 @@ async function deactivateCurrentChatStorySummary() {
     cancelPendingHide();
     cancelRecallAndClearPrompt('deactivated');
     dream.clear();
-    memoryMaintenance.cancel();
+    memoryMaintenance.cancel('summary_disabled');
     cancelEmbeddingWriteTasks('Story Summary deactivated for current chat');
     lastRecallLogText = "";
 
