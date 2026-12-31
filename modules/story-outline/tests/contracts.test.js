@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createOutlineInjection } from '../outline-injection.js';
-import { newBoard, readBoard, replaceWorld } from '../outline-world.js';
+import { readBoard, replaceWorld } from '../outline-world.js';
+import { currentScene, siteContent } from '../outline-map.js';
 import { createTemplates, readTemplates, changeTemplate } from '../story-outline-prompt.js';
 
 // Chat privacy: a saved/exported preset must never contain chat data, even
@@ -54,16 +55,16 @@ test('the board owns a movable empty slot only when enabled, and cleans legacy p
 
 // Data loss: opening a chat twice must not drop its original map or communications.
 test('legacy nested maps normalize once and assist rebuilds preserve the outline', () => {
-    const store = newBoard();
     const outdoor = { nodes: [{ name: 'port', type: 'home' }] };
     const inside = { name: 'port', description: 'pier' };
     const meta = { truth: { background: 'old' } };
-    Object.assign(store.outlineData, { meta, world: { maps: { outdoor, inside } }, contacts: null });
-    readBoard(store);
-    const reload = readBoard(JSON.parse(JSON.stringify(store)));
-    assert.deepEqual(reload.outlineData.indoor.port, inside);
-    assert.deepEqual(reload.outlineData.outdoor, outdoor);
-    assert.equal(reload.playerLocation, 'port');
+    const store = { outlineData: { meta, world: { maps: { outdoor, inside } }, contacts: null } };
+    const loaded = readBoard(store, () => 'legacy');
+    const reload = readBoard(JSON.parse(JSON.stringify(loaded)));
+    assert.deepEqual(currentScene(reload).map, inside);
+    assert.deepEqual(reload.outlineData.outdoor.nodes.map(siteContent), outdoor.nodes);
+    assert.equal(reload.playerLocation, loaded.playerLocation);
+    assert.deepEqual(store.outlineData.world.maps, { outdoor, inside });
     replaceWorld(reload, { maps: { outdoor }, world: { news: [] } });
     assert.deepEqual(reload.outlineData.meta, meta);
 });

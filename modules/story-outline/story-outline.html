@@ -5,7 +5,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
     <title>小白板</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" />
+    <link rel="stylesheet" href="/css/fontawesome.min.css" />
+    <link rel="stylesheet" href="/css/solid.min.css" />
     <style>
         * {
             margin: 0;
@@ -745,11 +746,35 @@
             z-index: 20
         }
 
+        .item.here::before {
+            content: "📍";
+            margin-right: 4px
+        }
+
+        #page-map [hidden], #scene-panel [hidden], #mob-pop [hidden] {
+            display: none
+        }
+
+        #page-map.with-scene #mapWrap {
+            width: calc(100% - min(42vw, 332px))
+        }
+
+        .map-lbl:focus-within {
+            outline: 2px solid var(--c2)
+        }
+
+        #map-lbl-t, #goto-t {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap
+        }
+
         .map-act {
             position: absolute;
             top: 16px;
             right: 16px;
-            z-index: 100
+            z-index: 100;
+            max-width: 37%
         }
 
         #btn-goto {
@@ -757,7 +782,9 @@
             background: var(--c);
             color: var(--bg2);
             border: none;
-            box-shadow: var(--shadow)
+            box-shadow: var(--shadow);
+            max-width: 100%;
+            min-height: 36px
         }
 
         #btn-goto.show {
@@ -778,7 +805,13 @@
             cursor: pointer;
             display: flex;
             align-items: center;
-            box-shadow: var(--shadow-sm)
+            box-shadow: var(--shadow-sm);
+            max-width: calc(100% - 94px);
+            min-height: 36px
+        }
+
+        #mapWrap.preview .map-lbl {
+            max-width: calc(63% - 94px)
         }
 
         .map-lbl i:first-child {
@@ -844,6 +877,10 @@
         }
 
         .loc-lk {
+            font: inherit;
+            padding: 0;
+            background: none;
+            border: none;
             color: var(--c);
             font-weight: 600;
             cursor: pointer;
@@ -1181,6 +1218,18 @@
             border-color: var(--c3)
         }
 
+        #m-data-edit [hidden] {
+            display: none
+        }
+
+        #data-edit-review {
+            white-space: pre-line;
+            overflow-wrap: anywhere;
+            color: var(--c);
+            line-height: 1.6;
+            margin-top: 12px
+        }
+
         .ed-preview {
             margin-top: 12px;
             padding: 16px;
@@ -1190,6 +1239,7 @@
             font-size: 11px;
             font-family: "SF Mono", Monaco, Consolas, monospace;
             white-space: pre-wrap;
+            overflow-wrap: anywhere;
             display: none;
             color: var(--c2)
         }
@@ -1423,6 +1473,9 @@
         }
 
         .loc-i {
+            width: 100%;
+            color: inherit;
+            text-align: left;
             padding: 14px 16px;
             border: 1px solid var(--bd);
             border-radius: var(--r6);
@@ -1575,12 +1628,14 @@
         }
 
         .side-pop.act {
-            width: 332px;
+            width: min(42vw, 332px);
             box-shadow: var(--shadow-lg)
         }
 
         .side-pop-handle {
             width: 12px;
+            padding: 0;
+            border: none;
             background: var(--bg3);
             cursor: pointer;
             flex-shrink: 0;
@@ -1608,21 +1663,79 @@
             overflow-y: auto;
             overflow-x: hidden;
             padding: 16px;
-            margin-bottom: 30vh;
             min-width: 0
         }
 
         .side-pop-hd {
-            font-size: 11px;
-            color: var(--c3);
-            margin-bottom: 10px
+            font-size: 15px;
+            color: var(--c);
+            margin-bottom: 12px;
+            flex-wrap: wrap;
+            gap: 8px
+        }
+
+        .side-pop-hd .btn {
+            flex-shrink: 0
+        }
+
+        #scene-panel {
+            overflow-wrap: anywhere
+        }
+
+        #scene-choices:not(:empty) {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+            padding-bottom: 12px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid var(--bd)
+        }
+
+        #scene-choices button {
+            min-height: 34px;
+            max-width: 100%;
+            box-shadow: none
+        }
+
+        #scene-choices button[aria-pressed="true"] {
+            background: var(--c);
+            color: var(--bg2);
+            border-color: var(--c)
+        }
+
+        #place-form .form-l {
+            margin: 12px 0 6px
+        }
+
+        #place-form [hidden] {
+            display: none
+        }
+
+        #place-title {
+            overflow-wrap: anywhere
+        }
+
+        #place-form .modal-by {
+            padding: 4px 20px 16px
+        }
+
+        .place-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px
+        }
+
+        #place-error:not(:empty) {
+            margin-top: 12px;
+            color: var(--err);
+            font-size: 13px
         }
 
         .side-pop-desc {
             font-size: 13px;
             color: var(--c2);
             line-height: 1.7;
-            margin-top: 2em
+            white-space: pre-wrap
         }
 
         .set-row {
@@ -1887,13 +2000,7 @@
             }
 
             .modal-hd {
-                padding: 10px 16px;
-                display: flex;
-                justify-content: flex-end
-            }
-
-            .modal-hd h2 {
-                display: none
+                padding: 10px 16px
             }
 
             .modal-hd .settings-nav {
@@ -2348,7 +2455,34 @@
             }
 
             .map-lbl {
-                left: 48px
+                left: 48px;
+                max-width: calc(100% - 66px)
+            }
+
+            #mapWrap.preview .map-lbl {
+                max-width: calc(63% - 70px)
+            }
+
+            #mob-desc {
+                display: block
+            }
+
+            .pop-ct {
+                padding-left: 56px
+            }
+
+            #mob-desc .side-pop-ct {
+                padding: 0
+            }
+
+            #mob-pop .btn {
+                min-height: 36px;
+                font-size: 13px
+            }
+
+            #mob-info-bk {
+                border: none;
+                color: var(--c2)
             }
         }
     </style>
@@ -2420,7 +2554,7 @@
                     <i class="fa-solid fa-map-location-dot"></i>
                     <span id="map-lbl-t">大地图</span>
                     <i class="fa-solid fa-chevron-down"></i>
-                    <select id="map-lbl-select" class="map-lbl-sel"></select>
+                    <select id="map-lbl-select" class="map-lbl-sel" aria-label="查看地图或场景"></select>
                 </div>
                 <div class="map-act">
                     <button class="btn btn-s btn-p fc g6" id="btn-goto"><i class="fa-solid fa-location-arrow"></i><span
@@ -2483,15 +2617,17 @@
 
     <!-- Right Panel -->
     <div class="side-pop" id="side-pop">
-        <div class="side-pop-handle" id="side-pop-handle">
+        <button class="side-pop-handle" id="side-pop-handle" aria-label="展开或收起场景" aria-expanded="true">
             <div class="side-pop-bar"></div>
-        </div>
-        <div class="side-pop-ct">
+        </button>
+        <div class="side-pop-ct" id="scene-panel">
             <div class="side-pop-hd fc jsb">
-                <span>场景描述</span>
+                <strong id="scene-title">场景描述</strong>
+                <button type="button" class="btn btn-s" id="btn-place-map" hidden>标到地图</button>
                 <button class="btn btn-s fc g4" id="btn-refresh-local-map"><i
                         class="fa-solid fa-rotate-right"></i>刷新</button>
             </div>
+            <div id="scene-choices"></div>
             <div class="side-pop-desc" id="side-desc"></div>
         </div>
     </div>
@@ -2504,10 +2640,10 @@
         </div>
         <div class="pop-ct">
             <div class="pop-desc" id="mob-desc"></div>
-            <div class="pop-info">
+            <div class="pop-info" id="mob-item">
                 <div class="pop-info-h">
                     <div class="pop-info-t" id="mob-info-t"></div>
-                    <div class="pop-info-bk" id="mob-info-bk">← 返回</div>
+                    <button class="pop-info-bk" id="mob-info-bk">← 返回</button>
                 </div>
                 <div id="mob-info-c"></div>
             </div>
@@ -2614,6 +2750,11 @@
                         </div>
 
                         <div class="set-group">
+                            <button class="btn btn-s w100" id="btn-map-backup"><i class="fa-solid fa-map"></i>
+                                地图备份与恢复</button>
+                        </div>
+
+                        <div class="set-group">
                             <div class="set-group-t">高级模板</div>
                             <div class="set-hint mb10">自定义提示词与JSON格式。</div>
                             <button class="btn btn-s w100" id="btn-adv-prompts"><i class="fa-solid fa-pen"></i>
@@ -2692,9 +2833,12 @@
                 <h2 id="data-edit-title">编辑数据</h2><button class="modal-x fcc">✕</button>
             </div>
             <div class="modal-by">
-                <textarea class="ed-ta" id="data-edit-ta"></textarea>
+                <div class="set-hint mb12" id="data-edit-hint" hidden>复制下方全部内容即可备份大地图和局部地图。要恢复，请粘贴整份备份，也可以单独粘贴原来的大地图或局部地图列表。确认前会先显示影响。</div>
+                <textarea class="ed-ta" id="data-edit-ta" aria-labelledby="data-edit-title" spellcheck="false"></textarea>
+                <div class="ed-err" id="data-edit-err" role="alert"></div>
+                <div id="data-edit-review" role="status" hidden></div>
+                <button class="btn btn-s" id="data-edit-compare" hidden>载入最新内容并保留草稿</button>
                 <pre class="ed-preview" id="data-edit-preview"></pre>
-                <div class="ed-err" id="data-edit-err"></div>
             </div>
             <div class="modal-ft fc"><button class="btn btn-s m-cancel">取消</button><button class="btn btn-s btn-p"
                     id="data-edit-save">保存</button></div>
@@ -2813,6 +2957,54 @@
             <div class="modal-ft fc"><button class="btn btn-s m-cancel">取消</button><button class="btn btn-s btn-p"
                     id="add-ct-ok" disabled>确定</button></div>
         </div>
+    </div>
+
+    <div class="modal" id="m-place" role="dialog" aria-modal="true" aria-labelledby="place-title">
+        <div class="modal-bd"></div>
+        <form class="modal-p sm" id="place-form">
+            <div class="modal-hd fc">
+                <h2 id="place-title">标到大地图</h2>
+                <button type="button" class="modal-x fcc" aria-label="关闭">✕</button>
+            </div>
+            <div class="modal-by">
+                <p id="place-linked" class="set-hint" hidden>关联已保存。这个地点还没有位置，补上后就能在大地图上看到它，也可以稍后再补。</p>
+                <div id="place-link">
+                    <label class="form-l" for="place-name">场景名称</label>
+                    <input class="form-in" id="place-name" autocomplete="off" required>
+                    <label class="form-l" for="place-target">大地图位置</label>
+                    <select class="form-in" id="place-target" required></select>
+                    <div id="place-kind" hidden>
+                        <label class="form-l" for="place-scope">场景和地点同名，关联到哪里？</label>
+                        <select class="form-in" id="place-scope" required>
+                            <option value="">请选择</option>
+                            <option value="site">地点本身</option>
+                            <option value="room">地点里的房间</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="place-extra" hidden>
+                    <div class="place-grid">
+                        <div>
+                            <label class="form-l" for="place-dir">方位</label>
+                            <select class="form-in" id="place-dir" required></select>
+                        </div>
+                        <div>
+                            <label class="form-l" for="place-distance">距地图中心</label>
+                            <input class="form-in" id="place-distance" type="number" inputmode="decimal" min="0" step="any" required>
+                        </div>
+                    </div>
+                    <div id="place-summary">
+                        <label class="form-l" for="place-info">地点简介（可选）</label>
+                        <input class="form-in" id="place-info" autocomplete="off">
+                    </div>
+                </div>
+                <p id="place-error" role="alert"></p>
+            </div>
+            <div class="modal-ft fc">
+                <button type="button" class="btn btn-s m-cancel" id="place-skip">保留为隐藏地图</button>
+                <button type="submit" class="btn btn-s btn-p" id="place-ok">关联地点</button>
+            </div>
+        </form>
     </div>
 
     <div class="modal" id="m-save" role="dialog" aria-modal="true" aria-labelledby="save-title">

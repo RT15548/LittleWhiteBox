@@ -74,6 +74,7 @@ async function checkProcessReading() {
     document.body.append(chat);
     const state = { messages: [], isBusy: true, autoScroll: false };
     const ui = createChatUi({ state, normalizeAttachments: () => [] });
+    ui.bindChatScrollInput(chat);
     const appendBatch = () => {
         const message = { role: 'assistant', thoughts: [{ label: 'review', text: 'keep selection' }] };
         state.messages.push(message);
@@ -81,7 +82,9 @@ async function checkProcessReading() {
             message.streaming = true;
             message.content = 'Checking the workspace';
             ui.renderMessages(chat);
-            if (chat.querySelector('.role-assistant')) throw new Error('Tool preamble appeared as a separate reply');
+            if (chat.firstElementChild.lastElementChild.querySelector('.xb-assistant-markdown')?.textContent.trim() !== message.content) {
+                throw new Error('Streaming speech was hidden behind the preceding work');
+            }
         }
         message.streaming = false;
         message.toolCalls = [{ id: 'read', name: 'Read', arguments: '{}' }];
@@ -105,6 +108,16 @@ async function checkProcessReading() {
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (document.activeElement !== summary || !summary.parentNode.open
         || selection.anchorNode !== text || selection.isCollapsed) throw new Error('Lost reading position during a tool call');
+    state.messages.push({ role: 'assistant', content: 'done' });
+    state.autoScroll = true;
+    state.isBusy = false;
+    ui.renderMessages(chat);
+    if (selection.anchorNode !== text || selection.isCollapsed || !chat.contains(toggle)) {
+        throw new Error('Completing the run interrupted copying');
+    }
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    if (chat.querySelectorAll('.xb-assistant-process').length !== 1) throw new Error('Work did not merge after copying');
 }
 
 test('appending tool calls preserves focus and selection in Chromium',

@@ -1,3 +1,5 @@
+import { directions } from './outline-map.js';
+
 // Story Outline 提示词模板配置
 // 统一 UAUA (User-Assistant-User-Assistant) 结构
 
@@ -12,6 +14,7 @@ const nameList = (contacts, strangers) => {
 };
 const randomRange = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
 const safeJson = fn => { try { return fn(); } catch { return null; } };
+const directionNames = Object.keys(directions).join('/');
 
 export const buildSmsHistoryContent = t => t ? `<已有短信>\n${t}\n</已有短信>` : '<已有短信>\n（空白，首次对话）\n</已有短信>';
 export const buildExistingSummaryContent = t => t ? `<已有总结>\n${t}\n</已有总结>` : '<已有总结>\n（空白，首次总结）\n</已有总结>';
@@ -147,14 +150,14 @@ const DEFAULT_JSON_TEMPLATES = {
       "nodes": [
         {
           "name": "地点名",
-          "position": "north/south/east/west/northeast/southwest/northwest/southeast",
+          "position": "${directionNames}",
           "distant": 1,
           "type": "home/sub/main",
           "info": "地点特征与氛围"
         },
         {
           "name": "其他地点名",
-          "position": "north/south/east/west/northeast/southwest/northwest/southeast",
+          "position": "${directionNames}",
           "distant": 1,
           "type": "main/sub",
           "info": "地点特征与氛围"
@@ -201,7 +204,7 @@ const DEFAULT_JSON_TEMPLATES = {
   "maps": {
     "outdoor": {
       "description": "更新区域描述",
-      "nodes": [{ "name": "地点名", "position": "方向", "distant": 1, "type": "类型", "info": "状态" }]
+      "nodes": [{ "name": "地点名", "position": "${directionNames}", "distant": 1, "type": "类型", "info": "状态" }]
     }
   }
 }`,
@@ -237,7 +240,7 @@ const DEFAULT_JSON_TEMPLATES = {
       "nodes": [
         {
           "name": "地点名（尽量沿用原有命名，如有变化保持风格一致）",
-          "position": "north/south/east/west/northeast/southwest/northwest/southeast",
+          "position": "${directionNames}",
           "distant": 1,
           "type": "main/sub/home",
           "info": "新的环境描写。偏生活流，只讲{{user}}能直接感受到的变化"
@@ -247,14 +250,11 @@ const DEFAULT_JSON_TEMPLATES = {
   }
 }`,
     localMapGen: `{
-  "review": {
-    "deviation": {
-      "cot_analysis": "简要分析{{user}}在上一地点的行为对氛围的影响（例如：让气氛更热闹/更安静）。",
-      "score_delta": 0
-    }
-  },
+  "site": null,
+  "scope": null,
+  "newSite": null,
   "inside": {
-    "name": "当前所在的具体节点名称",
+    "name": "当前场景自己的名称",
     "description": "室内全景描写，包含可交互节点 **节点名**连接description",
     "nodes": [
       { "name": "室内节点名", "info": "微观细节描述" }
@@ -610,20 +610,18 @@ Stage \${v.stage}
         a2: `开始按 worldSimAssist 模板输出JSON:`,
     },
     localMapGen: {
-        u1: `你是TRPG局部场景生成器。你的任务是根据聊天历史，推断{{user}}当前或将要前往的位置（视经历的最后一条消息而定），并为该位置生成详细的局部地图/室内场景。
+        u1: `你为{{user}}生成当前所在的局部场景。以聊天中最后实际到达的位置为准。回忆、计划和邀请只说明提到了某地；还没有发生移动时，沿用上次记录的位置。
 
-核心要求：
-1. 根据聊天历史记录推断{{user}}当前实际所在的具体位置（可能是某个房间、店铺、街道、洞穴等）
-2. 生成符合该地点特色的室内/局部场景描写，inside.name 应反映聊天历史中描述的真实位置名称
-3. 包含\${randomRange(4, 8)}个可交互的微观节点
-4. Description 必须用 **节点名** 包裹所有节点名称
-5. 每个节点的 info 要具体、生动、有画面感
+大地图上每个地点有自己的场景，还可以有多个内部场景（rooms）。
+身在已有地点时，site 填地点表里的完整原名，newSite 填 null。用 scope 区分地点本身和它里面的房间：
+- 描写整个地点时，scope 填 "site"，inside.name 与 site 相同。
+- 身在房间时，scope 填 "room"，inside.name 填房间名。回到已有房间时沿用 rooms 里的原名，即使它和地点同名。
 
-重要：这个功能用于为大地图上没有标注的位置生成详细场景，所以要从聊天历史中仔细分析{{user}}实际在哪里。
+以下两种情况，scope 填 null：
+如果发现了能独立前往的新地点，而且能确定它在大地图上的位置，site 填 null，newSite 给出 position（相对地图中心的方位：${directionNames}）、distant（沿用地图比例的正数距离）、info（一句地点简介）。地点名取自 inside.name，玩家确认后才会标到大地图。
+梦境、归属不明或缺少方位依据的独立场景，site 和 newSite 都填 null。
 
-输出：仅纯净合法 JSON，结构参考模板。
-- 使用标准 JSON 语法：所有键名和字符串都使用半角双引号 "
-- 文本内容中如需使用引号，请使用单引号或中文引号「」或""，不要使用半角双引号 "`,
+为场景设计\${randomRange(4, 8)}个可交互物件，具体描写各自的细节。只输出符合模板的 JSON。`,
         a1: `明白。我将根据聊天历史推断{{user}}当前位置，并生成详细的局部地图/室内场景。`,
         u2: `【世界设定】：
 \${worldInfo}
@@ -633,6 +631,12 @@ Stage \${v.stage}
 
 【大地图信息】：
 \${v.outdoorDescription || '无大地图描述'}
+
+【地点表】：
+\${JSON.stringify(v.mapDirectory || [])}
+
+【上次记录的位置】：
+\${v.lastScene || '无'}
 
 【聊天历史】（根据此推断{{user}}实际位置）：
 \${history(v.historyCount)}
@@ -676,6 +680,8 @@ Stage \${v.stage}
         u2: `OK, here is current local map and history.
 
  【当前局部地图】
+场景：\${v.lastScene || v.locationName || '未知'}
+刷新后 inside.name 沿用当前局部地图里的 name。
 \${v.currentLocalMap ? JSON.stringify(v.currentLocalMap, null, 2) : '无'}
 
 【世界设定】

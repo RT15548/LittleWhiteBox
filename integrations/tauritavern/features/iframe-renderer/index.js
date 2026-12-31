@@ -1,11 +1,9 @@
 import { extension_settings, getContext } from '../../../../../../../extensions.js';
 import { eventSource, event_types, updateMessageBlock } from '../../../../../../../../script.js';
 import { EXT_ID } from '../../../../core/constants.js';
-import {
-    mountLeasedIframeRuntime,
-    shouldRenderCodeBlock,
-} from '../../../../modules/iframe-renderer.js';
-import { claimIframeRuntimes, isMessageInRenderWindow } from './runtime-claims.js';
+import { mountLeasedIframeRuntime } from '../../../../modules/iframe-renderer.js';
+import { isMessageInRenderWindow, shouldRenderCodeBlock } from '../../../../modules/iframe-renderer/code-blocks.js';
+import { claimIframeRuntimes } from './runtime-claims.js';
 
 export function prepareTauriTavernIframeRuntimes({ content, mesid }, claims) {
     const settings = extension_settings[EXT_ID] || {};

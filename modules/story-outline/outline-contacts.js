@@ -174,7 +174,7 @@ export function attachContact(store, contact, strangerName) {
 const linesOf = (messages, name, player) => messages.map(m => (m.type === 'sent' ? player : name) + '：' + m.text).join('\n');
 export async function conversation(job, target) {
     const card = target.worldbookUid === CARD;
-    const contact = card ? { name: job.ctx.name2, worldbookUid: CARD }
+    const contact = card ? { name: job.cardName, worldbookUid: CARD }
         : job.store.outlineData.contacts?.find(p => p.worldbookUid === target.worldbookUid && p.worldbook === target.worldbook);
     if (!contact) throw new Error(MISSING);
     const source = card ? null : await lookup(job, contact);

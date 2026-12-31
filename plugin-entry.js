@@ -44,7 +44,6 @@ import {
     processExistingMessages,
     clearBlobCaches,
     renderHtmlInIframe,
-    shrinkRenderedWindowFull,
 } from "./modules/iframe-renderer.js";
 import { initVarCommands, cleanupVarCommands } from "./modules/variables/var-commands.js";
 import { initVareventEditor, cleanupVareventEditor } from "./modules/variables/varevent-editor.js";
@@ -1137,7 +1136,6 @@ async function setupSettings() {
                 cleanupRenderer();
             } else if (settings.renderEnabled && !wasEnabled) {
                 initRenderer();
-                setTimeout(() => processExistingMessages(), 100);
             }
             try {
                 window.xiaobaixTavern?.refreshRenderSettings?.();
@@ -1157,10 +1155,11 @@ async function setupSettings() {
                 if (!isXiaobaixEnabled) return;
                 const v = normalizeMaxRendered($(this).val());
                 $(this).val(v);
+                if (settings.maxRenderedMessages === v) return;
                 settings.maxRenderedMessages = v;
                 saveSettingsDebounced();
                 if (CHAT_SURFACE_MANAGED) syncTauriTavernEnabledState();
-                else { try { shrinkRenderedWindowFull(); } catch (e) { console.warn({ source: import.meta.url, operation: "setupSettings" }, e); } }
+                else processExistingMessages();
             });
 
         $(document).off('click.xbreset', '#xiaobaix_reset_btn').on('click.xbreset', '#xiaobaix_reset_btn', observeAsyncCallback(async function (e) {

@@ -1,5 +1,7 @@
 import type { XiaobaiOsAppLauncher } from '../shell/app-launchers.js';
 
+const GAP = 10;
+
 interface QuickLauncherOptions {
     anchor: HTMLElement;
     documentTarget: Document;
@@ -17,6 +19,8 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
     const panel = doc.createElement('div');
     panel.id = 'xiaobaix-os-shortcuts';
     panel.className = 'xiaobaix-os-shortcuts';
+    panel.hidden = true;
+    panel.style.setProperty('--shortcut-gap', `${GAP}px`);
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', '小白 OS 应用');
     panel.setAttribute('aria-hidden', 'true');
@@ -48,6 +52,7 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
 
     let visible = false;
     let positioning = 0;
+    let anchorOffsets: { right: number; topFromBottom: number; halfWidth: number } | undefined;
     const Resize = (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     const observer = Resize ? new Resize(schedulePosition) : null;
 
@@ -75,9 +80,8 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
             return tile;
         });
         grid.replaceChildren(...tiles);
-        if (visible) {
-            position();
-            if (activeId) { (tiles.find(tile => tile.dataset.appId === activeId) ?? tiles[0] ?? desktop).focus(); }
+        if (visible && activeId) {
+            (tiles.find(tile => tile.dataset.appId === activeId) ?? tiles[0] ?? desktop).focus();
         }
     }
 
@@ -85,23 +89,35 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
 
     function position(): void {
         const viewport = win.visualViewport;
-        const leftEdge = (viewport?.offsetLeft ?? 0) + 10;
-        const topEdge = (viewport?.offsetTop ?? 0) + 10;
-        const width = (viewport?.width ?? win.innerWidth) - 20;
-        const height = (viewport?.height ?? win.innerHeight) - 20;
-        panel.style.maxWidth = `${Math.max(0, width)}px`;
-        panel.style.maxHeight = `${Math.max(0, height)}px`;
-        const anchorRect = anchor.getBoundingClientRect();
-        const panelWidth = panel.offsetWidth;
-        const panelHeight = panel.offsetHeight;
-        const left = Math.max(leftEdge, Math.min(anchorRect.right - panelWidth, leftEdge + width - panelWidth));
-        const above = anchorRect.top - 10 - panelHeight >= topEdge;
-        const top = Math.max(topEdge, Math.min(above ? anchorRect.top - 10 - panelHeight : anchorRect.bottom + 10,
-            topEdge + height - panelHeight));
-        panel.style.left = `${left}px`;
-        panel.style.top = `${top}px`;
-        panel.dataset.side = above ? 'above' : 'below';
-        panel.style.transformOrigin = `${Math.max(0, Math.min(panelWidth, anchorRect.left + anchorRect.width / 2 - left))}px ${above ? 'bottom' : 'top'}`;
+        const x = viewport?.offsetLeft ?? 0;
+        const y = viewport?.offsetTop ?? 0;
+        const width = viewport?.width ?? win.innerWidth;
+        const height = viewport?.height ?? win.innerHeight;
+        const viewRight = x + width;
+        const viewBottom = y + height;
+        const rect = anchor.getBoundingClientRect();
+
+        // A toolbar can temporarily reveal the button for a click, then hide it again.
+        if (rect.width > 0 && rect.height > 0) {
+            anchorOffsets = {
+                right: viewRight - rect.right,
+                topFromBottom: Math.max(0, viewBottom - rect.top),
+                halfWidth: rect.width / 2,
+            };
+        }
+
+        const right = viewRight - (anchorOffsets?.right ?? 0);
+        const availableHeight = Math.max(0, height - 2 * GAP);
+        const topFromBottom = anchorOffsets?.topFromBottom ?? 0;
+        // A shorter viewport may put the remembered button above the visible area.
+        const inset = topFromBottom < availableHeight ? topFromBottom : 0;
+
+        panel.style.setProperty('--shortcut-bottom', `${viewBottom - inset - GAP}px`);
+        panel.style.maxHeight = `${availableHeight - inset}px`;
+        panel.style.maxWidth = `${Math.max(0, width - 2 * GAP)}px`;
+        panel.style.setProperty('--shortcut-min-left', `${x + GAP}px`);
+        panel.style.setProperty('--shortcut-right', `${Math.min(right, viewRight - GAP)}px`);
+        panel.style.setProperty('--shortcut-center', `${right - (anchorOffsets?.halfWidth ?? 0)}px`);
     }
 
     function schedulePosition(): void {
@@ -118,7 +134,7 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
         win[method]('scroll', schedulePosition, true);
         win.visualViewport?.[method]('resize', schedulePosition);
         win.visualViewport?.[method]('scroll', schedulePosition);
-        if (attach) { observer?.observe(anchor); observer?.observe(panel); }
+        if (attach) { observer?.observe(anchor); }
         else { observer?.disconnect(); }
     }
 
@@ -127,6 +143,11 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
         updateTheme();
         position();
         visible = true;
+        if (panel.hidden) {
+            panel.hidden = false;
+            // Establish the starting style after display:none, without measuring the panel.
+            win.getComputedStyle(panel).getPropertyValue('opacity');
+        }
         panel.classList.add('is-open');
         panel.removeAttribute('inert');
         panel.setAttribute('aria-hidden', 'false');
@@ -136,9 +157,17 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
         if (focusFirst) { (buttons()[0] ?? desktop).focus({ preventScroll: true }); }
     }
 
+    function finishHide(): void {
+        // A reversal can cancel the previous transition while a new one is already running.
+        if (visible || panel.hidden) { return; }
+        if (panel.getAnimations().some(animation => 'transitionProperty' in animation && animation.playState === 'running')) { return; }
+        panel.hidden = true;
+    }
+
     function hide(restoreFocus = true): void {
         if (!visible) { return; }
         visible = false;
+        anchorOffsets = undefined;
         listen(false);
         if (positioning) { win.cancelAnimationFrame(positioning); positioning = 0; }
         if (restoreFocus) { anchor.focus({ preventScroll: true }); }
@@ -146,6 +175,7 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
         panel.setAttribute('inert', '');
         panel.setAttribute('aria-hidden', 'true');
         anchor.setAttribute('aria-expanded', 'false');
+        finishHide();
         options.onVisibilityChange(false);
     }
 
@@ -177,6 +207,8 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
     }
 
     function toggle(event: MouseEvent): void { if (visible) { hide(); } else { show(event.detail === 0); } }
+    panel.addEventListener('transitionend', finishHide);
+    panel.addEventListener('transitioncancel', finishHide);
     anchor.addEventListener('click', toggle);
     refresh();
 
@@ -187,6 +219,8 @@ export function createQuickLauncher(options: QuickLauncherOptions) {
             hide(false);
             observer?.disconnect();
             anchor.removeEventListener('click', toggle);
+            panel.removeEventListener('transitionend', finishHide);
+            panel.removeEventListener('transitioncancel', finishHide);
             panel.remove();
         },
     });

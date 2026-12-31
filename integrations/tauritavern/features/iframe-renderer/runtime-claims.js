@@ -1,8 +1,4 @@
-export function isMessageInRenderWindow(settings, mesid, chatLength) {
-    const max = settings.maxRenderedMessages;
-    if (!Number.isFinite(max) || max <= 0) return true;
-    return mesid >= Math.max(0, chatLength - max);
-}
+import { isMessageInRenderWindow } from '../../../../modules/iframe-renderer/code-blocks.js';
 
 export function claimIframeRuntimes({
     content,

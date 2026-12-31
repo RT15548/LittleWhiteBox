@@ -1,6 +1,39 @@
 /* ==================== 基础工具样式 ==================== */
-pre:has(+ .xiaobaix-iframe) {
-    display: none;
+.xiaobaix-active #chat .mes_text pre[data-xb-render] {
+    display: none !important;
+}
+
+#chat .mes_text .xb-load-history-view {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: .55em;
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    padding: .45em .8em;
+    font: inherit;
+    color: inherit;
+    background: color-mix(in srgb, currentColor 5%, transparent);
+    border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+    border-radius: .55em;
+    cursor: pointer;
+}
+#chat .mes_text .xb-load-history-view::before {
+    content: "";
+    width: .95em;
+    height: .74em;
+    box-sizing: border-box;
+    border: 1.5px solid;
+    border-radius: .15em;
+    background: linear-gradient(currentColor, currentColor) 0 .15em / 100% 1px no-repeat;
+}
+#chat .mes_text .xb-load-history-view:is(:hover, :active) {
+    background: color-mix(in srgb, currentColor 11%, transparent);
+}
+#chat .mes_text .xb-load-history-view:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
 }
 
 /* 扩展设置：布局随酒馆面板宽度，颜色随当前主题。 */

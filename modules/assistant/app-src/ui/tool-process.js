@@ -25,10 +25,12 @@ export function createToolProcess({ project, renderText, renderThoughts }) {
     const buttons = new Map();
     let source = [], mounted = new Map();
 
-    function releaseRows() {
-        if (expanded()) return;
+    function clearRows() {
         body.replaceChildren();
         mounted.clear();
+    }
+    function releaseRows() {
+        if (!expanded()) clearRows();
     }
     panel.addEventListener('transitionend', releaseRows);
     panel.addEventListener('transitioncancel', releaseRows);
@@ -117,16 +119,19 @@ export function createToolProcess({ project, renderText, renderThoughts }) {
 
     function refresh() {
         const show = expanded();
-        const { rows, counts, actions: next } = project(source, show);
+        const { rows, counts, actions: next, hasNarration } = project(source, show);
         const text = C.process(counts.rounds);
         if (label.textContent !== text) label.textContent = text;
-        if (node.hidden !== !counts.rounds) node.hidden = !counts.rounds;
+        const hidden = !counts.rounds && !hasNarration;
+        if (node.hidden !== hidden) node.hidden = hidden;
         updateActions(next);
         if (show) updateRows(rows);
     }
 
     return {
         node,
+        // A removed segment may still be open. Detach its reusable thought nodes, too.
+        dispose: clearRows,
         update(messages) {
             source = messages;
             refresh();

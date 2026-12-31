@@ -200,3 +200,62 @@ test('reading history survives further replies and following resumes on returnin
     scroll();
     assert.equal(state.autoScroll, true);
 }));
+
+// 验收：停止时保留操作前的播报，回执晚到也不能伪装成正常交付；否则用户会误判进度。
+test('stopping during work keeps the timeline through a late receipt, but not on the next run', () => withChat(({ state, chat, render }) => {
+    const progress = { role: 'assistant', content: 'working', toolCalls: [{ id: 'a', name: 'Read', arguments: '{}' }] };
+    state.messages.push(progress);
+    const controller = new AbortController();
+    Object.assign(state, { isBusy: true, currentRound: 1, activeRun: { controller } });
+    render();
+    const speech = chat.querySelector('.role-assistant');
+    assert.ok(speech);
+    controller.abort();
+    render();
+    state.messages.push({ role: 'tool', toolCallId: 'a', toolName: 'Read', content: '{"ok":false,"error":"tool_aborted"}' });
+    Object.assign(state, { isBusy: false, currentRound: 0, activeRun: null });
+    render();
+    assert.equal(chat.querySelector('.role-assistant'), speech);
+    state.messages.push({ role: 'user', content: 'next' });
+    render();
+    assert.equal(chat.contains(speech), false);
+    chat.querySelector('.xb-assistant-process-toggle').click();
+    assert.equal(chat.querySelector('.xb-assistant-process-text').textContent.trim(), progress.content);
+}));
+
+// 验收：等待重连和回看播报时保留正在读的内容；过早收纳会把用户带到错误的上下文。
+test('a paused run and a reader above the bottom retain the live timeline until following resumes', () => withChat(async ({ state, chat, wheel, scroll, render }) => {
+    const progress = { role: 'assistant', content: 'working', toolCalls: [{ id: 'a', name: 'Read', arguments: '{}' }] };
+    const notice = { role: 'notice', content: 'interrupted' };
+    state.messages.push(progress, { role: 'tool', toolCallId: 'a', toolName: 'Read', content: '{"ok":true}' });
+    state.isBusy = true;
+    render();
+    await Promise.resolve();
+    const speech = chat.querySelector('.role-assistant');
+    assert.ok(speech);
+    state.isBusy = false;
+    state.reconnect = { notice };
+    state.messages.push(notice);
+    render();
+    assert.equal(chat.querySelector('.role-assistant'), speech);
+    state.messages.pop();
+    state.reconnect = null;
+    state.isBusy = true;
+    state.messages.push({ role: 'assistant', content: 'answer' });
+    render();
+    await Promise.resolve();
+    wheel(-400);
+    chat.scrollTop = 200;
+    scroll();
+    state.isBusy = false;
+    render();
+    await Promise.resolve();
+    assert.equal(chat.querySelector('.role-assistant'), speech);
+    assert.equal(chat.scrollTop, 200);
+    wheel(400);
+    chat.scrollTop = 600;
+    scroll();
+    await Promise.resolve();
+    assert.equal(chat.contains(speech), false);
+    assert.equal(chat.querySelector('.role-assistant .xb-assistant-markdown').textContent.trim(), 'answer');
+}));

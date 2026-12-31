@@ -5,6 +5,7 @@ import { DELIVERY_COPY } from '../../plugins/delivery/copy.js';
 import { isTimelineCompaction } from '../state/compaction-history.js';
 import { compactionRow } from './compaction-row.js';
 import { buildMarkdownFragment } from '../../../agent-core/ui/message-markdown.js';
+import { hasVisibleText } from '../../../agent-core/runtime/protocol.js';
 import { createToolActivityProjection, isToolProcessStep, toolReceipt } from './tool-activity.js';
 import { createToolProcess } from './tool-process.js';
 import { createMessageActions, MESSAGE_ACTION_COPY } from './message-actions.js';
@@ -12,12 +13,6 @@ import { getMessageActions } from '../state/message-actions.js';
 import { isAssistantWithoutReply } from '../state/message-history.js';
 import { ACTIVITY_COPY } from './activity-copy.js';
 import { expandMessageWindow, getMessageWindow } from '../../../agent-core/ui/message-windowing.js';
-
-function isAssistantToolCallMessageForWindow(message) {
-    return message?.role === 'assistant'
-        && Array.isArray(message.toolCalls)
-        && message.toolCalls.length > 0;
-}
 
 export function collectAssistantMessageWindowUnits(messages = []) {
     const source = Array.isArray(messages) ? messages : [];
@@ -326,9 +321,9 @@ export function createChatUi(deps) {
         return bubble;
     }
 
-    function createMessageRenderUnit(message, messageIndex, deliveryBody) {
+    function createMessageRenderUnit(message, messageIndex, { deliveryBody, groupedThoughts = false } = {}) {
         const display = deliveryBody === undefined ? message : { ...message, role: 'assistant', content: deliveryBody };
-        const thoughtDetails = renderThoughtDetails(message);
+        const thoughtDetails = groupedThoughts ? null : renderThoughtDetails(message);
         const signature = JSON.stringify({
             type: 'message',
             messageIndex,
@@ -375,12 +370,13 @@ export function createChatUi(deps) {
         } };
     }
 
-    function createProcessUnit(messages) {
-        const key = messages[0];
+    function createProcessUnit(group, merged) {
+        const key = group.messages[0];
         let view = processViews.get(key);
-        if (!view) {
+        // An open segment is not a request to expand the entire finished turn.
+        if (!view || view.merged !== merged) {
             view = createToolProcess({
-                project: projectTools,
+                project: (source, expanded) => projectTools(source.messages, expanded, source),
                 renderThoughts: renderThoughtDetails,
                 renderText: text => buildMarkdownFragment(text, {
                     onPathClick: onLocalPathClick,
@@ -389,9 +385,19 @@ export function createChatUi(deps) {
                     linkClassName: 'xb-assistant-local-path-link',
                 }),
             });
+            view.merged = merged;
             processViews.set(key, view);
         }
-        return { key: view, build: () => view.node, update: () => view.update(messages) };
+        return {
+            key: view,
+            build: () => view.node,
+            update: () => view.update(group),
+            dispose() {
+                // A merged view may already own the first message of this segment.
+                if (processViews.get(key) === view) processViews.delete(key);
+                view.dispose();
+            },
+        };
     }
 
     function createImageResultUnit(message, images) {
@@ -405,7 +411,7 @@ export function createChatUi(deps) {
         return unit;
     }
 
-    function collectMessageUnits(startIndex, endIndex) {
+    function collectMessageUnits(startIndex, endIndex, liveStart) {
         const units = [];
         for (let start = startIndex; start < endIndex;) {
             const preludeLength = deliveryPreludeLengthAt(state.messages, start, endIndex);
@@ -419,32 +425,19 @@ export function createChatUi(deps) {
                 start += preludeLength;
                 continue;
             }
-            let end = start + 1;
-            while (end < endIndex && state.messages[end].role !== 'user'
-                && !deliveryPreludeLengthAt(state.messages, end, endIndex)) end++;
-            let firstTool = -1, lastTool = -1;
+            const live = start >= liveStart;
+            let end = start, lastTool = -1, firstSpeech = endIndex;
+            do {
+                const step = state.messages[end];
+                if (!live && isToolProcessStep(step)) {
+                    if (step.toolCalls?.length) lastTool = end;
+                    if (firstSpeech === endIndex && hasVisibleText(step.content)) firstSpeech = end;
+                }
+                end++;
+            } while (end < endIndex && state.messages[end].role !== 'user'
+                && !deliveryPreludeLengthAt(state.messages, end, endIndex));
+            let group = null;
             for (let index = start; index < end; index++) {
-                if (isAssistantToolCallMessageForWindow(state.messages[index])) {
-                    if (firstTool < 0) firstTool = index;
-                    lastTool = index;
-                }
-            }
-            let processEnd = lastTool + 1;
-            while (processEnd < end && state.messages[processEnd].role === 'tool') processEnd++;
-            // Until the batch ends, prose can still be a preamble to another tool.
-            // Keep it at the existing anchor and promote only a confirmed reply.
-            if (firstTool >= 0 && state.isBusy && end === state.messages.length) {
-                while (processEnd < end) {
-                    const draft = state.messages[processEnd];
-                    if (!isToolProcessStep(draft) || draft.attachments?.length || draft.error
-                        || (!draft.streaming && !isAssistantWithoutReply(draft))) break;
-                    processEnd++;
-                }
-            }
-            for (let index = start; index < end; index++) {
-                if (index === firstTool) {
-                    units.push(createProcessUnit(state.messages.slice(firstTool, processEnd)));
-                }
                 const message = state.messages[index];
                 if (message.role === 'notice') {
                     if (index === state.messages.length - 1) units.push(createNoticeUnit(message));
@@ -452,26 +445,43 @@ export function createChatUi(deps) {
                 }
                 const noReply = isAssistantWithoutReply(message);
                 if (noReply && !message.thoughts?.length && !message.attachments?.length) continue;
-                if (message.role === 'tool' && !isDeliveryTool(message.toolName)) {
-                    const { images } = toolReceipt(message);
-                    if (images.length) units.push(createImageResultUnit(message, images));
+                if (message.role === 'tool') {
+                    group?.messages.push(message);
+                    if (isDeliveryTool(message.toolName)) {
+                        const deliveryBody = deliveredText(state.messages, index);
+                        if (deliveryBody !== undefined) units.push(createMessageRenderUnit(message, index, { deliveryBody }));
+                    } else {
+                        const { images } = toolReceipt(message);
+                        if (images.length) units.push(createImageResultUnit(message, images));
+                    }
+                    continue;
                 }
-                const body = deliveredText(state.messages, index);
-                if (body !== undefined) {
-                    units.push(createMessageRenderUnit(message, index, body));
-                } else if (message.role !== 'tool' && !message.approvalRequest
-                    && (index < firstTool || index >= processEnd || !isToolProcessStep(message))) {
-                    units.push(createMessageRenderUnit(message, index));
+                if (message.approvalRequest) continue;
+                if ((live || index <= lastTool) && isToolProcessStep(message)) {
+                    // Speech ends the preceding group. Calls in that same message start the next one.
+                    const speech = live && hasVisibleText(message.content);
+                    if (speech) {
+                        if (group && message.thoughts?.length) group.nextThought = message;
+                        units.push(createMessageRenderUnit(message, index, { groupedThoughts: !!group }));
+                        group = null;
+                    }
+                    if (group) group.messages.push(message);
+                    else if (message.toolCalls?.length || index === firstSpeech) {
+                        group = { messages: [message], afterSpeech: speech };
+                        units.push(createProcessUnit(group, firstSpeech <= lastTool));
+                    }
+                    if (group || speech) continue;
                 }
+                units.push(createMessageRenderUnit(message, index));
             }
             start = end;
         }
         return units;
     }
 
-    function collectRenderUnits(start, end) {
+    function collectRenderUnits(start, end, liveStart) {
         const records = state.compactions || [];
-        if (!records.length && !state.compactionPending) return collectMessageUnits(start, end);
+        if (!records.length && !state.compactionPending) return collectMessageUnits(start, end, liveStart);
         const units = [];
         // Checkpoints before the first visible message have no position in this slice.
         let epoch = start < end ? (state.messages[start].compactionEpoch || 0) : records.length;
@@ -488,7 +498,7 @@ export function createChatUi(deps) {
             emitUntil(position);
             let next = i + 1;
             while (next < end && (state.messages[next].compactionEpoch || 0) === position) next++;
-            units.push(...collectMessageUnits(i, next));
+            units.push(...collectMessageUnits(i, next, liveStart));
             i = next;
         }
         emitUntil(records.length);
@@ -561,7 +571,21 @@ export function createChatUi(deps) {
         }
 
         const messageWindow = getAssistantVisibleMessageRange(state);
-        const visibleUnitSpecs = collectRenderUnits(messageWindow.visibleStartIndex, messageWindow.visibleEndIndex);
+        const turnStart = messageWindow.units.at(-1)?.startIndex;
+        const turn = state.messages[turnStart];
+        const tail = state.messages.at(-1);
+        // Manual composer operations also set isBusy, but do not start a model round.
+        const generating = state.isBusy && state.currentRound !== 0;
+        // Stop renders before the run is released. A tool receipt can still arrive afterwards.
+        const stopped = generating ? state.activeRun?.controller.signal.aborted
+            : renderCache.liveTurn === turn && renderCache.stopped;
+        const running = generating || stopped || tail?.role === 'notice' || tail?.error;
+        // Keep the same timeline while the reader is above the bottom or copying from it.
+        const defer = !running && turn && renderCache.liveTurn === turn
+            && (state.autoScroll === false || hasChatSelection(container));
+        const liveTurn = running || defer ? turn : null;
+        const visibleUnitSpecs = collectRenderUnits(messageWindow.visibleStartIndex, messageWindow.visibleEndIndex,
+            liveTurn ? turnStart : messageWindow.visibleEndIndex);
         const unitSpecs = messageWindow.hiddenBefore
             ? [
                 createHistoryGateRenderUnit(container, messageWindow.hiddenBefore),
@@ -572,15 +596,13 @@ export function createChatUi(deps) {
         const canReuseAll = previousUnits.length === unitSpecs.length
             && unitSpecs.every((unit, index) => !unit.update && previousUnits[index]?.key === unit.key
                 && previousUnits[index]?.signature === unit.signature);
-        if (canReuseAll) {
-            return;
-        }
-
         const previousScrollTop = container.scrollTop;
-        const nextUnits = applyRenderUnits(content, previousUnits, unitSpecs);
         renderCache = {
             kind: 'messages',
-            units: nextUnits,
+            units: canReuseAll ? previousUnits : applyRenderUnits(content, previousUnits, unitSpecs),
+            liveTurn,
+            stopped,
+            pendingCollapse: defer ? container : null,
         };
 
         if (!state.autoScroll && container.scrollTop !== previousScrollTop) container.scrollTop = previousScrollTop;
@@ -614,9 +636,22 @@ export function createChatUi(deps) {
         return container.scrollHeight - container.clientHeight - container.scrollTop <= 1;
     }
 
+    function hasChatSelection(container) {
+        const selection = container.ownerDocument.getSelection?.();
+        return selection?.isCollapsed === false && container.contains(selection.anchorNode);
+    }
+
+    function finishPendingCollapse() {
+        const container = renderCache.pendingCollapse;
+        if (!container || !state.autoScroll || hasChatSelection(container)) return;
+        renderMessages(container);
+        followChatToBottom(container);
+    }
+
     function resumeChatFollowing() {
         userScrollDirection = 0;
         state.autoScroll = true;
+        finishPendingCollapse();
     }
 
     function noteChatScrollInput(container, direction) {
@@ -634,6 +669,7 @@ export function createChatUi(deps) {
         let touch = null;
         let scrollbarTop = null;
         lastChatScrollTop = container.scrollTop;
+        container.ownerDocument.addEventListener('selectionchange', finishPendingCollapse);
         container.addEventListener('wheel', event => {
             if (!event.defaultPrevented && !event.ctrlKey && !event.shiftKey && Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
                 noteChatScrollInput(container, Math.sign(event.deltaY));

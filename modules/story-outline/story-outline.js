@@ -4,14 +4,17 @@ import { TEXT_API_COPY } from '../text-api/copy.js';
 import { snapshotContext } from './outline-context.js';
 import { createOutlineInjection } from './outline-injection.js';
 import { newBoard, readBoard, visibleLayers, checkField } from './outline-world.js';
+import { contactLocation, currentScene, meetingName, unlocated } from './outline-map.js';
+import { checkEditBase, checkMeetings, editMaps, restoreMaps } from './outline-map-edit.js';
 import { booksFor } from './outline-contacts.js';
 import { runAction } from './outline-actions.js';
 import { createTemplates, readTemplates, changeTemplate, buildOverlayHtml, MOBILE_LAYOUT_STYLE, DESKTOP_LAYOUT_STYLE } from './story-outline-prompt.js';
 import { extension_settings } from '../../../../../extensions.js';
-import { prepareSave } from './outline-save.js';
+import { boardSource, prepareSave } from './outline-save.js';
 import { chat_metadata, processCommands, eventSource, event_types as st_event_types } from '../../../../../../script.js';
 import { sendMessageAs } from '../../../../../slash-commands.js';
 import { getContext } from "../../../../../st-context.js";
+import { getStringHash } from '../../../../../utils.js';
 import { EXT_ID, extensionFolderPath } from "../../core/constants.js";
 import { createModuleEvents, event_types } from "../../core/event-manager.js";
 import { createMessageButtonOwnership } from "../../core/message-button-ownership.js";
@@ -154,9 +157,16 @@ const enabled = () => {
     return settings?.enabled === true && settings.storyOutline?.enabled === true;
 };
 
-function getOutlineStore() {
+function storedBoard() {
     const root = (chat_metadata.extensions ||= {})[EXT_ID] ||= {};
-    return readBoard(root.storyOutline ||= newBoard());
+    return root.storyOutline ||= newBoard();
+}
+
+function getOutlineStore(original = storedBoard()) {
+    return readBoard(original, source => {
+        const { groupId, chatId } = getContext();
+        return getStringHash(JSON.stringify([groupId, cardKey(), chatId, source]));
+    });
 }
 
 function getCharSmsHistory() {
@@ -174,20 +184,18 @@ function cardKey() {
     return !ctx.groupId && ctx.characters?.[ctx.characterId]?.avatar || '';
 }
 
-/** 获取角色卡信息 */
-function getCharInfo() {
-    const ctx = getContext(), char = ctx.characters?.[ctx.characterId];
-    return {
-        name: char?.name || char?.data?.name || char?.avatar || '角色卡',
-        desc: String((char?.description ?? char?.data?.description ?? '') || '').trim() || '{{description}}'
-    };
+// The card contact belongs to the chat. A group's current speaker can be
+// empty or change while an invitation or a trip is in progress.
+function cardContactName(ctx) {
+    const char = ctx.groupId == null ? ctx.characters?.[ctx.characterId] : null;
+    return char?.name || char?.data?.name || char?.avatar || '角色卡';
 }
 
 function formatOutlinePrompt() {
     const store = getOutlineStore();
     if (!store?.outlineData) return "";
 
-    const { outlineData: d, dataChecked: c, playerLocation } = store, stage = store.stage ?? 0;
+    const { outlineData: d, dataChecked: c } = store, stage = store.stage ?? 0;
     let text = "## Story Outline (剧情数据)\n\n", has = false;
 
     // 世界真相
@@ -223,21 +231,23 @@ function formatOutlinePrompt() {
     if (c?.world && d.world?.news?.length) { has = true; text += "### 世界资讯 (News)\n"; d.world.news.forEach(n => { text += `* ${n.title}: ${n.content}\n`; }); text += "\n"; }
 
     // 环境信息
-    let mapC = "", locNode = null;
-    if (c?.outdoor && d.outdoor) {
-        if (d.outdoor.description) mapC += `> 大地图环境: ${d.outdoor.description}\n`;
-        if (playerLocation && d.outdoor.nodes?.length) locNode = d.outdoor.nodes.find(n => n.name === playerLocation);
-    }
-    if (!locNode && c?.indoor && d.indoor?.nodes?.length && playerLocation) locNode = d.indoor.nodes.find(n => n.name === playerLocation);
-    const indoorMap = (c?.indoor && playerLocation && d.indoor && typeof d.indoor === 'object' && !Array.isArray(d.indoor)) ? d.indoor[playerLocation] : null;
-    const locText = indoorMap?.description || locNode?.info || '';
-    if (playerLocation && locText) mapC += `\n> 当前地点 (${playerLocation}):\n${locText}\n`;
-    if (c?.indoor && d.indoor && !locNode && !indoorMap && d.indoor.description) { mapC += d.indoor.name ? `\n> 当前地点: ${d.indoor.name}\n` : "\n> 局部区域:\n"; mapC += `${d.indoor.description}\n`; }
+    const current = currentScene(store);
+    let mapC = c?.outdoor && d.outdoor?.description ? `> 大地图环境: ${d.outdoor.description}\n` : '';
+    const local = c?.indoor && current?.map;
+    const area = c?.outdoor && current?.node;
+    const location = local ? (area ? current.label : current.name) : area?.name;
+    if (location) mapC += `\n> 当前地点 (${location}):\n${local?.description || area?.info || ''}\n`;
     if (mapC) { has = true; text += `### 环境信息 (Environment)\n${mapC}\n`; }
 
     // 周边人物
     let charC = "";
-    if (c?.contacts && d.contacts?.length) { charC += "* 联络人:\n"; d.contacts.forEach(p => charC += `  - ${p.name}${p.location ? ` @ ${p.location}` : ''}: ${p.info || ''}\n`); }
+    if (c?.contacts && d.contacts?.length) {
+        charC += '* 联络人:\n';
+        for (const contact of d.contacts) {
+            const location = contactLocation(d, contact);
+            charC += `  - ${contact.name}${location ? ' @ ' + location : ''}: ${contact.info || ''}\n`;
+        }
+    }
     if (c?.strangers && d.strangers?.length) { charC += "* 陌路人:\n"; d.strangers.forEach(p => charC += `  - ${p.name}${p.location ? ` @ ${p.location}` : ''}: ${p.info || ''}\n`); }
     if (charC) { has = true; text += `### 周边人物 (Characters)\n${charC}\n`; }
 
@@ -255,7 +265,7 @@ function formatOutlinePrompt() {
 
     // 角色卡短信
     if (c?.characterContactSms) {
-        const { name: charName } = getCharInfo(), hist = getCharSmsHistory();
+        const charName = cardContactName(getContext()), hist = getCharSmsHistory();
         const sums = hist?.summaries || {}, sumKeys = Object.keys(sums).filter(k => k !== '_count').sort((a, b) => a - b);
         const msgs = hist?.messages || [], sc = hist?.summarizedCount || 0, rem = msgs.slice(sc);
         if (sumKeys.length || rem.length) {
@@ -315,7 +325,7 @@ function sendSettings() {
         type: 'LOAD_SETTINGS', globalSettings: { mode: session.mode }, commSettings: session.comm,
         stage: store.stage, deviationScore: store.deviationScore, simulationTarget: store.simulationTarget,
         playerLocation: store.playerLocation, dataChecked: store.dataChecked, outlineData: store.outlineData,
-        promptConfig: session.templates.payload, characterCardName: getCharInfo().name,
+        promptConfig: session.templates.payload, characterCardName: cardContactName(getContext()),
         characterContactSmsHistory: getCharSmsHistory(), canSaveCharacter: !!session.card, books: booksFor(getContext()),
     });
 }
@@ -354,8 +364,14 @@ function snapshotVars(store, owner) {
     return {
         storyOutline: formatOutlinePrompt(), historyCount: owner.comm.historyCount, mode: owner.mode,
         stage: store.stage, deviationScore: store.deviationScore, simulationTarget: store.simulationTarget,
-        playerLocation: store.playerLocation, currentAtmosphere: store.outlineData.meta?.atmosphere?.current,
-        existingContacts: store.outlineData.contacts ?? [], existingStrangers: store.outlineData.strangers ?? [],
+        playerLocation: currentScene(store)?.label ?? unlocated,
+        currentAtmosphere: store.outlineData.meta?.atmosphere?.current,
+        existingContacts: (store.outlineData.contacts ?? []).map(contact => {
+            if (!contact.waitingAt) return contact;
+            const name = meetingName(store.outlineData, contact.waitingAt);
+            return { ...contact, waitingAt: name, location: name };
+        }),
+        existingStrangers: store.outlineData.strangers ?? [],
     };
 }
 
@@ -394,17 +410,17 @@ function createRequest(job) {
 function createJob(owner) {
     const ctx = getContext();
     if (!ctx.chatId) throw new Error('请先打开一个聊天，再使用小白板。');
-    const original = getOutlineStore();
+    const original = storedBoard();
+    const board = getOutlineStore(original);
     const cardSms = getCharSmsHistory();
     const job = {
-        owner, ctx, signal: owner.controller.signal, store: structuredClone(original),
-        cardSms: structuredClone(cardSms),
+        owner, ctx, signal: owner.controller.signal, source: boardSource(), store: structuredClone(board),
+        cardName: cardContactName(ctx), cardSms: structuredClone(cardSms),
+        current: () => owner === session && owner.identity === identity() && enabled() && original === storedBoard(),
         check() {
-            if (owner !== session || owner.identity !== identity() || !enabled() || original !== getOutlineStore()) {
-                throw new Error(CHANGED);
-            }
+            if (!job.current()) throw new Error(CHANGED);
         },
-        prepareSave: () => prepareSave(job, original, cardSms),
+        prepareSave: () => prepareSave(job, original, cardSms, board),
     };
     job.ask = createRequest(job);
     return job;
@@ -416,7 +432,13 @@ async function finishSave(owner, pending, discard = false) {
     try {
         saved = await pending.save(discard);
     } catch (error) {
-        job.check();
+        if (!job.current()) {
+            if (owner !== session) return;
+            owner.pending = null;
+            postFrame({ type: reply.requestId ? reply.type : 'BOARD_ERROR', requestId: reply.requestId,
+                error: CHANGED, saveResolved: true });
+            return;
+        }
         owner.pending = pending;
         postFrame({ type: 'SAVE_PENDING', error: error.message, bookSaved: !!job.bookSaved });
         return;
@@ -433,7 +455,9 @@ async function finishSave(owner, pending, discard = false) {
     }
     postFrame(reply);
     try {
-        if (job.narration) await sendMessageAs({ name: '剧情任务' }, job.narration);
+        if (job.skipNarration) {
+            postFrame({ type: 'NARRATION_SKIPPED', message: '聊天记录有变化，为保留原消息，已跳过剧情提示。请重新打开聊天。' });
+        } else if (job.narration) await sendMessageAs({ name: '剧情任务' }, job.narration);
         job.check();
         if (job.remind) await processCommands('/echo 该进行世界推演啦！');
     } catch (error) {
@@ -474,17 +498,27 @@ async function dispatch(data) {
         let payload;
         if (type === 'SAVE_SETTINGS') await saveSettings(job, data);
         else if (type === 'EDIT_DATA') {
-            checkField(data.key, data.value);
-            if (data.key === 'characterContactSms') job.cardSms = data.value;
-            else job.store.outlineData[data.key] = data.value;
+            checkEditBase(job.store, data);
+            if (data.key === 'mapBackup') {
+                const impact = restoreMaps(job.store, data.value);
+                if (!data.confirmRestore) return postFrame({ type: resultType, requestId, impact });
+            } else if (data.key === 'indoor' || data.key === 'outdoor') editMaps(job.store, data);
+            else {
+                checkField(data.key, data.value);
+                if (data.key === 'contacts') checkMeetings(job.store.outlineData, data.value);
+                if (data.key === 'characterContactSms') job.cardSms = data.value;
+                else job.store.outlineData[data.key] = data.value;
+            }
         } else payload = await runAction(job, data, postFrame);
         job.check();
         const reply = { type: resultType, requestId, success: true, ...payload };
         if (!locked) return postFrame(reply);
         await finishSave(owner, { job, reply, save: job.prepareSave() });
     } catch (error) {
+        if (owner === session && error.mapConflict) sendSettings();
         if (owner === session) postFrame({
             type: requestId ? resultType : 'BOARD_ERROR', requestId, error: error.message,
+            mapConflict: error.mapConflict,
             retryStep2: locked && resultType === 'GENERATE_WORLD_RESULT' && !!owner.draft,
         });
     } finally {

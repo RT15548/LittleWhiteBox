@@ -73,6 +73,38 @@ test('a successful delivery is one Markdown reply after disabling and reopening;
     }
 });
 
+// 验收：只有成功交付时，先前的播报必须能回看；丢掉入口会让已记录的发言消失。
+test('delivery without counted calls keeps spoken progress accessible without an empty or duplicate process', t => {
+    const { document } = parseHTML('<html><body><main><div></div></main></body></html>');
+    const previous = globalThis.document;
+    globalThis.document = document;
+    t.after(() => { globalThis.document = previous; });
+    const chat = document.querySelector('main');
+    const { state, ui } = session();
+    const submit = { id: 'only', name: TOOL_DELIVER, arguments: JSON.stringify({ body: '**result**' }) };
+    const progress = { role: 'assistant', content: 'checking', toolCalls: [submit] };
+    state.messages = [{ role: 'user', content: 'test' }, ...localPrelude(), progress,
+        { role: 'tool', toolName: submit.name, toolCallId: submit.id, content: '{"ok":true}' }];
+    const visibleProcess = () => chat.querySelector('.xb-assistant-process:not([hidden])');
+    state.isBusy = true;
+    ui.renderMessages(chat);
+    assert.equal(visibleProcess(), null);
+    assert.equal(chat.querySelector('.role-assistant .xb-assistant-markdown').textContent.trim(), progress.content);
+    state.isBusy = false;
+    ui.renderMessages(chat);
+    visibleProcess().querySelector('.xb-assistant-process-toggle').click();
+    assert.equal(visibleProcess().querySelector('.xb-assistant-process-text').textContent.trim(), progress.content);
+    assert.equal(chat.querySelectorAll('.role-assistant').length, 1);
+    assert.equal(chat.querySelector('.role-assistant strong').textContent, 'result');
+    progress.content = '';
+    ui.renderMessages(chat);
+    assert.equal(visibleProcess(), null);
+    progress.thoughts = [{ label: 'note', text: 'review' }];
+    ui.renderMessages(chat);
+    visibleProcess().querySelector('.xb-assistant-process-toggle').click();
+    assert.equal(visibleProcess().querySelector('.xb-assistant-thought-content').textContent, 'review');
+});
+
 test('live delivery keeps real work visible and promotes only a successful submission to the timeline', () => {
     const { document } = parseHTML('<html><body><div id="chat"><div></div></div></body></html>');
     const previous = globalThis.document;
@@ -89,14 +121,17 @@ test('live delivery keeps real work visible and promotes only a successful submi
             { role: 'assistant', toolCalls: [submit] });
         state.isBusy = true;
         ui.renderMessages(chat);
-        chat.querySelector('.xb-assistant-process-toggle').click();
+        for (const toggle of chat.querySelectorAll('.xb-assistant-process-toggle')) toggle.click();
         assert.equal(chat.querySelectorAll('.xb-assistant-delivery-prelude').length, 1);
         assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 3);
         assert.ok(chat.querySelector('.xb-assistant-process [data-status="running"]'));
-        assert.equal(chat.querySelectorAll('.xb-assistant-bubble.role-assistant').length, 0);
+        const speech = () => [...chat.querySelectorAll('.role-assistant .xb-assistant-markdown')].map(node => node.textContent.trim());
+        const spoken = modelSteps.filter(message => message.role === 'assistant').map(message => message.content);
+        assert.deepEqual(speech(), spoken);
         state.messages.push({ role: 'tool', toolCallId: submit.id, toolName: submit.name, content: '{"ok":true}' });
         ui.renderMessages(chat);
         assert.equal(chat.querySelectorAll('.xb-assistant-process .xb-assistant-operation').length, 2);
+        assert.deepEqual(speech(), [...spoken, '完整答复']);
         assert.equal(chat.querySelector('.xb-assistant-bubble.role-assistant strong').textContent, '完整答复');
     } finally {
         globalThis.document = previous;

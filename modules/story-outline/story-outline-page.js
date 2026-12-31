@@ -1,9 +1,14 @@
 import { mountTextApiSettings } from '../text-api/settings-ui.js';
 import { DOMPurify } from '../../../../../../lib.js';
 import { tryParseJson } from '../../shared/common/json-candidate.js';
-const D = { stage: 0, deviationScore: 0, simulationTarget: 5, meta: { truth: null, onion_layers: null, timeline: null, user_guide: null }, world: {}, maps: { outdoor: { nodes: [] }, indoor: null }, sceneSetup: null, contacts: { strangers: [], contacts: [{ name: "{{characterName}}", avatar: "", color: "#555", location: "在线", info: "", online: true, worldbookUid: "__CHARACTER_CARD__", messages: [], summarizedCount: 0 }] } };
+import {
+    contactLocation, directions as dirMap, editBase, entrance, mapBackup, meetingName, resolveTarget, sceneAt, sitesIn, unlocated, validPosition,
+} from './outline-map.js';
+import { createPlacementDialog } from './outline-placement.js';
+import { createMapView, siteLabel } from './outline-map-view.js';
+const D = { stage: 0, deviationScore: 0, simulationTarget: 5, meta: { truth: null, onion_layers: null, timeline: null, user_guide: null }, world: {}, maps: { outdoor: { nodes: [] }, indoor: [] }, sceneSetup: null, contacts: { strangers: [], contacts: [{ name: "{{characterName}}", avatar: "", color: "#555", location: "在线", info: "", online: true, worldbookUid: "__CHARACTER_CARD__", messages: [], summarizedCount: 0 }] } };
 let charSmsHistory = { messages: [], summarizedCount: 0, summaries: {} };
-const $ = (t) => document.getElementById(t), $$ = (t) => document.querySelectorAll(t), isMob = () => innerWidth <= 550, escHtml = (t) => t.replace(/[&<>"']/g, ((t2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[t2])), h = (t) => escHtml(String(t ?? "")), stripXml = (t) => t ? t.replace(/<(\w+)[^>]*>[\s\S]*?<\/\1>/g, "").replace(/<[^>]+\/?>/g, "").trim() : "", parseLinks = (t) => h(t).replace(/\*\*([^*]+)\*\*/g, '<span class="loc-lk" data-loc="$1">$1</span>'), PARENT_ORIGIN = (() => {
+const $ = (t) => document.getElementById(t), $$ = (t) => document.querySelectorAll(t), isMob = () => innerWidth <= 550, escHtml = (t) => t.replace(/[&<>"']/g, ((t2) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[t2])), h = (t) => escHtml(String(t ?? "")), PARENT_ORIGIN = (() => {
   try {
     return new URL(document.referrer).origin;
   } catch {
@@ -28,9 +33,17 @@ const $ = (t) => document.getElementById(t), $$ = (t) => document.querySelectorA
   Object.assign(this._p[t] || {}, e);
 }, clear(t) {
   delete this._p[t];
-} }, openM = (t) => $(t).classList.add("act"), closeM = (t) => $(t).classList.remove("act"), dirMap = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0], northeast: [1, -1], northwest: [-1, -1], southeast: [1, 1], southwest: [-1, 1] };
-let playerLocation = "未知", curNode = null, drag = false, scale = 1, offX = 0, offY = 0, seed = 123456789, nodes = [], lines = [], anim = false, chatTgt = null, invTgt = null, selLoc = null, selectedMapValue = "current";
-const inner = $("inner"), svg = $("lines"), mapWrap = $("mapWrap"), popup = $("mob-pop"), chat = $("chat"), sidePop = $("side-pop"), rand = () => (seed = (9301 * seed + 49297) % 233280) / 233280, getCurInside = () => D.maps?.indoor?.[playerLocation] || null, snaps = () => [$("pop-hd")?.offsetHeight || 0, 0.3 * innerHeight, 0.65 * innerHeight];
+} }, openM = (t) => $(t).classList.add("act"), closeM = (t) => $(t).classList.remove("act");
+let playerLocation = null, destination = null, drag = false, scale = 1, offX = 0, offY = 0, seed = 123456789, nodes = [], lines = [], anim = false, chatTgt = null, invTgt = null, selLoc = null;
+const inner = $("inner"), svg = $("lines"), mapWrap = $("mapWrap"), popup = $("mob-pop"), chat = $("chat"), rand = () => (seed = (9301 * seed + 49297) % 233280) / 233280;
+const mapLabel = $('map-lbl');
+const mapTop = () => mapLabel.offsetTop + mapLabel.offsetHeight;
+function snaps() {
+    const middle = 0.3 * innerHeight;
+    // Leave space for a tappable pin between the selector and the sheet.
+    const expanded = Math.min(0.65 * innerHeight, mapWrap.clientHeight - mapTop() - 56);
+    return [$('pop-hd').offsetHeight, middle, Math.max(middle, expanded)];
+}
 let popH = 0, popDrag = false, popSY = 0, popSH = 0, popLv = 1;
 const getStoredTheme = () => localStorage.getItem("lwb-theme") || "light", setTheme = (t) => {
   document.documentElement.setAttribute("data-theme", t), localStorage.setItem("lwb-theme", t);
@@ -51,7 +64,7 @@ const inds = popup.querySelectorAll(".pop-h-ind span"), setPopH = (t) => {
 }, openPop = (t = 1) => {
   popup.classList.add("act"), snapTo(t);
 };
-$("side-pop-handle").onclick = () => sidePop.classList.toggle("act"), $("pop-hd").onmousedown = (t) => {
+$("pop-hd").onmousedown = (t) => {
   popDrag = true, popSY = t.clientY, popSH = popH || snaps()[1], popup.classList.add("drag"), t.preventDefault();
 }, $("pop-hd").ontouchstart = (t) => {
   t.preventDefault(), popDrag = true, popSY = t.touches[0].clientY, popSH = popH || snaps()[1], popup.classList.add("drag");
@@ -61,17 +74,35 @@ $("side-pop-handle").onclick = () => sidePop.classList.toggle("act"), $("pop-hd"
   popDrag && t.touches.length && (t.preventDefault(), setPopH(popSH + popSY - t.touches[0].clientY));
 };
 const endDrag = () => {
-  popDrag && (popDrag = false, popup.classList.remove("drag"), snapTo(popLv));
+    if (!popDrag) return;
+    popDrag = false;
+    popup.classList.remove('drag');
+    snapTo(popLv);
+    mapView.resize({ keepItem: true });
 };
 document.onmouseup = endDrag, document.ontouchend = endDrag, document.ontouchcancel = endDrag;
-const bindLinks = (t) => t.querySelectorAll(".loc-lk").forEach(((t2) => t2.onclick = (e) => {
-  e.stopPropagation();
-  const s = t2.dataset.loc, o = nodes.find(((t3) => t3.name === s));
-  if (o) return panTo(o), void showInfo(o);
-  const a = getCurInside(), n = a?.nodes?.find(((t3) => t3.name === s));
-  n && ($("info-t").textContent = n.name, $("info-c").textContent = n.info || "暂无信息...", $("tip").classList.add("show"), $("btn-goto").classList.remove("show"), isMob() && ($("mob-info-t").textContent = n.name, $("mob-info-c").textContent = n.info || "暂无信息...", popup.classList.contains("act") || openPop(1)));
-})), bindFold = (t) => t.querySelector(".fold-h").onclick = () => t.classList.toggle("exp");
-$$(".modal-bd,.modal-x,.m-cancel").forEach(((t) => t.onclick = () => t.closest(".modal").classList.remove("act")));
+const bindFold = (t) => t.querySelector(".fold-h").onclick = () => t.classList.toggle("exp");
+$$('.modal-bd,.modal-x,.m-cancel').forEach(button => {
+    const modal = button.closest('.modal');
+    button.onclick = () => {
+        if (modal.id === 'm-place' && Req.get('placement')) return;
+        if (modal.id === 'm-data-edit' && Req.get('edit')) return;
+        closeM(modal.id);
+    };
+});
+const placement = createPlacementDialog(data => post('PLACE_LOCAL_MAP', {
+    ...data, requestId: Req.create('placement'),
+}));
+const mapView = createMapView({
+    isMobile: isMob, openSheet: level => openPop(level ? Math.max(level, popLv) : 0), focus: focusSite,
+    place: scene => placement.open(scene, sitesIn(D.maps)),
+    travel(target, label) {
+        destination = target;
+        $('goto-d').textContent = '目的地：' + label;
+        $('goto-task').value = '';
+        openM('m-goto');
+    },
+});
 const cardId = '__CHARACTER_CARD__';
 const target = ({ worldbook, worldbookUid }) => ({ worldbook, worldbookUid });
 const matches = (contact, ref) => !!contact && !!ref && contact.worldbook === ref.worldbook && contact.worldbookUid === ref.worldbookUid;
@@ -102,7 +133,7 @@ function openChat(contact) {
     $('chat-av').textContent = contact.avatar;
     $('chat-av').style.background = contact.color;
     $('chat-nm').textContent = contact.name;
-    $('chat-st').textContent = contact.online ? '● 在线' : contact.location;
+    $('chat-st').textContent = contact.online ? '● 在线' : contactLocation(D.maps, contact);
     $('chat-in').value = '';
     chat.classList.add('act');
     if (chatTgt === sending) {
@@ -143,10 +174,30 @@ const chatIn = $("chat-in");
 ["keydown", "keypress", "keyup"].forEach(((t) => chatIn.addEventListener(t, ((t2) => t2.stopPropagation())))), chatIn.addEventListener("keydown", ((t) => {
   "Enter" !== t.key || t.shiftKey || (t.preventDefault(), sendMsg());
 }));
-const openInv = (t) => {
-  invTgt = t, selLoc = null, $("inv-t").textContent = `邀请：${t.name}`, $("loc-list").innerHTML = DOMPurify.sanitize((D.maps.outdoor?.nodes || []).map(((t2) => `<div class="loc-i" data-n="${h(t2.name)}"><div class="loc-i-nm">${h(t2.name)}</div><div class="loc-i-info">${h(t2.info || "")}</div></div>`)).join("")), $$("#loc-list .loc-i").forEach(((t2) => t2.onclick = () => {
-    $$("#loc-list .loc-i").forEach(((t3) => t3.classList.remove("sel"))), t2.classList.add("sel"), selLoc = t2.dataset.n;
-  })), openM("m-invite");
+const openInv = contact => {
+    invTgt = contact;
+    selLoc = null;
+    $('inv-t').textContent = '邀请：' + contact.name;
+    const list = $('loc-list');
+    list.replaceChildren();
+    for (const site of sitesIn(D.maps)) {
+        const row = document.createElement('button');
+        row.className = 'loc-i';
+        const title = document.createElement('div');
+        title.className = 'loc-i-nm';
+        title.textContent = siteLabel(site, sitesIn(D.maps));
+        const info = document.createElement('div');
+        info.className = 'loc-i-info';
+        info.textContent = site.info || '';
+        row.append(title, info);
+        row.onclick = () => {
+            list.querySelector('.sel')?.classList.remove('sel');
+            row.classList.add('sel');
+            selLoc = site.id;
+        };
+        list.append(row);
+    }
+    openM('m-invite');
 };
 $("inv-ok").onclick = () => {
   if (!selLoc || !invTgt) return;
@@ -154,7 +205,7 @@ $("inv-ok").onclick = () => {
   BtnState.load(t, "询问中...");
   const requestId = Req.create('invite');
   Req.set('invite', { contact: invTgt });
-  post('SEND_INVITE', { requestId, ...target(invTgt), targetLocation: selLoc });
+  post('SEND_INVITE', { requestId, ...target(invTgt), siteId: selLoc });
 };
 let addCtState = { uid: "", name: "", keys: [] };
 const resetAddCt = (clearUid = true) => {
@@ -198,27 +249,25 @@ $("btn-refresh-strangers").onclick = () => {
   t.target.closest(".side-menu") || ($("side-menu-panel")?.classList.remove("show"), $("btn-side-menu-toggle")?.classList.remove("act"));
 }));
 $('goto-ok').onclick = () => {
-  if (!curNode) return;
+  if (!destination) return;
   BtnState.load($('goto-ok'), '前往中');
-  post('SCENE_SWITCH', { requestId: Req.create('scene'), targetLocationName: curNode.name, playerAction: $('goto-task').value });
+  post('SCENE_SWITCH', { requestId: Req.create('scene'), destination, playerAction: $('goto-task').value });
 }, $("btn-gen-local-map").onclick = () => {
   const t = $("btn-gen-local-map");
   BtnState.load(t, "生成中");
   const e = Req.create("localmap");
   Req.set("localmap", { btn: t }), post("GENERATE_LOCAL_MAP", { requestId: e });
 }, $("btn-refresh-local-map").onclick = () => {
-  if (!playerLocation) return void showResultModal("提示", "请先生成世界数据", true);
-  const t = $("btn-refresh-local-map"), e = D.maps?.indoor?.[playerLocation], s = e;
-  if (!s) return void showResultModal("提示", "当前区域没有局部地图，请先生成", true);
+  const t = $('btn-refresh-local-map');
   BtnState.load(t, "刷新中");
   const o = Req.create("localmaprf");
-  Req.set("localmaprf", { btn: t, loc: playerLocation }), post("REFRESH_LOCAL_MAP", { requestId: o });
+  Req.set("localmaprf", { btn: t }), post("REFRESH_LOCAL_MAP", { requestId: o, sceneId: playerLocation });
 }, $("btn-gen-local-scene").onclick = () => {
-  if (!playerLocation || "未知" === playerLocation) return void showResultModal("提示", "请先生成世界数据", true);
+  if (!playerLocation) return showResultModal("提示", "请先前往一个地点或生成局部地图。", true);
   const t = $("btn-gen-local-scene");
   BtnState.load(t, "生成中");
   const a = Req.create("localscene");
-  Req.set("localscene", { btn: t, loc: playerLocation }), post("GENERATE_LOCAL_SCENE", { requestId: a });
+  Req.set("localscene", { btn: t }), post("GENERATE_LOCAL_SCENE", { requestId: a, sceneId: playerLocation });
 }, $("btn-refresh-world-news").onclick = () => {
   const t = $("btn-refresh-world-news");
   if (!t) return;
@@ -229,7 +278,7 @@ $('goto-ok').onclick = () => {
 const dataKeys = [
     ['meta', '大纲', '世界真相、剧情层次和行动指南', () => D.meta],
     ['world', '世界资讯', '世界新闻等信息', () => D.world],
-    ['outdoor', '大地图', '室外区域的地点和路线', () => D.maps.outdoor],
+    ['outdoor', '大地图', '室外区域的地点和路线', () => D.maps.outdoor ?? { nodes: [] }],
     ['indoor', '局部地图', '室内和局部场景', () => D.maps.indoor],
     ['sceneSetup', '区域剧情', '当前区域的剧情', () => D.sceneSetup],
     ['characterContactSms', '角色卡短信', '当前聊天的角色短信', () => charSmsHistory],
@@ -321,23 +370,97 @@ const renderDataList = () => {
     return -1 === o2 || -1 === a2 || a2 <= o2 ? null : e.slice(o2, a2 + 1);
   }, a = o("{", "}") ?? o("[", "]");
   return a ? JSON.parse(a) : JSON.parse(e);
-}, updateEditPreview = () => {
-  const t = $("data-edit-preview");
-  t && (t.style.display = "none", t.textContent = "");
-}, setEditContent = (t, e) => {
-  $("data-edit-title").textContent = t, $("data-edit-ta").value = e, $("data-edit-err").classList.remove("vis"), updateEditPreview(), openM("m-data-edit");
-}, openDataEdit = (t) => {
-  const e = dataKeys.find((([e2]) => e2 === t));
-  e && (editCtx = { type: "characterContactSms" === t ? "charSms" : "data", key: t }, setEditContent(`编辑 - ${e[1]}`, JSON.stringify(e[3](), null, 2)));
 };
-$("data-edit-save").onclick = () => {
-  if (editCtx) try {
-    const t = parseJsonLoose($("data-edit-ta").value);
-    post('EDIT_DATA', { key: editCtx.key, value: t });
-  } catch (t) {
-    $("data-edit-err").textContent = `JSON错误: ${t.message}`, $("data-edit-err").classList.add("vis");
-  }
-}, $("data-edit-ta").addEventListener("input", updateEditPreview);
+
+const editText = $('data-edit-ta'), editButton = $('data-edit-save'), review = $('data-edit-review');
+const editLabels = {
+    save: editButton.textContent, preview: '查看恢复影响', confirm: '确认恢复',
+    restored: '地图已恢复', draft: '原草稿',
+    counts: (label, values) => label + '：新增 ' + values.added + '，更新 ' + values.changed + '，移除 ' + values.removed,
+    affected: impact => [
+        editLabels.counts('地点', impact.sites), editLabels.counts('局部地图', impact.scenes),
+        '恢复后位置：' + (impact.location || unlocated) + '，隐藏地图 ' + impact.hidden + ' 张。',
+        impact.cancelled ? '会取消 ' + impact.cancelled + ' 个约定。' : '',
+        impact.clearsStory ? '原场景已移除，会清空对应的区域剧情。' : '',
+    ].filter(Boolean).join('\n'),
+};
+
+function clearReview() {
+    editCtx.reviewed = null;
+    review.hidden = true;
+    editButton.textContent = editCtx.backup ? editLabels.preview : editLabels.save;
+}
+
+function loadEditor() {
+    editCtx.base = editBase(editCtx.key, D.maps, playerLocation);
+    editText.value = JSON.stringify(editCtx.read() ?? null, null, 2);
+    editText.readOnly = false;
+    editButton.disabled = false;
+    $('data-edit-err').classList.remove('vis');
+    $('data-edit-compare').hidden = true;
+    clearReview();
+}
+
+function openDataEdit(key) {
+    const backup = key === 'mapBackup';
+    const entry = dataKeys.find(item => item[0] === key);
+    editCtx = { key, backup, read: backup ? () => mapBackup(D.maps) : entry[3] };
+    $('data-edit-title').textContent = backup ? $('btn-map-backup').textContent.trim() : '编辑 - ' + entry[1];
+    $('data-edit-hint').hidden = !backup;
+    $('data-edit-preview').style.display = 'none';
+    $('data-edit-preview').textContent = '';
+    loadEditor();
+    openM('m-data-edit');
+}
+
+$('btn-map-backup').onclick = () => openDataEdit('mapBackup');
+$('data-edit-compare').onclick = () => {
+    const preview = $('data-edit-preview');
+    preview.textContent = editLabels.draft + '\n' + editText.value + '\n' + preview.textContent;
+    preview.style.display = 'block';
+    loadEditor();
+    editText.focus();
+};
+editText.oninput = clearReview;
+editButton.onclick = () => {
+    try {
+        // Never recover just the first complete object from a cut-off map list.
+        const { key, base } = editCtx;
+        const value = base ? JSON.parse(editText.value) : parseJsonLoose(editText.value);
+        editCtx.requestId = Req.create('edit');
+        editText.readOnly = editButton.disabled = true;
+        post('EDIT_DATA', { key, value, base, requestId: editCtx.requestId, confirmRestore: editCtx.reviewed === editText.value });
+    } catch (error) {
+        $('data-edit-err').textContent = 'JSON 错误：' + error.message;
+        $('data-edit-err').classList.add('vis');
+    }
+};
+
+function finishEdit(result) {
+    if (editCtx?.requestId !== result.requestId) return;
+    Req.clear('edit');
+    editText.readOnly = false;
+    editButton.disabled = !!result.mapConflict;
+    clearReview();
+    $('data-edit-compare').hidden = !result.mapConflict;
+    const error = $('data-edit-err');
+    error.classList.toggle('vis', !!result.error);
+    if (result.error) {
+        error.textContent = result.error;
+        (result.mapConflict ? $('data-edit-compare') : error).scrollIntoView({ block: 'nearest' });
+    } else if (result.impact) {
+        editCtx.reviewed = editText.value;
+        review.textContent = editLabels.affected(result.impact);
+        review.hidden = false;
+        editButton.textContent = editLabels.confirm;
+        review.scrollIntoView({ block: 'nearest' });
+    } else {
+        closeM('m-data-edit');
+        if (editCtx.backup) showResultModal(editLabels.restored, sceneAt(D.maps, playerLocation)?.label || unlocated);
+        editCtx = null;
+    }
+}
+
 const showResultModal = (t, e, s = false, o = null) => {
   $("res-title").textContent = t, $("res-title").style.color = s ? "var(--err)" : "", $("res-msg").textContent = e;
   const a = $("res-record-box"), n = $("res-record");
@@ -356,8 +479,8 @@ function render() {
   $('ug-actions').innerHTML = DOMPurify.sanitize(actions.map((action, index) =>
     `<div class="user-guide-action" data-idx="${index}">${index + 1}. ${h(action)}</div>`).join('') ||
     `<div class="user-guide-action">${guide ? '暂无行动指南' : h(emptyGuideAction)}</div>`);
-  const s = (t2, e2) => (t2 || []).length ? t2.map(((t3) => `<div class="fold" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><div class="fold-h ct-hd fc"><div class="ct-av" style="background:${h(t3.color || "")}">${h(t3.avatar || "")}</div><div class="ct-info"><div class="ct-name">${h(t3.name || "")}</div><div class="ct-st">${t3.online ? "● 在线" : h(t3.location)}</div></div><i class="fa-solid fa-chevron-down fold-a"></i></div><div class="fold-b"><div class="ct-det">${t3.info ? `<div class="ct-info-text">${h(t3.info)}</div>` : ""}<div class="ct-acts">${e2 ? `<button class="btn btn-s btn-p fc add-btn" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-npctype="importantNpc"><i class="fa-solid fa-star"></i> 重要</button><button class="btn btn-s fc add-btn" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-npctype="npc"><i class="fa-solid fa-user-plus"></i> 背景板</button><button class="btn btn-s fc ignore-btn" data-name="${h(t3.name || "")}"><i class="fa-solid fa-eye-slash"></i> 忽略</button>` : `<button class="btn btn-s fc msg-btn" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><i class="fa-solid fa-message"></i> 短信</button><button class="btn btn-s btn-p fc inv-btn" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><i class="fa-solid fa-paper-plane"></i> 邀请</button>`}</div></div></div></div>`)).join("") : '<div class="empty">暂无</div>';
-  if ($("sec-stranger").innerHTML = DOMPurify.sanitize(s(D.contacts.strangers, true)), $("sec-contact").innerHTML = DOMPurify.sanitize(s(D.contacts.contacts, false)), $$(".comm-sec .fold").forEach(bindFold), $$(".add-btn").forEach(((t2) => t2.onclick = (e2) => {
+  const s = (t2, e2) => (t2 || []).length ? t2.map(((t3) => `<div class="fold" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><div class="fold-h ct-hd fc"><div class="ct-av" style="background:${h(t3.color || "")}">${h(t3.avatar || "")}</div><div class="ct-info"><div class="ct-name">${h(t3.name || "")}</div><div class="ct-st">${t3.online ? "● 在线" : h(contactLocation(D.maps, t3))}</div></div><i class="fa-solid fa-chevron-down fold-a"></i></div><div class="fold-b"><div class="ct-det">${t3.info ? `<div class="ct-info-text">${h(t3.info)}</div>` : ""}<div class="ct-acts">${e2 ? `<button class="btn btn-s btn-p fc add-btn" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-npctype="importantNpc"><i class="fa-solid fa-star"></i> 重要</button><button class="btn btn-s fc add-btn" data-name="${h(t3.name || "")}" data-info="${h(t3.info || "")}" data-npctype="npc"><i class="fa-solid fa-user-plus"></i> 背景板</button><button class="btn btn-s fc ignore-btn" data-name="${h(t3.name || "")}"><i class="fa-solid fa-eye-slash"></i> 忽略</button>` : `<button class="btn btn-s fc msg-btn" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><i class="fa-solid fa-message"></i> 短信</button><button class="btn btn-s btn-p fc inv-btn" data-uid="${h(t3.worldbookUid || "")}" data-book="${h(t3.worldbook || "")}"><i class="fa-solid fa-paper-plane"></i> 邀请</button>`}</div></div></div></div>`)).join("") : '<div class="empty">暂无</div>';
+  $("sec-stranger").innerHTML = DOMPurify.sanitize(s(D.contacts.strangers, true)), $("sec-contact").innerHTML = DOMPurify.sanitize(s(D.contacts.contacts, false)), $$(".comm-sec .fold").forEach(bindFold), $$(".add-btn").forEach(((t2) => t2.onclick = (e2) => {
     e2.stopPropagation(), genAddCt(t2.dataset.name, t2.dataset.info || "", t2, t2.dataset.npctype || "npc");
   })), $$(".ignore-btn").forEach(((t2) => t2.onclick = (e2) => {
     e2.stopPropagation();
@@ -370,42 +493,38 @@ function render() {
     e2.stopPropagation();
     const s2 = D.contacts.contacts.find(((e3) => e3.worldbookUid === t2.dataset.uid && (e3.worldbook || "") === t2.dataset.book));
     s2 && openInv(s2);
-  })), "current" === selectedMapValue) {
-    const t2 = getCurInside();
-    $("side-desc").innerHTML = DOMPurify.sanitize(t2?.description ? `<div class="local-map-title">📍 ${h(playerLocation)}</div>` + parseLinks(t2.description) : parseLinks(D.maps?.outdoor?.description || ""));
-  } else $("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || ""));
-  bindLinks($("side-desc")), $("mob-desc").innerHTML = "", renderMapSelector(), renderMap();
+  }));
+  renderMap();
+  mapView.update(D.maps, playerLocation);
 }
 function renderMap() {
-  const t = D.maps?.outdoor;
-  if (seed = 123456789, inner.querySelectorAll(".item").forEach(((t2) => t2.remove())), svg.innerHTML = "", nodes = [], lines = [], !t?.nodes?.length) return;
-  t.nodes.forEach(((t2, e2) => {
-    const s2 = dirMap[t2.position] || [0, 0], o2 = Math.hypot(s2[0], s2[1]) || 1, a = 120 * (t2.distant || 1);
-    nodes.push({ id: "n" + e2, name: t2.name, type: t2.type || "sub", pos: t2.position, distant: t2.distant || 1, x: s2[0] / o2 * a, y: s2[1] / o2 * a, data: t2 });
+  const visible = sitesIn(D.maps).filter(validPosition);
+  if (seed = 123456789, inner.querySelectorAll(".item").forEach(((t2) => t2.remove())), svg.innerHTML = "", nodes = [], lines = [], !visible.length) return;
+  visible.forEach(((t2, e2) => {
+    const s2 = dirMap[t2.position].vector, o2 = Math.hypot(s2[0], s2[1]) || 1, a = 120 * t2.distant;
+    nodes.push({ id: "n" + e2, name: t2.name, type: t2.type || "sub", pos: t2.position, distant: t2.distant, x: s2[0] / o2 * a, y: s2[1] / o2 * a, data: t2 });
   }));
   const e = {};
   nodes.forEach(((t2) => (e[t2.pos] = e[t2.pos] || []).push(t2)));
   for (let t2 in e) {
     const s2 = e[t2];
     if (s2.length <= 1) continue;
-    const o2 = dirMap[t2] || [0, 0], a = Math.hypot(o2[0], o2[1]) || 1, n = -o2[1] / a, r = o2[0] / a, i = (s2.length - 1) / 2;
+    const o2 = dirMap[t2].vector, a = Math.hypot(o2[0], o2[1]) || 1, n = -o2[1] / a, r = o2[0] / a, i = (s2.length - 1) / 2;
     s2.sort(((t3, e2) => t3.distant - e2.distant)).forEach(((t3, e2) => {
       t3.x += n * (e2 - i) * 50, t3.y += r * (e2 - i) * 50;
     }));
   }
-  for (let t2 = 0; t2 < 15; t2++) for (let t3 = 0; t3 < nodes.length; t3++) for (let e2 = t3 + 1; e2 < nodes.length; e2++) {
-    const s2 = nodes[t3], o2 = nodes[e2], a = s2.x - o2.x, n = s2.y - o2.y, r = Math.hypot(a, n);
-    if (r < 80 && r > 0) {
-      const t4 = (80 - r) / r * 0.5;
-      s2.x += a * t4, s2.y += n * t4, o2.x -= a * t4, o2.y -= n * t4;
-    }
+  const here = sceneAt(D.maps, playerLocation)?.node;
+  for (const node of nodes) {
+      const item = document.createElement('button');
+      item.className = 'item node-' + node.type;
+      item.classList.toggle('here', node.data === here);
+      if (node.data === here) item.setAttribute('aria-current', 'location');
+      item.id = node.id;
+      item.textContent = (node.type === 'home' ? '🏠 ' : '') + node.name;
+      item.onclick = () => mapView.preview(entrance(D.maps, node.data).id);
+      inner.appendChild(item);
   }
-  nodes.forEach(((t2) => {
-    const e2 = document.createElement("div");
-    e2.className = `item node-${t2.type}`, e2.id = t2.id, e2.textContent = "home" === t2.type ? "🏠 " + t2.name : t2.name, e2.style.cssText = `left:${t2.x + 2e3}px;top:${t2.y + 2e3}px`, e2.onclick = (e3) => {
-      e3.stopPropagation(), curNode?.id === t2.id ? hideInfo() : showInfo(t2);
-    }, inner.appendChild(e2);
-  }));
   for (let t2 in e) {
     const s2 = e[t2].sort(((t3, e2) => t3.distant - e2.distant));
     for (let t3 = 0; t3 < s2.length - 1; t3++) lines.push([s2[t3], s2[t3 + 1]]);
@@ -417,16 +536,17 @@ function renderMap() {
     const t3 = nodes[Math.floor(rand() * nodes.length)], s2 = nodes[Math.floor(rand() * nodes.length)];
     t3 === s2 || o(t3, s2) || (lines.push([t3, s2]), e2++);
   }
-  drawLines();
 }
 function drawLines() {
   svg.innerHTML = "";
-  const t = mapWrap.getBoundingClientRect();
   lines.forEach((([e, s]) => {
     const o = $(e.id), a = $(s.id);
     if (!o || !a) return;
-    const n = o.getBoundingClientRect(), r = a.getBoundingClientRect(), i = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    i.setAttribute("x1", (n.left + n.width / 2 - t.left) / scale - offX / scale), i.setAttribute("y1", (n.top + n.height / 2 - t.top) / scale - offY / scale), i.setAttribute("x2", (r.left + r.width / 2 - t.left) / scale - offX / scale), i.setAttribute("y2", (r.top + r.height / 2 - t.top) / scale - offY / scale);
+    const i = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    i.setAttribute('x1', o.offsetLeft + o.offsetWidth / 2);
+    i.setAttribute('y1', o.offsetTop + o.offsetHeight / 2);
+    i.setAttribute('x2', a.offsetLeft + a.offsetWidth / 2);
+    i.setAttribute('y2', a.offsetTop + a.offsetHeight / 2);
     const c = "main" === e.type && "main" === s.type || "home" === e.type || "home" === s.type;
     i.setAttribute("stroke", c ? "var(--c)" : "var(--c4)"), i.setAttribute("stroke-width", c ? "2" : "1"), c || i.setAttribute("stroke-dasharray", "4 3"), svg.appendChild(i);
   }));
@@ -491,17 +611,18 @@ window.addEventListener("message", ((t) => {
     charSmsHistory = e.characterContactSmsHistory;
     playerLocation = e.playerLocation;
     const name = e.characterCardName;
-    const card = { name, avatar: name[0], color: '#555', location: d.cardWaitingAt || '在线', online: !d.cardWaitingAt, info: '角色卡联络人', worldbookUid: cardId };
+    const card = { name, avatar: name[0], color: '#555', location: meetingName(d, d.cardWaitingAt) || '在线', online: !d.cardWaitingAt, info: '角色卡联络人', worldbookUid: cardId };
     Object.assign(D, { stage: e.stage, deviationScore: e.deviationScore, simulationTarget: e.simulationTarget,
-      meta: d.meta, world: d.world, maps: { outdoor: d.outdoor ?? { nodes: [] }, indoor: d.indoor },
+      meta: d.meta, world: d.world, maps: d,
       sceneSetup: d.sceneSetup, contacts: { contacts: [card, ...(d.contacts || [])], strangers: d.strangers || [] } });
     render();
     syncSimDueUI();
   } else if (s === 'BOARD_ERROR') {
     showResultModal('操作失败', e.error, true);
+  } else if (s === 'NARRATION_SKIPPED') {
+    showResultModal('小白板已保存', e.message);
   } else if (s === 'EDIT_DATA_RESULT') {
-    closeM('m-data-edit');
-    editCtx = null;
+    finishEdit(e);
   } else if (s === 'SAVE_SETTINGS_RESULT') {
     closeM('m-settings');
   } else if (s === 'ADD_CONTACT_RESULT') {
@@ -565,18 +686,28 @@ window.addEventListener("message", ((t) => {
     closeM('m-world-gen');
     s2.style.display = 'none';
     $('world-gen-req').value = '';
-    selectedMapValue = 'current';
-    hideInfo();
-    render();
+    mapView.preview();
     showResultModal('生成成功', '新的世界和地图已保存。', false, e.worldData);
   } else if (s?.endsWith('_RESULT') && e.requestId) {
     const pending = Req.match(e.requestId);
     if (!pending) return;
     const key = e.requestId.split('_')[0];
     Req.clear(key);
+    if (key === 'placement') {
+        placement.finish(e.error);
+        if (!e.error) {
+            mapView.preview(e.placedId);
+            const placed = sceneAt(D.maps, e.placedId);
+            if (placed?.node && !validPosition(placed.node)) {
+                placement.open(placed, sitesIn(D.maps), { linked: true });
+            }
+        }
+        return;
+    }
     const btn = pending.btn ?? $({ invite: 'inv-ok', scene: 'goto-ok', wsim: 'world-sim-ok' }[key]);
     if (btn) BtnState.reset(btn);
     if (key === 'wsim') $('world-sim-status').style.display = 'none';
+    if (key === 'scene' && e.error && !resolveTarget(D.maps, destination)) closeM('m-goto');
     if (e.error) return showResultModal('操作失败', e.error, true);
     if (key === 'invite') {
       closeM('m-invite');
@@ -585,89 +716,114 @@ window.addEventListener("message", ((t) => {
       if (contact) openChat(contact);
     } else if (key === 'scene') {
       closeM('m-goto');
-      hideInfo();
-      switchMapView('current');
+      mapView.preview();
       if (e.sceneData.scoreDelta) showResultModal('切换成功', '当前偏离分数：' + D.deviationScore, false, e.sceneData);
     } else if (key === 'wsim') {
       closeM('m-world-sim');
-      showResultModal('推演成功', '世界已更新，当前阶段：' + D.stage, false, e.simData);
+      mapView.resize();
+      showResultModal('推演成功', '世界已更新，当前阶段：' + D.stage + (e.notice ? '。' + e.notice : ''), false, e.simData);
     } else if (key === 'newsrf') showResultModal('刷新成功', '世界新闻已更新。', false, e.news);
     else if (e.sceneSetup) showResultModal('生成成功', '局部剧情已生成。', false, e.sceneSetup);
     else if (e.localMapData) {
-      switchMapView('current');
-      showResultModal('地图已更新', playerLocation, false, e.localMapData);
+        mapView.preview();
+        const current = sceneAt(D.maps, playerLocation);
+        if (e.needsPlacement) placement.open(current, sitesIn(D.maps), { generated: true, suggestion: e.suggestion });
+        else showResultModal('地图已更新', current.label);
     }
   }
 }));
 const updateTf = () => {
-  inner.style.transform = `translate(${offX}px,${offY}px) scale(${scale})`, $("zoom-ind").textContent = Math.round(100 * scale) + "%", requestAnimationFrame(drawLines);
-}, initPos = () => {
-  offX = mapWrap.clientWidth / 2 - 2e3, offY = mapWrap.clientHeight / 2 - 2e3, scale = 1, updateTf();
+  inner.style.transform = `translate(${offX}px,${offY}px) scale(${scale})`, $("zoom-ind").textContent = Math.round(100 * scale) + "%";
 };
-function panTo(t, e = 350) {
-  if (!t || anim) return;
-  if (!$(t.id)) return;
-  const s = -(t.x + 2e3) * scale + mapWrap.clientWidth / 2, o = -(t.y + 2e3) * scale + 0.25 * mapWrap.clientHeight, a = offX, n = offY, r = performance.now();
-  anim = true, (function t2(i) {
-    const c = Math.min((i - r) / e, 1), l = 1 - Math.pow(1 - c, 3);
-    offX = a + (s - a) * l, offY = n + (o - n) * l, updateTf(), c < 1 ? requestAnimationFrame(t2) : anim = false;
-  })(r);
+
+// Fit pin centres to the usable map, then separate only overlapping
+// labels. One close pair must not force the whole map to shrink.
+function layoutPins(width, height) {
+    const pins = nodes.map(({ id, x, y }) => {
+        const item = $(id);
+        return { item, x, y, w: item.offsetWidth, h: item.offsetHeight };
+    });
+    function compact(axis, size, space) {
+        const values = pins.map(pin => pin[axis]);
+        const span = Math.max(...values) - Math.min(...values);
+        const free = space - Math.max(...pins.map(pin => pin[size]));
+        if (span > free && free > 0) {
+            for (const pin of pins) pin[axis] *= free / span;
+        }
+    }
+    compact('x', 'w', width);
+    compact('y', 'h', height);
+    for (let pass = 0; pass < 15; pass++) {
+        let moved = false;
+        for (const [i, pin] of pins.entries()) {
+            for (let j = 0; j < i; j++) {
+                const other = pins[j];
+                const dx = pin.x - other.x, dy = pin.y - other.y;
+                const gapX = (pin.w + other.w) / 2 + 6, gapY = (pin.h + other.h) / 2 + 6;
+                if (Math.abs(dx) >= gapX || Math.abs(dy) >= gapY) continue;
+                const horizontal = Math.abs(dx) / gapX > Math.abs(dy) / gapY;
+                const axis = horizontal ? 'x' : 'y';
+                const delta = horizontal ? dx : dy;
+                const shift = (delta < 0 ? -1 : 1) * ((horizontal ? gapX : gapY) - Math.abs(delta)) / 2;
+                pin[axis] += shift;
+                other[axis] -= shift;
+                moved = true;
+            }
+        }
+        if (!moved) break;
+    }
+    const left = Math.min(...pins.map(p => p.x - p.w / 2)), right = Math.max(...pins.map(p => p.x + p.w / 2));
+    const top = Math.min(...pins.map(p => p.y - p.h / 2)), bottom = Math.max(...pins.map(p => p.y + p.h / 2));
+    const x = (inner.offsetWidth - left - right) / 2, y = (inner.offsetHeight - top - bottom) / 2;
+    for (const pin of pins) {
+        pin.item.style.left = x + pin.x - pin.w / 2 + 'px';
+        pin.item.style.top = y + pin.y - pin.h / 2 + 'px';
+    }
+    return Math.min(1, width / (right - left), height / (bottom - top));
 }
-function showInfo(t) {
-  if (!t?.data) return;
-  curNode = t, inner.querySelectorAll(".item").forEach(((t2) => t2.classList.remove("hl"))), $(t.id)?.classList.add("hl");
-  const e = t.name === playerLocation;
-  $("btn-goto").classList.toggle("show", !e), e || ($("goto-t").textContent = `前往 ${t.name}`);
-  const s = D.maps?.indoor?.[t.name];
-  e && s?.description ? ($("side-desc").innerHTML = DOMPurify.sanitize(`<div class="local-map-title">📍 ${h(t.name)}</div>` + parseLinks(s.description)), bindLinks($("side-desc"))) : ($("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || "")), bindLinks($("side-desc"))), isMob() ? ($("mob-info-t").textContent = t.name, $("mob-info-c").textContent = e ? s?.description || t.data.info || "暂无信息..." : t.data.info || "暂无信息...", popup.classList.contains("act") || openPop(1)) : ($("info-t").textContent = t.name, $("info-c").textContent = t.data.info || "暂无信息...", $("tip").classList.add("show"));
+
+function focusSite(id, pan) {
+    const node = nodes.find(item => item.data.id === id);
+    inner.querySelector('.hl')?.classList.remove('hl');
+    if (node) $(node.id).classList.add('hl');
+    if (!mapWrap.clientWidth) return;
+    const left = mapLabel.offsetLeft;
+    const top = mapTop();
+    const bottom = mapWrap.clientHeight - popup.offsetHeight;
+    const width = mapWrap.clientWidth - left;
+    const height = bottom - top;
+    const centerX = left + width / 2;
+    const centerY = top + height / 2;
+    const fit = nodes.length ? layoutPins(width - 24, Math.max(1, height - 16)) : 1;
+    drawLines();
+    if (!pan) return;
+    if (anim) cancelAnimationFrame(anim);
+    anim = 0;
+    if (!node) {
+        scale = Math.max(0.3, fit);
+        offX = centerX - inner.offsetWidth / 2 * scale;
+        offY = centerY - inner.offsetHeight / 2 * scale;
+        return updateTf();
+    }
+    const item = $(node.id);
+    const zoom = Math.max(1, scale);
+    const x = centerX - (item.offsetLeft + item.offsetWidth / 2) * zoom;
+    const y = centerY - (item.offsetTop + item.offsetHeight / 2) * zoom;
+    const fromX = offX, fromY = offY, fromScale = scale, start = performance.now();
+    function move(time) {
+        const progress = Math.min(1, Math.max(0, time - start) / 300);
+        const ease = 1 - (1 - progress) ** 3;
+        offX = fromX + (x - fromX) * ease;
+        offY = fromY + (y - fromY) * ease;
+        scale = fromScale + (zoom - fromScale) * ease;
+        updateTf();
+        anim = progress < 1 ? requestAnimationFrame(move) : 0;
+    }
+    anim = requestAnimationFrame(move);
 }
-const hideInfo = () => {
-  curNode = null, inner.querySelectorAll(".item").forEach(((t) => t.classList.remove("hl"))), $("btn-goto").classList.remove("show"), $("tip").classList.remove("show");
-};
-function renderMapSelector() {
-  const t = $("map-lbl-select");
-  t.innerHTML = '<option value="overview">🗺️ 大地图</option>';
-  const e = D.maps?.outdoor?.nodes?.findIndex(((t2) => t2.name === playerLocation)), s = D.maps?.indoor && D.maps.indoor[playerLocation];
-  if ((e >= 0 || s) && (t.innerHTML += DOMPurify.sanitize(`<option value="current">📍 ${h(playerLocation)}（你）</option>`)), t.innerHTML += "<option disabled>──────────</option>", D.maps?.outdoor?.nodes?.length && D.maps.outdoor.nodes.forEach(((e2, s2) => {
-    e2.name !== playerLocation && (t.innerHTML += DOMPurify.sanitize(`<option value="node:${s2}">${h(e2.name)}</option>`));
-  })), D.maps?.indoor) {
-    const e2 = Object.keys(D.maps.indoor).filter(((t2) => t2 !== playerLocation && !D.maps?.outdoor?.nodes?.some(((e3) => e3.name === t2))));
-    e2.length && (t.innerHTML += "<option disabled>── 隐藏地图 ──</option>", e2.forEach(((e3) => t.innerHTML += DOMPurify.sanitize(`<option value="indoor:${h(e3)}">🏠 ${h(e3)}</option>`))));
-  }
-  t.value = selectedMapValue, updateMapLabel();
-}
-function updateMapLabel() {
-  const t = $("map-lbl-select").value;
-  if ("overview" === t) $("map-lbl-t").textContent = "大地图";
-  else if ("current" === t) $("map-lbl-t").textContent = playerLocation + "（你）";
-  else if (t.startsWith("node:")) {
-    const e = parseInt(t.split(":")[1]);
-    $("map-lbl-t").textContent = D.maps?.outdoor?.nodes?.[e]?.name || "未知";
-  } else t.startsWith("indoor:") && ($("map-lbl-t").textContent = t.replace("indoor:", ""));
-}
-function switchMapView(t) {
-  if (selectedMapValue = t, hideInfo(), "overview" === t) $("btn-goto").classList.remove("show"), $("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || "")), bindLinks($("side-desc")), initPos();
-  else if ("current" === t) {
-    $("btn-goto").classList.remove("show");
-    const t2 = getCurInside();
-    t2?.description ? ($("side-desc").innerHTML = DOMPurify.sanitize(`<div class="local-map-title">📍 ${h(playerLocation)}</div>` + parseLinks(t2.description)), bindLinks($("side-desc"))) : ($("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || "")), bindLinks($("side-desc")));
-    const e = nodes.find(((t3) => t3.name === playerLocation));
-    e && (panTo(e), showInfo(e));
-  } else if (t.startsWith("node:")) {
-    const e = parseInt(t.split(":")[1]), s = D.maps?.outdoor?.nodes?.[e];
-    $("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || "")), bindLinks($("side-desc"));
-    const o = nodes.find(((t2) => t2.name === s?.name));
-    o && (panTo(o), showInfo(o));
-  } else if (t.startsWith("indoor:")) {
-    const e = t.replace("indoor:", ""), s = D.maps?.indoor?.[e];
-    e !== playerLocation ? ($("side-desc").innerHTML = DOMPurify.sanitize(parseLinks(D.maps?.outdoor?.description || "")), bindLinks($("side-desc")), curNode = { name: e, type: "sub", data: { info: stripXml(s?.description || "") }, isIndoor: true }, $("btn-goto").classList.add("show"), $("goto-t").textContent = `前往 ${e}`) : ($("btn-goto").classList.remove("show"), s?.description && ($("side-desc").innerHTML = DOMPurify.sanitize(`<div class="local-map-title">🏠 ${h(e)}</div>` + parseLinks(s.description)), bindLinks($("side-desc"))));
-  }
-  updateMapLabel();
-}
-$("info-bk").onclick = hideInfo, $("mob-info-bk").onclick = () => popup.classList.remove("act"), $("map-lbl-select").onchange = (t) => switchMapView(t.target.value);
 let sx, sy, lastDist = 0, lastCX = 0, lastCY = 0;
 mapWrap.onmousedown = (t) => {
-  anim || t.target.closest(".map-act,.map-lbl") || (t.target.classList.contains("item") || hideInfo(), drag = true, sx = t.clientX, sy = t.clientY, mapWrap.style.cursor = "grabbing");
+  anim || t.target.closest(".map-act,.map-lbl") || (t.target.classList.contains("item") || mapView.hideItem(), drag = true, sx = t.clientX, sy = t.clientY, mapWrap.style.cursor = "grabbing");
 }, mapWrap.onmousemove = (t) => {
   drag && (offX += t.clientX - sx, offY += t.clientY - sy, sx = t.clientX, sy = t.clientY, updateTf());
 }, mapWrap.onmouseup = mapWrap.onmouseleave = () => {
@@ -680,7 +836,7 @@ mapWrap.onmousedown = (t) => {
 }, mapWrap.ontouchstart = (t) => {
   if (anim || t.target.closest(".map-act,.map-lbl")) return;
   const e = t.target.closest(".item");
-  e ? e._ts = { x: t.touches[0].clientX, y: t.touches[0].clientY, t: Date.now() } : (hideInfo(), 1 === t.touches.length ? (drag = true, sx = t.touches[0].clientX, sy = t.touches[0].clientY) : 2 === t.touches.length && (drag = false, lastDist = Math.hypot(t.touches[0].clientX - t.touches[1].clientX, t.touches[0].clientY - t.touches[1].clientY), lastCX = (t.touches[0].clientX + t.touches[1].clientX) / 2, lastCY = (t.touches[0].clientY + t.touches[1].clientY) / 2));
+  e ? e._ts = { x: t.touches[0].clientX, y: t.touches[0].clientY, t: Date.now() } : (mapView.hideItem(), 1 === t.touches.length ? (drag = true, sx = t.touches[0].clientX, sy = t.touches[0].clientY) : 2 === t.touches.length && (drag = false, lastDist = Math.hypot(t.touches[0].clientX - t.touches[1].clientX, t.touches[0].clientY - t.touches[1].clientY), lastCX = (t.touches[0].clientX + t.touches[1].clientX) / 2, lastCY = (t.touches[0].clientY + t.touches[1].clientY) / 2));
 }, mapWrap.ontouchmove = (t) => {
   const e = t.target.closest(".item");
   if (e && e._ts) Math.hypot(t.touches[0].clientX - e._ts.x, t.touches[0].clientY - e._ts.y) > 10 && (delete e._ts, drag = true, sx = t.touches[0].clientX, sy = t.touches[0].clientY);
@@ -696,21 +852,21 @@ mapWrap.onmousedown = (t) => {
     const s = Date.now() - e._ts.t;
     if (delete e._ts, s < 300) {
       const s2 = nodes.find(((t2) => t2.id === e.id));
-      s2 && (t.preventDefault(), curNode?.id === s2.id ? hideInfo() : showInfo(s2));
+      if (s2) { t.preventDefault(); mapView.preview(entrance(D.maps, s2.data).id); }
     }
   }
   drag = false;
 }, $$(".nav-i").forEach(((t) => t.onclick = () => {
   $$(".nav-i").forEach(((t2) => t2.classList.remove("act"))), $$(".page").forEach(((t2) => t2.classList.remove("act"))), t.classList.add("act"), $(`page-${t.dataset.p}`).classList.add("act");
-  const e = "map" === t.dataset.p;
-  sidePop.classList.toggle("show", e), isMob() && (e ? openPop(1) : popup.classList.remove("act")), e && setTimeout((() => {
-    initPos(), drawLines();
-  }), 50);
+  mapView.resize();
 })), $$(".comm-tab").forEach(((t) => t.onclick = () => {
   $$(".comm-tab").forEach(((t2) => t2.classList.remove("act"))), $$(".comm-sec").forEach(((t2) => t2.classList.remove("act"))), t.classList.add("act"), $(`sec-${t.dataset.t}`).classList.add("act");
-})), $("btn-goto").onclick = (t) => {
-  t.stopPropagation(), curNode && ($("goto-d").textContent = `目的地：${curNode.name}`, $("goto-task").value = "", openM("m-goto"));
-}, addEventListener("resize", (() => requestAnimationFrame(drawLines))), window.clickTab = (t, e) => {
+}));
+addEventListener('resize', () => {
+    if (isMob()) snapTo(popLv);
+    mapView.resize();
+});
+window.clickTab = (t, e) => {
   const s = t.closest(".settings-modal");
   if (!s) return;
   s.querySelectorAll(".set-nav-item").forEach(((t2) => t2.classList.remove("act"))), t.classList.add("act"), s.querySelectorAll(".set-tab-page").forEach(((t2) => t2.classList.remove("act")));
@@ -718,9 +874,8 @@ mapWrap.onmousedown = (t) => {
   o && (o.classList.add("act"), o.style.animation = "none", o.offsetHeight, o.style.animation = null);
 };
 function initializePage() {
-  render(), initPos(), sidePop.classList.add("show"), sidePop.classList.add("act"), isMob() && openPop(1), post("FRAME_READY"), setTimeout((() => {
-    "current" === selectedMapValue && switchMapView("current");
-  }), 100);
+  render();
+  post('FRAME_READY');
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializePage, { once: true });
 else initializePage();

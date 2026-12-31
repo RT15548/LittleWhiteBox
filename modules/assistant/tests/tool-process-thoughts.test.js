@@ -9,7 +9,7 @@ import { PLAN_WRITE } from '../shared/plan-contract.js';
 import { recordedPlan } from '../app-src/state/task-plan.js';
 
 // 验收：跨批次可复用调用编号；混淆回执或丢掉正在阅读的记录会误判执行状态。
-test('live batches share one reading anchor, including thinking, approvals and repeated IDs', t => {
+test('uninterrupted batches share one reading anchor across thoughts and repeated IDs', t => {
     const { document } = parseHTML('<div id="chat"><div></div></div>');
     const previous = globalThis.document;
     globalThis.document = document;
@@ -35,10 +35,6 @@ test('live batches share one reading anchor, including thinking, approvals and r
         render();
         if (header) {
             message.thoughts = [{ label: 'think', text: String(round) }];
-            render();
-            message.content = 'Checking';
-            render();
-            message.content += ' files';
             render();
             assert.equal(chat.firstElementChild.lastElementChild, header.parentNode);
             assert.equal(chat.querySelector('.role-assistant'), null);
@@ -66,10 +62,10 @@ test('live batches share one reading anchor, including thinking, approvals and r
             render();
         }
     }
-    const reply = { role: 'assistant', content: 'answer', streaming: true };
+    const reply = { role: 'assistant', content: '**answer**', streaming: true };
     messages.push(reply);
     render();
-    assert.equal(chat.querySelector('.role-assistant'), null);
+    assert.equal(chat.querySelector('.role-assistant strong').textContent, 'answer');
     reply.streaming = false;
     render();
     assert.equal(chat.querySelectorAll('.role-assistant').length, 1);
@@ -85,6 +81,76 @@ test('live batches share one reading anchor, including thinking, approvals and r
     messages.find(m => m.content === sample).content = '{"ok":true}';
     render();
     assert.equal(firstRow.dataset.status, 'succeeded');
+});
+
+// 验收：说话分隔连续操作，思考仍跟着相应的操作；重复、漏掉或者颠倒顺序会让人误判完成进度。
+test('speech separates live work, then one history preserves the order without duplicating the answer', t => {
+    const { document } = parseHTML('<div id="chat"><div></div></div>');
+    const previous = globalThis.document;
+    globalThis.document = document;
+    t.after(() => { globalThis.document = previous; });
+    const chat = document.getElementById('chat');
+    const messages = [{ role: 'user', content: 'test' }];
+    const state = { isBusy: true, messages };
+    const ui = createChatUi({ state, normalizeAttachments: () => [] });
+    const render = () => ui.renderMessages(chat);
+    const tools = () => [...chat.querySelectorAll('.xb-assistant-process-toggle')];
+    const batch = message => {
+        message.streaming = false;
+        message.toolCalls = [{ id: 'reused', name: 'Grep', arguments: '{}' }];
+        messages.push({ role: 'tool', toolName: 'Grep', toolCallId: 'reused', content: '{"ok":true}' });
+        render();
+    };
+    for (const content of ['first', '', '']) {
+        const message = { role: 'assistant', content };
+        messages.push(message);
+        batch(message);
+    }
+    assert.equal(tools().length, 1);
+    const [first] = tools();
+    first.click();
+    const second = { role: 'assistant', thoughts: [{ label: 'think', text: 'next' }], streaming: true };
+    messages.push(second);
+    render();
+    const thought = chat.querySelector('.xb-assistant-thought-details');
+    assert.ok(thought);
+    second.content = '**second**';
+    render();
+    assert.equal(chat.querySelector('.role-assistant strong').textContent, 'second');
+    batch(second);
+    assert.equal(tools()[0], first);
+    assert.equal(chat.querySelector('.xb-assistant-thought-details'), thought);
+    assert.equal(tools().length, 2);
+    const [, last] = tools();
+    last.click();
+    const answer = { role: 'assistant', content: '**answer**', streaming: true };
+    messages.push(answer);
+    render();
+    const timeline = () => [...chat.querySelectorAll('.role-assistant .xb-assistant-markdown, .xb-assistant-process-text, .xb-assistant-thought-content, .xb-assistant-operation')]
+        .map(item => item.dataset.status ?? item.textContent.trim());
+    const expected = ['first', 'succeeded', 'succeeded', 'succeeded', 'next', 'second', 'succeeded', 'answer'];
+    assert.deepEqual(timeline(), expected);
+    assert.equal(chat.querySelector('.xb-assistant-process-text'), null);
+    assert.equal(chat.querySelectorAll('.role-assistant nav').length, 0);
+    answer.streaming = false;
+    render();
+    assert.equal(tools().length, 2);
+    state.isBusy = false;
+    render();
+    assert.equal(tools().length, 1);
+    assert.deepEqual(timeline(), ['answer']);
+    // Detached segments must release expanded rows without retiring their replacement.
+    for (const toggle of [first, last]) {
+        assert.equal(toggle.parentNode.querySelector('.xb-assistant-process-body').childElementCount, 0);
+    }
+    assert.equal(thought.parentNode, null);
+    const [history] = tools();
+    history.click();
+    render();
+    assert.equal(tools()[0], history);
+    assert.equal(chat.querySelector('.xb-assistant-thought-details'), thought);
+    assert.deepEqual(timeline(), expected);
+    assert.equal(chat.querySelectorAll('.role-assistant').length, 1);
 });
 
 test('plan progress, approval and replay preserve independent criteria and step states', () => {

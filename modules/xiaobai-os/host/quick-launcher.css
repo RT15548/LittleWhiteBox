@@ -2,10 +2,14 @@
     --shortcut-ink: #202837;
     --shortcut-hover: rgba(48, 85, 135, .065);
     --shortcut-focus: #396ff6;
+    --shortcut-width: 252px;
+    --shortcut-left: max(var(--shortcut-min-left), var(--shortcut-right) - var(--shortcut-width));
     position: fixed;
+    left: var(--shortcut-left);
+    bottom: calc(100% - var(--shortcut-bottom));
     z-index: 10019;
     box-sizing: border-box;
-    width: 252px;
+    width: var(--shortcut-width);
     padding: 8px 10px 14px;
     border: 1px solid rgba(255, 255, 255, .85);
     border-radius: 24px;
@@ -19,11 +23,20 @@
     overflow: auto;
     overscroll-behavior: contain;
     opacity: 0;
-    visibility: hidden;
     pointer-events: none;
     transform: translateY(5px) scale(.965);
-    transition: opacity 140ms ease, transform 160ms cubic-bezier(.2, .8, .2, 1), visibility 0s 160ms;
+    transform-origin: clamp(0px, var(--shortcut-center) - var(--shortcut-left), 100%) bottom;
+    transition: opacity 140ms ease, transform 160ms cubic-bezier(.2, .8, .2, 1);
 }
+
+/* Keep the panel inside a shrinking viewport while its exit transition finishes. */
+@supports (height: 100dvh) {
+    .xiaobaix-os-shortcuts {
+        bottom: calc(100% - min(var(--shortcut-bottom), 100dvh - var(--shortcut-gap)));
+    }
+}
+
+.xiaobaix-os-shortcuts[hidden] { display: none; }
 
 .xiaobaix-os-shortcuts[data-theme='dark'] {
     --shortcut-ink: #f5f7ff;
@@ -34,13 +47,10 @@
     box-shadow: 0 14px 40px rgba(0, 0, 0, .3), 0 2px 7px rgba(0, 0, 0, .15), inset 0 1px 0 rgba(255, 255, 255, .07);
 }
 
-.xiaobaix-os-shortcuts[data-side='below'] { transform: translateY(-5px) scale(.965); }
 .xiaobaix-os-shortcuts.is-open {
     opacity: 1;
-    visibility: visible;
     pointer-events: auto;
     transform: translateY(0) scale(1);
-    transition-delay: 0s;
 }
 
 .xiaobaix-os-shortcuts button {

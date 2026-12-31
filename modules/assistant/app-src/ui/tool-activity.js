@@ -1,5 +1,6 @@
 import { describeToolCall, isWebTool, TOOL_NAMES } from '../tooling.js';
 import { isAssistantWithoutReply } from '../state/message-history.js';
+import { hasVisibleText } from '../../../agent-core/runtime/protocol.js';
 import { imageResultFiles } from '../../shared/image-tools.js';
 import { deliveredText } from '../../plugins/delivery/history.js';
 import { TOOL_DELIVER } from '../../plugins/delivery/protocol.js';
@@ -112,15 +113,20 @@ export function createToolActivityProjection(getActivity = () => null, getAction
         return label;
     }
 
-    return function project(messages, expanded = true) {
+    return function project(messages, expanded = true, { afterSpeech = false, nextThought } = {}) {
         const rows = [], actions = new Map(), counts = { rounds: 0, failed: 0 };
+        let hasNarration = !!nextThought;
         for (let index = 0; index < messages.length; index++) {
             const message = messages[index];
             if (!isToolProcessStep(message)) continue;
-            if (expanded && message.thoughts?.length) {
-                rows.push({ type: 'thoughts', message });
+            // A single message can contain a thought, speech and calls, in that order.
+            // A live group starting after speech owns only the calls from its first message.
+            if (!(index === 0 && afterSpeech)) {
+                const hasText = hasVisibleText(message.content);
+                if (hasText || message.thoughts?.length) hasNarration = true;
+                if (expanded && message.thoughts?.length) rows.push({ type: 'thoughts', message });
+                if (expanded && hasText) rows.push({ key: message, type: 'text', text: message.content });
             }
-            if (expanded && message.content?.trim()) rows.push({ key: message, type: 'text', text: message.content });
             const batch = message.toolCalls;
             if (!batch?.length) continue;
             if (!expanded && !batch.some(call => [TOOL_DELIVER, TOOL_NAMES.DRAW_IMAGE, TOOL_NAMES.SAVE_DRAW_IMAGES].includes(call.name))) {
@@ -156,6 +162,7 @@ export function createToolActivityProjection(getActivity = () => null, getAction
             }
             if (counted) counts.rounds++;
         }
-        return { rows, counts, actions };
+        if (expanded && nextThought) rows.push({ type: 'thoughts', message: nextThought });
+        return { rows, counts, actions, hasNarration };
     };
 }
